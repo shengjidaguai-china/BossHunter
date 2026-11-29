@@ -106,6 +106,48 @@ def test_browser_collection_checks_city_keyword_and_terms(tmp_path):
     db.close()
 
 
+@pytest.mark.parametrize(("address", "cities", "facts", "expected_city"), [
+    ("上海市浦东新区张江路", ["上海"], "", "上海"),
+    ("上海浦东新区张江路", ["上海"], "", "上海"),
+    ("北京市海淀区中关村大街1号", ["上海"], "180/天 上海", None),
+    ("北京海淀区中关村大街1号", ["上海"], "", None),
+    ("北京/海淀区", ["上海"], "", None),
+    ("北京市海淀区中关村大街1号", ["全国"], "", "北京"),
+    ("北京市海淀区省级研究中心", ["上海"], "", None),
+    ("广东省深圳市南山区科技路", ["深圳"], "", "深圳"),
+    ("吉林省/长春市/朝阳区", ["吉林"], "", None),
+    ("中关村大街1号", ["上海"], "", ""),
+    ("北京银行大厦", ["上海"], "", ""),
+])
+def test_detail_city_filter_recognizes_continuous_addresses(address, cities, facts, expected_city):
+    candidate = build_candidate({"url": JOB, "address": address, "facts": facts}, cities, "Python")
+    if expected_city is None:
+        assert candidate is None
+    else:
+        assert candidate.city == expected_city
+
+
+@pytest.mark.parametrize("education_line", ["本科", "学历要求：本科"])
+def test_detail_script_preserves_a_standalone_education_line_for_the_candidate(education_line):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    visible_text = (
+        f"Python 实习生\n150/天\n{education_line}\n4 天／周\n实习3个月\n职位描述：\n"
+        "编写数据工具\n工作地点：\n上海市浦东新区张江路\n公司简介\n示例公司"
+    )
+    script = f"""
+const location = new URL({json.dumps(JOB)});
+const document = {{title: 'Python 实习生实习招聘-示例公司-实习僧', readyState: 'complete',
+    body: {{innerText: {json.dumps(visible_text)}}}, querySelectorAll: () => []}};
+console.log(JSON.stringify({READ_DETAIL}));
+"""
+    result = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True, timeout=5)
+    candidate = build_candidate(json.loads(result.stdout), ["上海"], "Python")
+    assert (candidate.city, candidate.salary, candidate.education) == ("上海", "150/天", "本科")
+    assert "编写数据工具" in candidate.jd
+
+
 def test_workbench_outcome_matches_the_saved_browser_jobs(tmp_path):
     config = {"_workbench_stop_event": InstantEvent(), "profile": {"allow_internship": True}}
     options = {

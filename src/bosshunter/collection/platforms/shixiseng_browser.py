@@ -82,7 +82,8 @@ const properTitle = headingText && !/[\uE000-\uF8FF]/.test(headingText) ? headin
 return {
   url:location.href, title:properTitle, company,
   facts: (jdStart >= 0 ? bodyLines.slice(Math.max(0,jdStart-18),jdStart) : bodyLines.slice(0,24))
-    .filter(line => /[/／]\s*(?:天|日|周|小时|时)|实习\s*[0-9]+\s*个月|薪资面议/.test(line)).join(' '),
+    .filter(line => /[/／]\s*(?:天|日|周|小时|时)|实习\s*[0-9]+\s*个月|薪资面议/.test(line)
+      || /^(?:学历(?:要求)?\s*[:：]\s*)?(?:大专|本科|硕士|博士|不限)$/.test(line)).join(' '),
   address: addressIndex >= 0 ? bodyLines[addressIndex + 1] || '' : '',
   jd: jdStart >= 0 && jdEnd>jdStart ? bodyLines.slice(jdStart+1,jdEnd).join('\n').slice(0,12000) : ''
 };
@@ -154,6 +155,28 @@ def read_page(runtime, tab, script, guard=None):
     return raw
 
 
+def _detail_city(address: str, facts: str, cities: list[str]) -> str:
+    if not address and not facts:
+        return ""
+    labels: dict[str, str] = {}
+    for name in (*cities, *get_city_map()):
+        if name != "全国" and (base := name.removesuffix("市")):
+            labels.setdefault(base, name)
+
+    # The explicit work address outranks a city token in the header. A province
+    # prefix may be followed by slashes, or run directly into the city name.
+    address = re.sub(r"^(?:(?![省市区县旗])[\u3400-\u9fff]){2,8}(?:省|自治区)[\s/／·]*", "", address, count=1)
+    boundary = r"(?=$|市|[\s/／·,，、]|(?:(?![省市区县旗])[\u3400-\u9fff]){1,10}(?:区|县|旗))"
+    for base in sorted(labels, key=len, reverse=True):
+        if re.match(rf"{re.escape(base)}{boundary}", address):
+            return labels[base]
+
+    for base, label in labels.items():
+        if re.search(rf"(?<![\u4e00-\u9fff]){re.escape(base)}(?:市)?(?![\u4e00-\u9fff])", facts):
+            return label
+    return ""
+
+
 def build_candidate(raw, cities, keyword, *, fallback_title=""):
     if not (identity := job_url(raw.get("url"))):
         return None
@@ -165,15 +188,7 @@ def build_candidate(raw, cities, keyword, *, fallback_title=""):
 
     title = visible_name(title) or visible_name(fallback_title) or "职位名称待核对"
     company = visible_name(company) or "公司未知"
-    city = ""
-    city_options = dict.fromkeys([*(name for name in cities if name != "全国"), *get_city_map()])
-    for name in city_options:
-        base = re.escape(name.removesuffix("市"))
-        if re.match(rf"^{base}(?:市)?(?:[\/·]|$)", address) or re.search(
-            rf"(?<![\u4e00-\u9fff]){base}(?:市)?(?![\u4e00-\u9fff])", facts
-        ):
-            city = name
-            break
+    city = _detail_city(address, facts, cities)
     if city and "全国" not in cities and city not in cities:
         return None
     pay = re.search(r"(?<![\d.])\d+(?:\.\d+)?(?:\s*[-–~至]\s*\d+(?:\.\d+)?)?\s*(?:元\s*)?[/／]\s*(?:天|日|周|小时|时)", facts)
