@@ -27,7 +27,14 @@ from bosshunter.collection_run_store import (
     boss_combo_key, boss_resume_options, claim_boss_resume, create_collection_run,
     save_boss_checkpoint, save_city_state, append_run_job, update_collection_run,
 )
-from bosshunter.db import get_db, insert_job_if_new, job_identity_exists, recompute_outsourcing
+from bosshunter.db import (
+    fill_shixiseng_job_details,
+    get_db,
+    insert_job_if_new,
+    job_identity_exists,
+    recompute_outsourcing,
+    shixiseng_detail_updates,
+)
 from bosshunter.employment import internship_config_error
 from bosshunter.job_filters import matching_blocked_company, matching_deal_breaker
 from bosshunter.outsourcing import load_rules
@@ -329,11 +336,14 @@ class _SharedProcessor:
 
     def inspect(self, candidate: JobCandidate) -> bool:
         self.progress.seen += 1
-        if job_identity_exists(
+        exists = job_identity_exists(
             self.conn,
             candidate.platform,
             candidate.source_job_id,
             legacy_job_id=candidate.storage_id,
+        )
+        if exists and not (
+            candidate.platform == "shixiseng" and shixiseng_detail_updates(self.conn, candidate.as_job_record())[1]
         ):
             self.progress.duplicate += 1
             self.event()
@@ -354,6 +364,7 @@ class _SharedProcessor:
         if matched := matching_deal_breaker(candidate.jd, profile.get("jd_deal_breakers") or []):
             self.event(message=f"JD 命中排除词：{matched}", increment_filtered=True, filtered_candidate=candidate)
             return True
+        updated = False
         try:
             if self.city_context:
                 city, tracker = self.city_context
@@ -371,6 +382,13 @@ class _SharedProcessor:
                 if inserted:
                     tracker.record_inserted(candidate.storage_id, elapsed)
                     self.last_receipt["recorded"] = True
+            elif candidate.platform == "shixiseng":
+                job = candidate.as_job_record()
+                with self.conn:
+                    inserted = insert_job_if_new(self.conn, job, rules=self.outsourcing_rules, commit=False)
+                    if not inserted:
+                        updated = fill_shixiseng_job_details(self.conn, job, rules=self.outsourcing_rules)
+                self.last_receipt.update(inserted=inserted, updated=updated, job_id=candidate.storage_id)
             else:
                 inserted = insert_job_if_new(self.conn, candidate.as_job_record(), rules=self.outsourcing_rules)
                 self.last_receipt.update(inserted=inserted, job_id=candidate.storage_id)
@@ -384,7 +402,7 @@ class _SharedProcessor:
             return True
         if inserted:
             self.new_job_ids.append(candidate.storage_id)
-        else:
+        elif not updated:
             self.progress.duplicate += 1
         self.event(phase="saving")
         if self.stop_event is not None and self.stop_event.is_set():

@@ -127,25 +127,67 @@ def test_detail_city_filter_recognizes_continuous_addresses(address, cities, fac
         assert candidate.city == expected_city
 
 
-@pytest.mark.parametrize("education_line", ["本科", "学历要求：本科"])
-def test_detail_script_preserves_a_standalone_education_line_for_the_candidate(education_line):
+def _read_visible_detail(visible_text, *, posting_header=""):
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
+    script = f"""
+const location = new URL({json.dumps(JOB)});
+const header = {json.dumps(posting_header)};
+const document = {{title: 'Python 实习生实习招聘-示例公司-实习僧', readyState: 'complete',
+    body: {{innerText: {json.dumps(visible_text)}}}, querySelectorAll: () => [],
+    querySelector: selector => selector === '.intern-detail-page .job-header' && header ? {{innerText: header}} : null}};
+console.log(JSON.stringify({READ_DETAIL}));
+"""
+    result = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True, timeout=5)
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize("education_line", ["本科", "学历要求：本科"])
+def test_detail_script_preserves_a_standalone_education_line_for_the_candidate(education_line):
     visible_text = (
         f"Python 实习生\n150/天\n{education_line}\n4 天／周\n实习3个月\n职位描述：\n"
         "编写数据工具\n工作地点：\n上海市浦东新区张江路\n公司简介\n示例公司"
     )
-    script = f"""
-const location = new URL({json.dumps(JOB)});
-const document = {{title: 'Python 实习生实习招聘-示例公司-实习僧', readyState: 'complete',
-    body: {{innerText: {json.dumps(visible_text)}}}, querySelectorAll: () => []}};
-console.log(JSON.stringify({READ_DETAIL}));
-"""
-    result = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True, timeout=5)
-    candidate = build_candidate(json.loads(result.stdout), ["上海"], "Python")
+    candidate = build_candidate(_read_visible_detail(visible_text), ["上海"], "Python")
     assert (candidate.city, candidate.salary, candidate.education) == ("上海", "150/天", "本科")
     assert "编写数据工具" in candidate.jd
+
+
+@pytest.mark.parametrize(("header", "address", "expected_city"), [
+    ("150/天\n上海", "工作地点：北京市海淀区中关村大街1号", None),
+    ("150/天\n北京", "工作地点：\n中关村大街1号", None),
+    ("上海市", "工作地点：\n张江路", "上海"),
+    ("150/天", "工作地点：\n张江路", ""),
+])
+def test_detail_script_filters_inline_addresses_and_standalone_cities(header, address, expected_city):
+    # The site navigation city is separate from the job's own header.
+    rendered = f"上海\n150/天\n{header}\n职位描述：\n编写数据工具\n{address}\n公司简介\n示例公司"
+    job = build_candidate(_read_visible_detail(rendered, posting_header=header), ["上海"], "Python")
+    if expected_city is None:
+        assert job is None
+    else:
+        assert job.city == expected_city
+        assert job.salary == "150/天"
+
+
+@pytest.mark.parametrize("trailing_section", ["", "\n公司简介\n示例公司", "\n工作地点：上海市浦东新区张江路"])
+def test_detail_script_retains_description_without_independent_end_markers(trailing_section):
+    rendered = f"150/天\n职位描述：编写数据工具\n维护接口{trailing_section}"
+    job = build_candidate(_read_visible_detail(rendered), ["全国"], "Python")
+    assert job.jd == "编写数据工具\n维护接口"
+
+
+@pytest.mark.parametrize(("salary", "days", "months"), [
+    ("150－220元/天", "3-5天/周", "实习3-6个月"),
+    ("25—35元／小时", "3～5天／周", "实习3至6个月"),
+    ("150/天", "5天/周", "实习6个月"),
+])
+def test_detail_script_preserves_numeric_ranges(salary, days, months):
+    rendered = f"{salary}\n{days}\n{months}\n职位描述：\n编写数据工具\n工作地点：\n上海市浦东新区张江路"
+    job = build_candidate(_read_visible_detail(rendered), ["上海"], "Python")
+    assert job.salary == salary
+    assert job.jd == f"实习安排：{days}，{months}\n编写数据工具"
 
 
 def test_workbench_outcome_matches_the_saved_browser_jobs(tmp_path):
@@ -169,6 +211,47 @@ def test_workbench_outcome_matches_the_saved_browser_jobs(tmp_path):
     second = run()
     assert second["status"] == "completed_with_shortage"
     assert second["collected_job_ids"] == []
+
+
+def test_recollection_fills_old_list_record_without_creating_a_duplicate(tmp_path):
+    config = {"_workbench_stop_event": InstantEvent(), "profile": {"allow_internship": True}}
+    options = {
+        "platform_order": ["shixiseng"],
+        "platforms": {"shixiseng": {"cities": ["上海"], "keywords": ["Python"], "max_pages": 1}},
+    }
+    db_path = tmp_path / "jobs.db"
+    db = get_db(db_path)
+    old_job = build_candidate({"url": JOB}, ["上海"], "Python", fallback_title="列表职位").as_job_record()
+    insert_job(db, old_job)
+    with db:
+        db.execute("UPDATE jobs SET status='sent', score=85, salary='180/天' WHERE id=?", (old_job["id"],))
+
+    def make_collector(config, conn):
+        return BrowserShixisengCollector(config, conn, runtime=FixtureRuntime())
+
+    def run():
+        with patch("bosshunter.collection.orchestrator.BrowserShixisengCollector", side_effect=make_collector):
+            return CollectionOrchestrator(config, db_path=db_path).run(options)
+
+    try:
+        result = run()
+        assert result["status"] == "completed" and result["collected_job_ids"] == []
+        assert result["platforms"]["shixiseng"]["duplicate"] == 0
+        assert "补齐 1 条已有岗位" in result["platforms"]["shixiseng"]["message"]
+        [row] = db.execute("SELECT * FROM jobs").fetchall()
+        assert (row["title"], row["salary"], row["status"], row["score"]) == ("列表职位", "180/天", "sent", 85)
+        assert (row["company"], row["city"], row["education"]) == ("示例公司", "上海", "本科")
+        assert "编写数据工具" in row["jd"]
+        retry = run()
+        assert retry["platforms"]["shixiseng"]["duplicate"] == 1
+        with db:
+            db.execute("UPDATE jobs SET city='', deleted_at=CURRENT_TIMESTAMP WHERE id=?", (old_job["id"],))
+        recycled = run()
+        assert recycled["platforms"]["shixiseng"]["duplicate"] == 1
+        [row] = db.execute("SELECT city, deleted_at FROM jobs").fetchall()
+        assert row["city"] == "" and row["deleted_at"] is not None
+    finally:
+        db.close()
 
 
 @pytest.mark.parametrize(("failure", "reason"), [

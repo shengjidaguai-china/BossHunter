@@ -16,6 +16,7 @@ from bosshunter.platform_safety import PlatformAccessGuard, PlatformSafetyStop
 HOST = "www.shixiseng.com"
 SEARCH_PATH = "/interns"
 JOB_PATH = re.compile(r"/intern/(inn_[A-Za-z0-9]{1,80})")
+RANGE_SEPARATOR = r"\s*[-‐‑‒–—−－~～至]\s*"
 SOURCE_HINT = "请在 BossHunter 连接的 Chrome 中登录实习僧，并保持实习僧标签页打开。"
 SAFETY_STOP_HINT = "实习僧访问已达到页面额度或处于安全暂停。"
 RISK_CHECK = r"""
@@ -69,23 +70,30 @@ READ_DETAIL = (
     + RISK_CHECK
     + r"""
 if (!/^\/intern\/inn_[A-Za-z0-9]+$/.test(location.pathname)) return {risk:'unexpected_page'};
-const bodyLines = (document.body?.innerText || '').split(/\n/).map(x=>x.trim()).filter(Boolean);
-const jdStart = bodyLines.findIndex(x=>/^职位描述\s*[:：]?$/.test(x));
-const jdEnd = bodyLines.findIndex((x,i)=>i>jdStart && /^(投递要求|工作地点)\s*[:：]?$/.test(x));
+const lines = value => value.split(/\n/).map(x=>x.trim()).filter(Boolean);
+const bodyLines = lines(text(document.body));
+const sections = bodyLines.map(x=>x.match(/^(职位描述|投递要求|工作地点|公司简介|职位百科|产品服务)(?:\s*[:：]\s*(.*))?$/));
+const sectionIndex = label => sections.findIndex(match=>match?.[1] === label);
+const sectionValue = label => {
+  const index = sectionIndex(label);
+  return index < 0 ? '' : (sections[index][2] || (!sections[index+1] && bodyLines[index+1]) || '');
+};
+const jdStart = sectionIndex('职位描述');
+const jdEnd = sections.findIndex((match,i)=>i>jdStart && match);
+const jobHeader = text(document.querySelector('.intern-detail-page .job-header'));
+const nearby = jdStart >= 0 ? bodyLines.slice(Math.max(0,jdStart-18),jdStart) : bodyLines.slice(0,24);
+const header = jobHeader ? lines(jobHeader) : nearby;
+const jd = jdStart < 0 ? '' : [sections[jdStart][2], ...bodyLines.slice(jdStart+1,jdEnd < 0 ? undefined : jdEnd)]
+  .filter(Boolean).join('\n').slice(0,12000);
 const heading = Array.from(document.querySelectorAll('h1, h2')).find(e=>visible(e) && !/^(实习僧|职位描述)$/.test(text(e)));
 const titleParts = document.title.split(/实习招聘-|招聘-|-实习僧$/);
-const companyIndex = bodyLines.indexOf('公司简介');
-const company = companyIndex >= 0 ? bodyLines[companyIndex + 1] || '' : '';
-const addressIndex = bodyLines.findIndex(t=>/^工作地点\s*[:：]?$/.test(t));
 const headingText = text(heading);
 const properTitle = headingText && !/[\uE000-\uF8FF]/.test(headingText) ? headingText : (titleParts.length>=3 ? titleParts[0].trim() : '');
 return {
-  url:location.href, title:properTitle, company,
-  facts: (jdStart >= 0 ? bodyLines.slice(Math.max(0,jdStart-18),jdStart) : bodyLines.slice(0,24))
-    .filter(line => /[/／]\s*(?:天|日|周|小时|时)|实习\s*[0-9]+\s*个月|薪资面议/.test(line)
+  url:location.href, title:properTitle, company:sectionValue('公司简介'), header,
+  facts: [...new Set([...header, ...nearby])].filter(line => /[/／]\s*(?:天|日|周|小时|时)|实习.*个月|薪资面议/.test(line)
       || /^(?:学历(?:要求)?\s*[:：]\s*)?(?:大专|本科|硕士|博士|不限)$/.test(line)).join(' '),
-  address: addressIndex >= 0 ? bodyLines[addressIndex + 1] || '' : '',
-  jd: jdStart >= 0 && jdEnd>jdStart ? bodyLines.slice(jdStart+1,jdEnd).join('\n').slice(0,12000) : ''
+  address: sectionValue('工作地点'), jd,
 };
 })()"""
 )
@@ -155,8 +163,8 @@ def read_page(runtime, tab, script, guard=None):
     return raw
 
 
-def _detail_city(address: str, facts: str, cities: list[str]) -> str:
-    if not address and not facts:
+def _detail_city(address: str, facts: str, cities: list[str], header: list[str]) -> str:
+    if not address and not facts and not header:
         return ""
     labels: dict[str, str] = {}
     for name in (*cities, *get_city_map()):
@@ -171,6 +179,9 @@ def _detail_city(address: str, facts: str, cities: list[str]) -> str:
         if re.match(rf"{re.escape(base)}{boundary}", address):
             return labels[base]
 
+    header_cities = {labels[key] for line in header if (key := line.removesuffix("市")) in labels}
+    if len(header_cities) == 1:
+        return header_cities.pop()
     for base, label in labels.items():
         if re.search(rf"(?<![\u4e00-\u9fff]){re.escape(base)}(?:市)?(?![\u4e00-\u9fff])", facts):
             return label
@@ -188,13 +199,17 @@ def build_candidate(raw, cities, keyword, *, fallback_title=""):
 
     title = visible_name(title) or visible_name(fallback_title) or "职位名称待核对"
     company = visible_name(company) or "公司未知"
-    city = _detail_city(address, facts, cities)
+    header = raw.get("header")
+    header = [line for line in header if isinstance(line, str)] if isinstance(header, list) else []
+    city = _detail_city(address, facts, cities, header)
     if city and "全国" not in cities and city not in cities:
         return None
-    pay = re.search(r"(?<![\d.])\d+(?:\.\d+)?(?:\s*[-–~至]\s*\d+(?:\.\d+)?)?\s*(?:元\s*)?[/／]\s*(?:天|日|周|小时|时)", facts)
+    pay = re.search(
+        rf"(?<![\d.])\d+(?:\.\d+)?(?:{RANGE_SEPARATOR}\d+(?:\.\d+)?)?\s*(?:元\s*)?[/／]\s*(?:天|日|周|小时|时)", facts,
+    )
     salary = pay[0] if pay else "薪资面议" if "薪资面议" in facts else ""
-    days = re.search(r"(?<![0-9])([1-7])\s*天\s*[/／]\s*周", facts)
-    month = re.search(r"实习\s*([1-9][0-9]?)\s*个月", facts)
+    days = re.search(rf"(?<![0-9])([1-7])(?:{RANGE_SEPARATOR}([1-7]))?\s*天\s*[/／]\s*周", facts)
+    month = re.search(rf"实习\s*[1-9][0-9]?(?:{RANGE_SEPARATOR}[1-9][0-9]?)?\s*个月", facts)
     degree = re.search(r"(?<![\u4e00-\u9fff])(大专|本科|硕士|博士|不限)(?![\u4e00-\u9fff])", facts)
     terms = [match[0] for match in (days, month) if match]
     if terms:
@@ -226,6 +241,7 @@ class BrowserShixisengCollector:
         details = {}
         handled = set()
         saved = 0
+        updated = 0
         try:
             self.guard.ensure_unlocked()
             tabs = platform_tabs(self.runtime.get_page_targets())
@@ -290,6 +306,7 @@ class BrowserShixisengCollector:
                             if not hooks.can_checkpoint():
                                 raise CollectionError("persistence_error", "保存实习僧岗位失败，已停止。")
                             receipt = hooks.last_save_receipt() if hooks.last_save_receipt else {}
+                            updated += int(bool(receipt.get("updated")))
                             if receipt.get("inserted"):
                                 saved += 1
                                 if detail_failure is not None:
@@ -303,14 +320,15 @@ class BrowserShixisengCollector:
                         url = next_results_page(hits["url"], hits.get("next"))
                         if not url:
                             break
-            if not saved:
+            if not saved and not updated:
                 return PlatformCollectionResult(
                     self.platform,
                     "completed_with_shortage",
                     "no_new_jobs",
                     "实习僧未新增岗位，请核对关键词、城市与实习条件。",
                 )
-            return PlatformCollectionResult(self.platform, "completed", "completed", "实习僧网页采集结束")
+            message = f"实习僧网页采集结束，补齐 {updated} 条已有岗位。" if updated else "实习僧网页采集结束"
+            return PlatformCollectionResult(self.platform, "completed", "completed", message)
         except PlatformSafetyStop as exc:
             raise CollectionError(exc.reason, SAFETY_STOP_HINT) from None
 
