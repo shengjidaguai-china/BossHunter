@@ -91,8 +91,12 @@ from bosshunter.collection_run_store import (
 	mark_orphaned_collection_runs_stopped,
 )
 from bosshunter.job_filters import (
+	HR_ACTIVE_TIERS,
+	MIN_HR_ACTIVE_LEVELS,
 	city_base_name,
 	city_match_clause,
+	classify_hr_active,
+	hr_active_rank_score,
 	job_keyword_match_clause,
 	matching_blocked_company,
 	parse_monthly_salary_k,
@@ -1234,6 +1238,9 @@ def api_job_search():
 		education_filters = _query_values("education")
 		if any(value not in {"博士", "硕士", "本科", "大专", "不限", "其他", "unknown"} for value in education_filters):
 			raise ValueError("education 参数无效")
+		hr_active_filters = _query_values("hr_active")
+		if any(value not in HR_ACTIVE_TIERS for value in hr_active_filters):
+			raise ValueError("hr_active 参数无效")
 		sort_by = request.params.get("sort_by", "created_at").strip()
 		if sort_by not in {"salary", "education", "score", "status", "hr_active", "created_at"}:
 			raise ValueError("sort_by 参数无效")
@@ -1335,7 +1342,20 @@ def api_job_search():
 					continue
 				filtered_rows.append(row)
 			rows = filtered_rows
+		if hr_active_filters:
+			allowed_hr_active = set(hr_active_filters)
+			rows = [row for row in rows if classify_hr_active(row.get("hr_active")) in allowed_hr_active]
+		if sort_by == "hr_active":
+			rows.sort(
+				key=lambda row: hr_active_rank_score(row.get("hr_active")),
+				reverse=(sort_order == "desc"),
+			)
 		total = len(rows)
+		if request.params.get("ids_only", "").strip().lower() in {"1", "true", "yes"}:
+			return _json_response({
+				"ids": [str(row["id"]) for row in rows],
+				"total": total,
+			})
 		return _json_response({
 			"items": [_serialize_job(row, config=config) for row in rows[offset:offset + limit]],
 			"total": total,
@@ -2148,47 +2168,75 @@ def api_workbench_generate_greetings():
 	"""Start a background task that generates greetings for selected jobs without sending them."""
 	try:
 		body = request.json or {}
-		job_ids = [str(job_id) for job_id in body.get("job_ids", []) if str(job_id)]
+		job_ids = list(dict.fromkeys(str(job_id) for job_id in body.get("job_ids", []) if str(job_id)))
 		if not job_ids:
 			return _json_response({"error": "请选择要生成招呼语的岗位"}, 400)
 		from bosshunter.ai.greeter import greeting_config_error
 		if error := greeting_config_error(load_config(CONFIG_PATH)):
 			return _json_response({"error": error}, 400)
 
+		skip_ineligible = body.get("skip_ineligible") is True
 		with job_mutation_lock:
 			db = _get_web_db()
 			try:
-				placeholders = ",".join("?" for _ in job_ids)
-				rows = db.execute(
-					f"SELECT id, status, greeting_reviewed_at FROM jobs WHERE deleted_at IS NULL AND id IN ({placeholders})",
-					job_ids,
-				).fetchall()
+				rows = []
+				for start in range(0, len(job_ids), 500):
+					chunk = job_ids[start:start + 500]
+					placeholders = ",".join("?" for _ in chunk)
+					rows.extend(
+						db.execute(
+							f"SELECT id, status, greeting_reviewed_at FROM jobs WHERE deleted_at IS NULL AND id IN ({placeholders})",
+							chunk,
+						).fetchall()
+					)
 			finally:
 				db.close()
 			by_id = {str(row["id"]): str(row["status"] or "") for row in rows}
-			invalid_ids = [
+			reviewed_by_id = {str(row["id"]): bool(row["greeting_reviewed_at"]) for row in rows}
+			eligible_ids = [
+				job_id
+				for job_id in job_ids
+				if by_id.get(job_id) in GREETING_ALLOWED_STATUSES
+			]
+			skipped_ids = [
 				job_id
 				for job_id in job_ids
 				if by_id.get(job_id) not in GREETING_ALLOWED_STATUSES
 			]
-			if invalid_ids:
+			if skip_ineligible:
+				if not eligible_ids:
+					return _json_response({
+						"error": "所选岗位均不是「待确认 / 已批准 / 发送失败」状态，无法生成招呼语",
+						"code": "greeting_status_blocked",
+						"invalid_ids": skipped_ids,
+						"eligible_count": 0,
+						"skipped_count": len(skipped_ids),
+					}, 409)
+			elif skipped_ids:
 				return _json_response({
 					"error": "所选岗位状态不允许生成招呼语",
 					"code": "greeting_status_blocked",
-					"invalid_ids": invalid_ids,
+					"invalid_ids": skipped_ids,
 				}, 409)
 
-			reviewed_ids = [str(row["id"]) for row in rows if row["greeting_reviewed_at"]]
+			reviewed_ids = [job_id for job_id in eligible_ids if reviewed_by_id.get(job_id)]
 			if body.get("regenerate") is True and reviewed_ids:
 				return _json_response({
 					"error": "招呼语已人工确认，请使用手动编辑修改最终版本",
 					"code": "greeting_reviewed", "invalid_ids": reviewed_ids,
 				}, 409)
 			task = task_runner.start("greet", _task_config({
-				"_workbench_job_ids": job_ids,
+				"_workbench_job_ids": eligible_ids,
 				"_workbench_regenerate": body.get("regenerate") is True,
 			}))
-		return _json_response({"success": True, "task": task})
+		response_payload = {"success": True, "task": task}
+		if skip_ineligible:
+			response_payload.update({
+				"eligible_count": len(eligible_ids),
+				"skipped_count": len(skipped_ids),
+				"skipped_ids": skipped_ids,
+			})
+		return _json_response(response_payload)
 	except TaskAlreadyRunningError as e:
 		return _json_response({"error": str(e)}, 409)
 	except Exception as e:
@@ -2675,6 +2723,9 @@ def api_config_post():
 		profile = data.get("profile", {})
 		if profile.get("salary_min", 0) > profile.get("salary_max", 0) and profile.get("salary_max", 0) > 0:
 			return _json_response({"error": "salary_min must be <= salary_max"}, 400)
+		min_hr_active = str(profile.get("min_hr_active") or "").strip()
+		if min_hr_active and min_hr_active not in MIN_HR_ACTIVE_LEVELS:
+			return _json_response({"error": "min_hr_active 参数无效"}, 400)
 
 		from bosshunter.ai.greeter import greeting_config_error
 		if error := greeting_config_error(data):
