@@ -642,4 +642,92 @@ describe('DashboardPage scoring dialog confirm behaviour', () => {
       expect(JSON.parse(String(greetCalls[1][1]?.body))).toEqual({ job_ids: ['r1'] })
     })
   })
+
+  it('sends skip_ineligible when generating greetings for cross-page filtered selection and reports skipped counts', async () => {
+    const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/workbench') return jsonResponse(baseWorkbench())
+      if (url.startsWith('/api/jobs/search') && url.includes('ids_only=1')) {
+        return jsonResponse({ ids: ['r1', 'p2', 'r3'], total: 3 })
+      }
+      if (url.startsWith('/api/jobs/search')) {
+        return jsonResponse({
+          items: [
+            { id: 'r1', company: '测试公司A', title: '全栈工程师', city: '深圳', score: 85, status: 'ready', salary: '15-20K', hr_active: '在线', greeting: '', created_at: '' },
+          ],
+          total: 3,
+          all_total: 10,
+        })
+      }
+      if (url === '/api/workbench/greetings' && init?.method === 'POST') {
+        return jsonResponse({
+          success: true,
+          task: buildTask({ mode: 'greet', status: 'running' }),
+          eligible_count: 2,
+          skipped_count: 1,
+          skipped_ids: ['p2'],
+        })
+      }
+      return jsonResponse({})
+    })
+    vi.stubGlobal('fetch', fn)
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    render(<DashboardPage view="jobs" />)
+    fireEvent.click(await screen.findByRole('button', { name: '全选筛选结果 (3)' }))
+    expect(await screen.findByText('已全选当前筛选结果 3 条岗位。')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '生成打招呼用语 (3)' }))
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('待确认 / 已批准 / 发送失败'))
+    await waitFor(() => {
+      const greetCalls = fn.mock.calls.filter(([url, init]) => String(url) === '/api/workbench/greetings' && init?.method === 'POST')
+      expect(greetCalls).toHaveLength(1)
+      expect(JSON.parse(String(greetCalls[0][1]?.body))).toEqual({
+        job_ids: ['r1', 'p2', 'r3'],
+        skip_ineligible: true,
+      })
+    })
+    expect(await screen.findByText('已开始为 2 个岗位生成打招呼语（已跳过 1 个不支持状态的岗位；仅保存预览，不会自动发送）。')).toBeTruthy()
+  })
+
+  it('shows a clear error notice when cross-page greeting generation returns 409 greeting_status_blocked', async () => {
+    const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/workbench') return jsonResponse(baseWorkbench())
+      if (url.startsWith('/api/jobs/search') && url.includes('ids_only=1')) {
+        return jsonResponse({ ids: ['p1', 'p2'], total: 2 })
+      }
+      if (url.startsWith('/api/jobs/search')) {
+        return jsonResponse({
+          items: [
+            { id: 'p1', company: '测试公司A', title: '后端工程师', city: '深圳', score: 0, status: 'pending', salary: '15-20K', hr_active: '在线', greeting: '', created_at: '' },
+          ],
+          total: 2,
+          all_total: 2,
+        })
+      }
+      if (url === '/api/workbench/greetings' && init?.method === 'POST') {
+        return new Response(JSON.stringify({
+          error: '所选岗位均不符合生成招呼语的状态要求',
+          code: 'greeting_status_blocked',
+          invalid_ids: ['p1', 'p2'],
+          eligible_count: 0,
+          skipped_count: 2,
+        }), {
+          status: 409,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return jsonResponse({})
+    })
+    vi.stubGlobal('fetch', fn)
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    render(<DashboardPage view="jobs" />)
+    fireEvent.click(await screen.findByRole('button', { name: '全选筛选结果 (2)' }))
+    expect(await screen.findByText('已全选当前筛选结果 2 条岗位。')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '生成打招呼用语 (2)' }))
+    expect(await screen.findByText('只有状态为「待确认 / 已批准 / 发送失败」的岗位才能生成打招呼语；请先完成 AI 评分或将岗位状态修改为「待确认」。')).toBeTruthy()
+  })
 })

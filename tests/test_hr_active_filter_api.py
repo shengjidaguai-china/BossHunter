@@ -2,10 +2,11 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from bosshunter.agent_api import AgentRequestError, agent_preferences, apply_preferences
 from bosshunter.config import load_config
-from bosshunter.db import get_db, insert_job
+from bosshunter.db import get_db, insert_job, update_job_status
 from bosshunter.job_export import export_jobs
 from bosshunter.web import server
 
@@ -127,6 +128,121 @@ class HrActiveSearchAndConfigTests(unittest.TestCase):
         self.assertEqual(agent_preferences(updated)["min_hr_active"], "today")
         with self.assertRaises(AgentRequestError):
             apply_preferences(cfg, {"min_hr_active": "invalid"})
+
+    def test_workbench_greetings_skip_ineligible_filters_mixed_statuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                for job_id, status_name in (
+                    ("j-ready", "ready"),
+                    ("j-approved", "approved"),
+                    ("j-error", "error"),
+                    ("j-pending", "pending"),
+                    ("j-filtered", "filtered"),
+                    ("j-sent", "sent"),
+                ):
+                    insert_job(db, _job(job_id))
+                    update_job_status(db, job_id, status_name)
+            finally:
+                db.close()
+
+            server.set_base_dir(base_dir)
+            fake_task = {"id": "task-1", "mode": "greet", "status": "running"}
+            with patch("bosshunter.ai.greeter.greeting_config_error", return_value=""), \
+                 patch.object(server.task_runner, "start", return_value=fake_task) as mock_start:
+                status, _, body = self._request(
+                    "/api/workbench/greetings",
+                    method="POST",
+                    json_body={
+                        "job_ids": [
+                            "j-ready",
+                            "j-pending",
+                            "j-approved",
+                            "j-ready",
+                            "j-filtered",
+                            "j-error",
+                            "j-sent",
+                            "j-missing",
+                        ],
+                        "skip_ineligible": True,
+                    },
+                )
+
+            payload = json.loads(body)
+            self.assertTrue(status.startswith("200"), body)
+            self.assertTrue(payload["success"])
+            self.assertEqual(payload["eligible_count"], 3)
+            self.assertEqual(payload["skipped_count"], 4)
+            self.assertEqual(payload["skipped_ids"], ["j-pending", "j-filtered", "j-sent", "j-missing"])
+            mock_start.assert_called_once()
+            mode, task_cfg = mock_start.call_args[0]
+            self.assertEqual(mode, "greet")
+            self.assertEqual(task_cfg["_workbench_job_ids"], ["j-ready", "j-approved", "j-error"])
+
+    def test_workbench_greetings_skip_ineligible_all_ineligible_returns_409(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                for job_id, status_name in (
+                    ("j-pending", "pending"),
+                    ("j-filtered", "filtered"),
+                    ("j-sent", "sent"),
+                ):
+                    insert_job(db, _job(job_id))
+                    update_job_status(db, job_id, status_name)
+            finally:
+                db.close()
+
+            server.set_base_dir(base_dir)
+            with patch("bosshunter.ai.greeter.greeting_config_error", return_value=""), \
+                 patch.object(server.task_runner, "start") as mock_start:
+                status, _, body = self._request(
+                    "/api/workbench/greetings",
+                    method="POST",
+                    json_body={
+                        "job_ids": ["j-pending", "j-filtered", "j-sent", "j-missing"],
+                        "skip_ineligible": True,
+                    },
+                )
+
+            payload = json.loads(body)
+            self.assertTrue(status.startswith("409"), body)
+            self.assertEqual(payload["code"], "greeting_status_blocked")
+            self.assertEqual(payload["eligible_count"], 0)
+            self.assertEqual(payload["skipped_count"], 4)
+            self.assertEqual(payload["invalid_ids"], ["j-pending", "j-filtered", "j-sent", "j-missing"])
+            mock_start.assert_not_called()
+
+    def test_workbench_greetings_default_rejects_mixed_statuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                for job_id, status_name in (
+                    ("j-ready", "ready"),
+                    ("j-pending", "pending"),
+                ):
+                    insert_job(db, _job(job_id))
+                    update_job_status(db, job_id, status_name)
+            finally:
+                db.close()
+
+            server.set_base_dir(base_dir)
+            with patch("bosshunter.ai.greeter.greeting_config_error", return_value=""), \
+                 patch.object(server.task_runner, "start") as mock_start:
+                status, _, body = self._request(
+                    "/api/workbench/greetings",
+                    method="POST",
+                    json_body={"job_ids": ["j-ready", "j-pending"]},
+                )
+
+            payload = json.loads(body)
+            self.assertTrue(status.startswith("409"), body)
+            self.assertEqual(payload["code"], "greeting_status_blocked")
+            self.assertEqual(payload["invalid_ids"], ["j-pending"])
+            mock_start.assert_not_called()
 
 
 if __name__ == "__main__":

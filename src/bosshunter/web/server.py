@@ -2168,47 +2168,75 @@ def api_workbench_generate_greetings():
 	"""Start a background task that generates greetings for selected jobs without sending them."""
 	try:
 		body = request.json or {}
-		job_ids = [str(job_id) for job_id in body.get("job_ids", []) if str(job_id)]
+		job_ids = list(dict.fromkeys(str(job_id) for job_id in body.get("job_ids", []) if str(job_id)))
 		if not job_ids:
 			return _json_response({"error": "请选择要生成招呼语的岗位"}, 400)
 		from bosshunter.ai.greeter import greeting_config_error
 		if error := greeting_config_error(load_config(CONFIG_PATH)):
 			return _json_response({"error": error}, 400)
 
+		skip_ineligible = body.get("skip_ineligible") is True
 		with job_mutation_lock:
 			db = _get_web_db()
 			try:
-				placeholders = ",".join("?" for _ in job_ids)
-				rows = db.execute(
-					f"SELECT id, status, greeting_reviewed_at FROM jobs WHERE deleted_at IS NULL AND id IN ({placeholders})",
-					job_ids,
-				).fetchall()
+				rows = []
+				for start in range(0, len(job_ids), 500):
+					chunk = job_ids[start:start + 500]
+					placeholders = ",".join("?" for _ in chunk)
+					rows.extend(
+						db.execute(
+							f"SELECT id, status, greeting_reviewed_at FROM jobs WHERE deleted_at IS NULL AND id IN ({placeholders})",
+							chunk,
+						).fetchall()
+					)
 			finally:
 				db.close()
 			by_id = {str(row["id"]): str(row["status"] or "") for row in rows}
-			invalid_ids = [
+			reviewed_by_id = {str(row["id"]): bool(row["greeting_reviewed_at"]) for row in rows}
+			eligible_ids = [
+				job_id
+				for job_id in job_ids
+				if by_id.get(job_id) in GREETING_ALLOWED_STATUSES
+			]
+			skipped_ids = [
 				job_id
 				for job_id in job_ids
 				if by_id.get(job_id) not in GREETING_ALLOWED_STATUSES
 			]
-			if invalid_ids:
+			if skip_ineligible:
+				if not eligible_ids:
+					return _json_response({
+						"error": "所选岗位均不是「待确认 / 已批准 / 发送失败」状态，无法生成招呼语",
+						"code": "greeting_status_blocked",
+						"invalid_ids": skipped_ids,
+						"eligible_count": 0,
+						"skipped_count": len(skipped_ids),
+					}, 409)
+			elif skipped_ids:
 				return _json_response({
 					"error": "所选岗位状态不允许生成招呼语",
 					"code": "greeting_status_blocked",
-					"invalid_ids": invalid_ids,
+					"invalid_ids": skipped_ids,
 				}, 409)
 
-			reviewed_ids = [str(row["id"]) for row in rows if row["greeting_reviewed_at"]]
+			reviewed_ids = [job_id for job_id in eligible_ids if reviewed_by_id.get(job_id)]
 			if body.get("regenerate") is True and reviewed_ids:
 				return _json_response({
 					"error": "招呼语已人工确认，请使用手动编辑修改最终版本",
 					"code": "greeting_reviewed", "invalid_ids": reviewed_ids,
 				}, 409)
 			task = task_runner.start("greet", _task_config({
-				"_workbench_job_ids": job_ids,
+				"_workbench_job_ids": eligible_ids,
 				"_workbench_regenerate": body.get("regenerate") is True,
 			}))
-		return _json_response({"success": True, "task": task})
+		response_payload = {"success": True, "task": task}
+		if skip_ineligible:
+			response_payload.update({
+				"eligible_count": len(eligible_ids),
+				"skipped_count": len(skipped_ids),
+				"skipped_ids": skipped_ids,
+			})
+		return _json_response(response_payload)
 	except TaskAlreadyRunningError as e:
 		return _json_response({"error": str(e)}, 409)
 	except Exception as e:

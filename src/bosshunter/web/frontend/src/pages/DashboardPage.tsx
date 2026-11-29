@@ -2185,11 +2185,19 @@ function JobsPoolView({ updateJobStatus }: { updateJobStatus: (jobId: string, st
     }
   }
 
-  const startGreetingTask = async (jobIds: string[], regenerate = false) => {
+  const startGreetingTask = async (
+    jobIds: string[],
+    regenerate = false,
+    options?: { skipIneligible?: boolean; skippedOnClient?: number },
+  ) => {
     const res = await fetch('/api/workbench/greetings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ job_ids: jobIds, ...(regenerate ? { regenerate: true } : {}) }),
+      body: JSON.stringify({
+        job_ids: jobIds,
+        ...(regenerate ? { regenerate: true } : {}),
+        ...(options?.skipIneligible ? { skip_ineligible: true } : {}),
+      }),
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) {
@@ -2200,7 +2208,13 @@ function JobsPoolView({ updateJobStatus }: { updateJobStatus: (jobId: string, st
     }
     startedGreetTaskIdRef.current = data.task?.id ?? null
     await refreshWorkbench()
-    setNotice(`已开始为 ${jobIds.length} 个岗位生成打招呼语（仅保存预览，不会自动发送）。`)
+    const eligibleCount = typeof data.eligible_count === 'number' ? data.eligible_count : jobIds.length
+    const skippedCount = (typeof data.skipped_count === 'number' ? data.skipped_count : 0) + (options?.skippedOnClient || 0)
+    setNotice(
+      skippedCount > 0
+        ? `已开始为 ${eligibleCount} 个岗位生成打招呼语（已跳过 ${skippedCount} 个不支持状态的岗位；仅保存预览，不会自动发送）。`
+        : `已开始为 ${eligibleCount} 个岗位生成打招呼语（仅保存预览，不会自动发送）。`,
+    )
   }
 
   const generateSingleGreeting = async (job: Job) => {
@@ -2221,17 +2235,32 @@ function JobsPoolView({ updateJobStatus }: { updateJobStatus: (jobId: string, st
     if (!selectedIds.length || generatingGreetings || greetTaskRunning) return
     const itemsById = new Map(items.map(item => [item.id, item]))
     const knownSelected = selectedIds.every(id => itemsById.has(id))
-    const targetIds = knownSelected
-      ? selectedIds.filter(id => ['ready', 'approved', 'error'].includes(itemsById.get(id)?.status || ''))
-      : selectedIds
-    if (knownSelected && !targetIds.length) {
-      setNotice('所选岗位均不是「待确认 / 已批准 / 发送失败」状态；请先 AI 评分或将状态改为「待确认」后再生成打招呼语。')
+    if (knownSelected) {
+      const targetIds = selectedIds.filter(id => ['ready', 'approved', 'error'].includes(itemsById.get(id)?.status || ''))
+      if (!targetIds.length) {
+        setNotice('所选岗位均不是「待确认 / 已批准 / 发送失败」状态；请先 AI 评分或将状态改为「待确认」后再生成打招呼语。')
+        return
+      }
+      const skippedOnClient = selectedIds.length - targetIds.length
+      const confirmMessage = skippedOnClient > 0
+        ? `确认对 ${targetIds.length} 个符合条件的岗位生成打招呼语吗？（已跳过 ${skippedOnClient} 个不支持状态的岗位；仅保存预览，可在工作台「待发送招呼语」或岗位详情中查看/编辑，不会自动发送）`
+        : `确认对 ${targetIds.length} 个岗位生成打招呼语吗？（仅保存预览，可在工作台「待发送招呼语」或岗位详情中查看/编辑，不会自动发送）`
+      if (!window.confirm(confirmMessage)) return
+      setGeneratingGreetings(true)
+      try {
+        await startGreetingTask(targetIds, false, { skippedOnClient })
+      } catch (cause) {
+        setNotice(cause instanceof Error ? cause.message : '生成打招呼语失败')
+      } finally {
+        setGeneratingGreetings(false)
+      }
       return
     }
-    if (!window.confirm(`确认对 ${targetIds.length} 个岗位生成打招呼语吗？（仅保存预览，可在工作台「待发送招呼语」或岗位详情中查看/编辑，不会自动发送）`)) return
+
+    if (!window.confirm(`已跨页选择 ${selectedIds.length} 个岗位，仅会为状态为「待确认 / 已批准 / 发送失败」的岗位生成打招呼语，其余岗位将自动跳过。确认继续吗？（仅保存预览，可在工作台「待发送招呼语」或岗位详情中查看/编辑，不会自动发送）`)) return
     setGeneratingGreetings(true)
     try {
-      await startGreetingTask(targetIds, false)
+      await startGreetingTask(selectedIds, false, { skipIneligible: true })
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : '生成打招呼语失败')
     } finally {
