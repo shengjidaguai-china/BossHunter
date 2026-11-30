@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from bosshunter.employment import BOSS_INTERNSHIP_CARD
 from bosshunter.outsourcing import (
     OUTSOURCING_COMPANIES,
     OUTSOURCING_KEYWORDS_HARD,
@@ -173,6 +174,7 @@ def _init_tables(conn: sqlite3.Connection) -> None:
     _migrate_v1_5(conn)
     _migrate_outsourcing(conn)
     _migrate_platform_access_events(conn)
+    _migrate_employment_source(conn)
     _init_scoring_runs(conn)
     _init_collection_runs(conn)
     _init_collect_progress(conn)
@@ -526,6 +528,12 @@ def insert_job_if_new(
         "source_job_id": str(job.get("source_job_id") or "") or None,
         "source_keyword": job.get("source_keyword", ""),
         "source_city_code": job.get("source_city_code", ""),
+        "employment_source": (
+            BOSS_INTERNSHIP_CARD
+            if str(job.get("source_platform") or "boss") == "boss"
+            and job.get("employment_source") == BOSS_INTERNSHIP_CARD
+            else None
+        ),
     }
     os_columns = compute_outsourcing_columns(values, rules or _default_outsourcing_rules())
     values.update({
@@ -541,13 +549,13 @@ def insert_job_if_new(
         INSERT OR IGNORE INTO jobs (
             id, title, company, salary, city, experience, education, recruitment_type, jd,
             hr_name, hr_title, hr_active, company_size, company_industry, url,
-            source_platform, source_job_id, source_keyword, source_city_code,
+            source_platform, source_job_id, source_keyword, source_city_code, employment_source,
             outsourcing_level, outsourcing_confirmed, outsourcing_matches,
             outsourcing_layers, outsourcing_updated_at, outsourcing_rules_version
         ) VALUES (
             :id, :title, :company, :salary, :city, :experience, :education, :recruitment_type, :jd,
             :hr_name, :hr_title, :hr_active, :company_size, :company_industry, :url,
-            :source_platform, :source_job_id, :source_keyword, :source_city_code,
+            :source_platform, :source_job_id, :source_keyword, :source_city_code, :employment_source,
             :outsourcing_level, :outsourcing_confirmed, :outsourcing_matches,
             :outsourcing_layers, :outsourcing_updated_at, :outsourcing_rules_version
         )
@@ -1317,6 +1325,23 @@ def _migrate_platform_access_events(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_employment_source(conn: sqlite3.Connection) -> None:
+    """Persist collector-only employment evidence (#308)."""
+    def column_names() -> set[str]:
+        return {row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+
+    if "employment_source" not in column_names():
+        try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN employment_source TEXT NULL")
+        except sqlite3.OperationalError as exc:
+            # Two connections can both observe the missing column and then add it.
+            # Keep going only when this column is now present. Any other migration
+            # error, including a duplicate of a different column, still propagates.
+            if "duplicate column name" not in str(exc).lower() or "employment_source" not in column_names():
+                raise
+    conn.commit()
+
+
 def _init_scoring_runs(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
@@ -1545,6 +1570,17 @@ def get_funnel_stats(conn: sqlite3.Connection, *, today: bool = False) -> dict[s
     """).fetchone()["cnt"]
     approved = conn.execute(f"SELECT COUNT(*) as cnt FROM jobs WHERE {scope} AND status IN ('approved', 'sent', 'replied', 'resume_sent', 'needs_resume', 'follow_up_sent')").fetchone()["cnt"]
     sent = conn.execute(f"SELECT COUNT(*) as cnt FROM jobs WHERE {scope} AND status IN ('sent', 'replied', 'resume_sent', 'needs_resume', 'follow_up_sent')").fetchone()["cnt"]
+    if today:
+        # 今日投递按实际发送事件计算。jobs.created_at 是采集时间，用它会把
+        # “昨天采集、今天投递”的岗位漏掉，导致今日已投递一直是 0。
+        sent = conn.execute("""
+            SELECT COUNT(DISTINCT h.job_id) as cnt
+            FROM history h
+            JOIN jobs j ON j.id = h.job_id
+            WHERE j.deleted_at IS NULL
+              AND h.action IN ('sent', 'manual_sent')
+              AND datetime(h.created_at, 'localtime') >= datetime('now', 'localtime', 'start of day')
+        """).fetchone()["cnt"]
     replied = conn.execute(f"SELECT COUNT(*) as cnt FROM jobs WHERE {scope} AND status IN ('replied', 'resume_sent', 'needs_resume')").fetchone()["cnt"]
     resume_sent = conn.execute(f"SELECT COUNT(*) as cnt FROM jobs WHERE {scope} AND status = 'resume_sent'").fetchone()["cnt"]
     needs_resume = conn.execute(f"SELECT COUNT(*) as cnt FROM jobs WHERE {scope} AND status = 'needs_resume'").fetchone()["cnt"]

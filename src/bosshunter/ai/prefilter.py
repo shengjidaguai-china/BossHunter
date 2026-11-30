@@ -3,7 +3,12 @@
 import re
 from bosshunter.employment import internship_rejection
 
-from bosshunter.job_filters import matching_blocked_company, matching_deal_breaker
+from bosshunter.job_filters import (
+    hr_active_limit_days,
+    matching_blocked_company,
+    matching_deal_breaker,
+    parse_hr_active_days,
+)
 
 
 _INTERNSHIP_KEYWORDS = ("实习", "intern", "internship", "管培")
@@ -47,6 +52,12 @@ def quick_score(job: dict, config: dict) -> tuple[int, str]:
     if jd_breaker:
         return 0, f"触发JD排除词: {jd_breaker}"
 
+    hr_active_limit = hr_active_limit_days(profile)
+    if hr_active_limit > 0:
+        inactive_days = parse_hr_active_days(str(job.get("hr_active") or ""))
+        if inactive_days is not None and inactive_days > hr_active_limit:
+            return 0, f"HR 活跃度过旧: {job.get('hr_active')}（超过 {hr_active_limit} 天）"
+
     if not profile.get("allow_internship", False) and _contains_internship_signal(job):
         return 0, "实习/管培岗位"
 
@@ -88,7 +99,23 @@ def _contains_internship_signal(job: dict) -> bool:
     return any(keyword.lower() in title for keyword in _INTERNSHIP_KEYWORDS)
 
 
+# 日薪/周薪/时薪的时间单位（年由 _YEARLY_RE 单独折算为月薪）。
+# 覆盖半角/全角斜杠、「每小时」「时薪30元」等常见等价写法；「每月/月薪」不在此列。
+_NON_MONTHLY_UNIT_RE = re.compile(
+    r"[/／]\s*(?:天|日|周|星期|小时|时)"
+    r"|每\s*(?:天|日|周|星期|小时|时)"
+    r"|(?:日薪|周薪|时薪)"
+    r"|日结"
+)
+
+
 def _parse_salary_range_k(salary: str) -> tuple[float, float] | None:
+    # 日薪/周薪/时薪不是月薪，无法与 salary_min/max（K/月）直接比较：按“无法解析”
+    # 处理，交给 profile.filter_unparsed_salary（开启“接受实习”时会自动关闭）与 AI
+    # 判断，避免「200-300元/天」被误解析成 0.2-0.3K 后当作低薪岗位拦截。
+    if _NON_MONTHLY_UNIT_RE.search(salary or ""):
+        return None
+
     range_match = re.search(r"(\d+(?:\.\d+)?)\s*[kK]?\s*-\s*(\d+(?:\.\d+)?)\s*[kK]", salary)
     if range_match:
         low = float(range_match.group(1))
