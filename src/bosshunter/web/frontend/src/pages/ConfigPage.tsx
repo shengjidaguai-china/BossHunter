@@ -486,6 +486,10 @@ export default function ConfigPage() {
                         </Select>
                       </Field>
                     </div>
+                    {platform === 'boss' && <div className="space-y-3 border-t border-card-border pt-3">
+                      <label className="flex items-center justify-between text-sm font-bold">城市低产切换<Switch checked={search.city_yield_policy?.enabled ?? true} onChange={enabled => updatePlatformSearch('boss', 'city_yield_policy', { warmup_minutes: 10, window_minutes: 5, min_new_jobs: 5, ...search.city_yield_policy, enabled })} /></label>
+                      <div className="grid gap-3 sm:grid-cols-3">{([{ key: 'warmup_minutes', label: '首次检查（分钟）', initial: 10, max: 60 }, { key: 'window_minutes', label: '检查间隔（分钟）', initial: 5, max: 30 }, { key: 'min_new_jobs', label: '窗口最低新增', initial: 5, max: 1000 }]).map(field => <Field key={field.key} label={field.label}><Input type="number" min={1} max={field.max} value={search.city_yield_policy?.[field.key] ?? field.initial} onChange={event => updatePlatformSearch('boss', 'city_yield_policy', { enabled: true, warmup_minutes: 10, window_minutes: 5, min_new_jobs: 5, ...search.city_yield_policy, [field.key]: Number(event.target.value) })} /></Field>)}</div>
+                    </div>}
                     {platform === 'boss' && <div className="space-y-3 rounded-xl border border-card-border bg-card p-3">
                       <p className="text-xs font-black text-foreground">BOSS 搜索筛选（可选）</p>
                       <div className="grid gap-3 md:grid-cols-2">
@@ -523,6 +527,22 @@ export default function ConfigPage() {
                           placeholder="输入 BOSS 行业数字编码后按回车"
                         />
                         <p className="mt-1 text-xs text-muted">只接受数字编码；无效内容会被安全忽略。</p>
+                      </Field>
+                      <Field label="HR 活跃度（本地过滤）">
+                        <Select
+                          aria-label="HR 活跃度过滤"
+                          value={String(config.profile?.hr_active_max_days ?? 0)}
+                          onChange={event => updateConfig('profile.hr_active_max_days', Number(event.target.value))}
+                        >
+                          <option value="0">不限（保留所有活跃度）</option>
+                          <option value="7">7 天内（刚刚 / 今日 / 本周）</option>
+                          <option value="14">14 天内（含 2 周内）</option>
+                          <option value="30">30 天内（含本月）</option>
+                          <option value="60">60 天内（含 2 月内）</option>
+                          <option value="90">90 天内（含 3 月内）</option>
+                          <option value="180">180 天内（含近半年）</option>
+                        </Select>
+                        <p className="mt-1 text-xs text-muted">BOSS 搜索本身没有活跃度参数：系统读取详情页的 HR 活跃时间后本地过滤，超过所选天数的岗位不会入库，也不参与 AI 评分。未显示活跃度的岗位会保留。</p>
                       </Field>
                     </div>}
                   </div>}
