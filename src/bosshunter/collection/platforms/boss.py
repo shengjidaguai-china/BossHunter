@@ -34,7 +34,7 @@ from bosshunter.platform_safety import PlatformAccessGuard, PlatformSafetyStop
 from bosshunter.throttle import PageThrottle
 
 
-SEARCH_URL = "https://www.zhipin.com/web/geek/job?query={keyword}&city={city_code}"
+SEARCH_URL = "https://www.zhipin.com/web/geek/jobs?query={keyword}&city={city_code}"
 JS_SEARCH_READY = """(() => Boolean(
     document.querySelector('.job-list-box, .job-list-container, .search-job-result, .search-job-list')
     && !document.querySelector('.job-list-loading, .loading-mask')
