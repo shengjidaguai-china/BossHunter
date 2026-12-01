@@ -138,8 +138,8 @@ class ScraperBackgroundTests(unittest.TestCase):
              patch("bosshunter.scraper.jobs.new_tab", return_value="worker-target"), \
              patch("bosshunter.scraper.jobs.navigate", return_value=True), \
              patch("bosshunter.scraper.jobs.evaluate", side_effect=[
-                 json.dumps({"risk": None}), json.dumps({}),  # No custom font sources.
-                 False, json.dumps(jobs),
+                 json.dumps({"risk": None}), json.dumps(jobs),
+                 json.dumps({}), False,  # No custom font sources; not a scroll list.
                  json.dumps({"risk": None}), json.dumps(detail),
              ]), \
              patch("bosshunter.scraper.jobs.wait_for_load"), \
@@ -200,8 +200,8 @@ class ScraperBackgroundTests(unittest.TestCase):
              patch(
                  "bosshunter.scraper.jobs.evaluate",
                  side_effect=[
-                     json.dumps({"risk": None}), json.dumps({}),  # No custom font sources.
-                     False, json.dumps(jobs),
+                     json.dumps({"risk": None}), json.dumps(jobs),
+                     json.dumps({}), False,  # No custom font sources; not a scroll list.
                      json.dumps({"risk": None}), json.dumps(detail),
                  ],
              ), \
@@ -218,7 +218,7 @@ class ScraperBackgroundTests(unittest.TestCase):
 
         self.assertEqual(count, 1)
         new_tab.assert_called_once_with(
-            "https://www.zhipin.com/web/geek/job?query=AI&city=101010100",
+            "https://www.zhipin.com/web/geek/jobs?query=AI&city=101010100",
             background=True,
         )
         throttle_cls.assert_called_once_with(delay_min=3.0, delay_max=7.5)

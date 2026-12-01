@@ -53,7 +53,7 @@ class BossCollectorUnitTests(TestCase):
         self.assertIsNone(BossCollector.resolve_city_code("未知城市", request))
 
     def test_search_url_format(self):
-        self.assertIn("zhipin.com", SEARCH_URL)
+        self.assertIn("zhipin.com/web/geek/jobs?", SEARCH_URL)
         self.assertIn("{keyword}", SEARCH_URL)
         self.assertIn("{city_code}", SEARCH_URL)
 
@@ -222,6 +222,48 @@ class BossCollectorCollectionTests(TestCase):
         self.assertEqual(result.status, "completed_with_shortage")
         self.assertEqual(result.reason_code, "no_jobs_for_search")
         self.assertNotIn("已采集完毕", result.message)
+
+    def test_waits_for_async_search_cards_before_failing(self):
+        job = {"title": "全栈工程师", "company": "测试公司", "url": "/job_detail/async001.html",
+               "salary": "20-30K", "location": "北京"}
+        browser = self._make_browser(list_jobs=[job], detail={"jd": "负责开发。"})
+        original_evaluate = browser.evaluate
+        reads = {"count": 0}
+
+        def evaluate(target, script):
+            if script == JS_EXTRACT_LIST:
+                reads["count"] += 1
+                return "[]" if reads["count"] < 3 else json.dumps([job])
+            if script == JS_SEARCH_READY:
+                return True  # The list container may precede the cards.
+            return original_evaluate(target, script)
+
+        browser.evaluate = evaluate
+        hooks, collected = self._make_hooks()
+        result = BossCollector(
+            browser=browser, sleep=lambda _: None,
+            throttle_factory=lambda **_kw: self._make_throttle(),
+        ).collect(
+            PlatformCollectionRequest("boss", ["全栈"], ["北京"], {"北京": "101010100"}, max_pages=1), hooks,
+        )
+        self.assertEqual(reads["count"], 3)
+        self.assertEqual(len(collected), 1)
+        self.assertEqual(result.status, "completed")
+
+    def test_search_uses_visible_cards_even_when_document_load_is_incomplete(self):
+        job = {"title": "全栈工程师", "company": "测试公司", "url": "/job_detail/ready001.html",
+               "salary": "20-30K", "location": "北京"}
+        browser = self._make_browser(list_jobs=[job], detail={"jd": "负责开发。"})
+        browser.wait_for_load = lambda *_a, **_kw: False
+        hooks, collected = self._make_hooks()
+        result = BossCollector(
+            browser=browser, sleep=lambda _: None,
+            throttle_factory=lambda **_kw: self._make_throttle(),
+        ).collect(
+            PlatformCollectionRequest("boss", ["全栈"], ["北京"], {"北京": "101010100"}, max_pages=1), hooks,
+        )
+        self.assertEqual(len(collected), 1)
+        self.assertEqual(result.status, "completed")
 
     def test_cdp_empty_shell_page_reports_distinct_reason(self):
         risk_raw = json.dumps({"risk": None})
@@ -402,7 +444,7 @@ class BossFreshSearchTests(TestCase):
 
         def navigate(_target, url):
             current["url"] = url
-            if "/web/geek/job?" in url:
+            if "/web/geek/jobs?" in url:
                 query = parse_qs(urlparse(url).query)
                 current["search"] = (query["query"][0], int(query.get("page", [1])[0]))
                 searches.append(current["search"])
@@ -477,7 +519,7 @@ class BossFreshSearchTests(TestCase):
                 browser = self._make_browser(list_jobs=[self._job()])
                 current_page = {"value": 1}
                 def remember_page(url):
-                    if "/web/geek/job?" in url:
+                    if "/web/geek/jobs?" in url:
                         current_page["value"] = int(parse_qs(urlparse(url).query).get("page", [1])[0])
                 original_evaluate = browser.evaluate
                 browser.evaluate = lambda target, script: (
@@ -546,7 +588,7 @@ class BossFreshSearchTests(TestCase):
             self.assertEqual(second["platforms"]["boss"]["duplicate"], 3)
             self.assertEqual(conn.execute("SELECT count(*) FROM jobs").fetchone()[0], 2)
             urls = [call.args[0] for call in browser.new_tab.call_args_list]
-            urls += [call.args[1] for call in browser.navigate.call_args_list if "/web/geek/job?" in call.args[1]]
+            urls += [call.args[1] for call in browser.navigate.call_args_list if "/web/geek/jobs?" in call.args[1]]
             searches = [parse_qs(urlparse(url).query) for url in urls]
             for keyword in ("AI", "产品"):
                 for page in ("1",):

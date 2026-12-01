@@ -34,7 +34,8 @@ from bosshunter.platform_safety import PlatformAccessGuard, PlatformSafetyStop
 from bosshunter.throttle import PageThrottle
 
 
-SEARCH_URL = "https://www.zhipin.com/web/geek/job?query={keyword}&city={city_code}"
+SEARCH_URL = "https://www.zhipin.com/web/geek/jobs?query={keyword}&city={city_code}"
+SEARCH_LIST_WAIT_SECONDS = 15
 JS_SEARCH_READY = """(() => Boolean(
     document.querySelector('.job-list-box, .job-list-container, .search-job-result, .search-job-list')
     && !document.querySelector('.job-list-loading, .loading-mask')
@@ -751,27 +752,35 @@ class BossCollector:
                                     continue
                                 if wait(3 * delay_multiplier):
                                     return make_result(self.platform, "stopped", "user_stopped", "用户已停止")
-                                if not self.browser.wait_for_load(worker_target, timeout=10):
-                                    combo_complete = False
-                                    page_failures += 1
-                                    hooks.on_parse_failed("BOSS 搜索页加载超时")
-                                    if page_failures >= failure_limit:
-                                        return page_failure_stop()
-                                    continue
                                 signal = confirm_risk(worker_target)
                                 if signal and signal["kind"] == "user_stopped":
                                     return make_result(self.platform, "stopped", "user_stopped", "用户已停止")
                                 if signal:
                                     return risk(signal["kind"], signal["evidence"])
                                 if only_internships:
-                                    if self.browser.evaluate(worker_target, JS_VERIFY_INTERNSHIP_FILTER) is not True:
+                                    for _ in range(SEARCH_LIST_WAIT_SECONDS):
+                                        if self.browser.evaluate(worker_target, JS_VERIFY_INTERNSHIP_FILTER) is True:
+                                            break
+                                        if wait(1):
+                                            return make_result(self.platform, "stopped", "user_stopped", "用户已停止")
+                                    else:
                                         return make_result(
                                             self.platform, "completed_with_shortage", "internship_filter_not_applied",
                                             "无法确认 BOSS 实习筛选已生效，已停止；请在网站核对职位类型后重试",
                                         )
+                                jobs = read_list()
+                                # Search cards can render after the document is complete,
+                                # or while unrelated resources keep it in "loading" state.
+                                # Wait for the content itself, with a bounded stop-aware poll.
+                                if not jobs:
+                                    for _ in range(SEARCH_LIST_WAIT_SECONDS):
+                                        if wait(1):
+                                            return make_result(self.platform, "stopped", "user_stopped", "用户已停止")
+                                        jobs = read_list()
+                                        if jobs:
+                                            break
                                 self._refresh_font_digits(worker_target)
                                 scroll_list = self.browser.evaluate(worker_target, JS_IS_SCROLL_LIST) is True
-                                jobs = read_list()
                                 if scroll_list and jobs:
                                     loaded_page = 1
                                     loaded_ids = list_ids(jobs)
