@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from bosshunter.collection.capabilities import PLATFORM_LABELS
 from bosshunter.employment import BOSS_INTERNSHIP_CARD
 from bosshunter.outsourcing import (
     OUTSOURCING_COMPANIES,
@@ -28,7 +29,8 @@ MANUAL_STATUS_PROTECTED = {"sent", "replied", "resume_sent", "needs_resume", "fo
 DELETION_PROTECTED_HISTORY_ACTIONS = {
     "sent", "manual_sent", "replied", "resume_sent", "needs_resume", "follow_up_sent", "reply_pending", "auto_replied",
 }
-EXTERNAL_MANUAL_SEND_PLATFORMS = {"zhilian", "51job", "liepin"}
+EXTERNAL_PLATFORM_LABELS = {code: label for code, label in PLATFORM_LABELS.items() if code != "boss"}
+EXTERNAL_MANUAL_SEND_PLATFORMS = set(EXTERNAL_PLATFORM_LABELS)
 
 
 def _default_outsourcing_rules() -> Rules:
@@ -413,7 +415,7 @@ def mark_external_jobs_sent(conn: sqlite3.Connection, job_ids: Any, *, confirmed
         if row.get("deleted_at") is not None:
             reasons.append("岗位已进入回收站")
         if platform not in EXTERNAL_MANUAL_SEND_PLATFORMS:
-            reasons.append("仅智联招聘、前程无忧和猎聘支持手动标记已发送")
+            reasons.append("仅支持在外部招聘平台完成投递后手动标记已发送")
         if reasons:
             blocked.append({"job_id": job_id, "reasons": reasons})
         elif str(row.get("status") or "") in completed_statuses:
@@ -423,12 +425,11 @@ def mark_external_jobs_sent(conn: sqlite3.Connection, job_ids: Any, *, confirmed
     if blocked:
         raise JobManualSentConflictError("存在不允许手动标记的岗位，批量操作已整体拒绝", blocked=blocked)
 
-    platform_labels = {"zhilian": "智联招聘", "51job": "前程无忧", "liepin": "猎聘"}
     with conn:
         for row in pending_rows:
             job_id = str(row["id"])
             platform = str(row.get("source_platform") or "")
-            platform_label = platform_labels.get(platform, platform)
+            platform_label = EXTERNAL_PLATFORM_LABELS.get(platform, platform)
             detail = f"用户在{platform_label}完成投递后手动标记"
             conn.execute(
                 "UPDATE jobs SET status = 'sent', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL",

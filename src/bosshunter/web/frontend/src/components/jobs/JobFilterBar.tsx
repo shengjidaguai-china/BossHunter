@@ -1,3 +1,4 @@
+import { PLATFORM_IDS, PLATFORM_LABELS } from '@/lib/platforms'
 import { RotateCcw, Search } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -85,12 +86,7 @@ export function JobFilterBar({
           <MultiSelect className={controlClass} compact={compact} value={filters.status} onChange={value => updateMulti('status', value)} placeholder="全部状态" options={Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))} />
         )}
         {showSource && (
-          <MultiSelect className={controlClass} compact={compact} value={filters.sourcePlatform} onChange={value => updateMulti('sourcePlatform', value)} placeholder="来源平台：全部" options={[
-            { value: 'boss', label: 'BOSS 直聘' },
-            { value: 'zhilian', label: '智联招聘' },
-            { value: '51job', label: '前程无忧' },
-            { value: 'liepin', label: '猎聘' },
-          ]} />
+          <MultiSelect className={controlClass} compact={compact} value={filters.sourcePlatform} onChange={value => updateMulti('sourcePlatform', value)} placeholder="来源平台：全部" options={PLATFORM_IDS.map(value => ({ value, label: PLATFORM_LABELS[value] }))} />
         )}
         {cityOptions.length > 0 && (
           <MultiSelect className={cn(controlClass, compact && 'xl:order-1')} compact={compact} value={filters.city} onChange={value => updateMulti('city', value)} placeholder="城市：全部" options={cityOptions.map(city => ({ value: city, label: city }))} />

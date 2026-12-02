@@ -12,7 +12,7 @@ class PlatformCapabilitiesTests(unittest.TestCase):
         self.assertTrue(platform_supports("boss", "monitor"))
 
     def test_new_platforms_are_read_only(self):
-        for platform in ("zhilian", "51job", "liepin"):
+        for platform in ("zhilian", "51job", "liepin", "yupao"):
             self.assertTrue(platform_supports(platform, "collect"))
             self.assertTrue(platform_supports(platform, "score"))
             self.assertTrue(platform_supports(platform, "greet"))
@@ -29,7 +29,7 @@ class PlatformCapabilitiesTests(unittest.TestCase):
     def test_capability_map_keys(self):
         self.assertEqual(
             set(PLATFORM_CAPABILITIES),
-            {"boss", "zhilian", "51job", "liepin"},
+            {"boss", "zhilian", "51job", "liepin", "yupao"},
         )
 
 
