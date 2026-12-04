@@ -21,7 +21,7 @@ const domains: Record<PlatformId, string> = {
   liepin: 'liepin.com', yupao: 'yupao.com',
 }
 
-export function isExternalPlatform(value: unknown): boolean {
+export function isExternalPlatform(value: unknown): value is Exclude<PlatformId, 'boss'> {
   return isPlatformId(value) && value !== 'boss'
 }
 
