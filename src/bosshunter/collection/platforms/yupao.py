@@ -63,6 +63,11 @@ _SALARY = re.compile(r"薪资面议|面议|\d+(?:\.\d+)?[千万kK元]?(?:\s*[-~�
 _BAD_TEXT = re.compile(r"[\ue000-\uf8ff\ufffd]")
 
 
+def job_is_offline(body: str) -> bool:
+    header = body.partition("职位详情")[0]
+    return bool(_OFFLINE.search(body)) or any(line.strip() == "已招满" for line in header.splitlines())
+
+
 def readable(value: str) -> str:
     value = value.strip()
     return "" if _BAD_TEXT.search(value) else value
@@ -162,7 +167,7 @@ class YupaoCollector:
                 if detail:
                     if job_id(page["url"]) != job_id(url):
                         raise CollectionError("unexpected_page", "职位详情跳转到了其他岗位")
-                    if _OFFLINE.search(body) or "职位详情" in body:
+                    if job_is_offline(body) or "职位详情" in body:
                         return page
                 else:
                     if not matches_search(url, page["url"], page.get("title", "")):
@@ -213,7 +218,7 @@ class YupaoCollector:
         for link in links.values():
             self._wait(hooks, self.delay)
             detail = self._read(hooks, tab, link, detail=True)
-            if _OFFLINE.search(detail["body"]):
+            if job_is_offline(detail["body"]):
                 hooks.on_parse_failed("职位已下线")
                 continue
             try:

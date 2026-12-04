@@ -115,6 +115,28 @@ def test_blocked_pages_never_persist_or_navigate_further(page, reason):
     assert not saved and len(pages.opened) == 1 and pages.closed == ["our-tab"]
 
 
+def test_filled_banner_skips_only_the_closed_job():
+    pages, saved, skipped = Pages(), [], []
+    first = dict(pages.detail)
+    first["body"] = "已招满\n" + first["body"]
+    second = dict(pages.detail)
+    second["body"] = second["body"].replace("维护因子模型", "其他团队已招满，本岗位仍在招聘")
+    second_link = LINK.replace("/123/", "/456/")
+    pages.listing["links"] = [LINK, second_link]
+    callbacks = hooks(saved)
+    callbacks.on_parse_failed = skipped.append
+
+    with patch.object(pages, "evaluate", side_effect=[
+        {"url": search_url("25", KEYWORD), **pages.listing},
+        {"url": LINK, **first},
+        {"url": second_link, **second},
+    ]):
+        assert run(pages, callbacks).status == "completed"
+
+    assert skipped == ["职位已下线"]
+    assert [job.source_job_id for job in saved] == ["456"]
+
+
 def test_detail_stop_and_city_mismatch():
     pages, saved = Pages(), []
     pages.detail["body"] = pages.detail["body"].replace("上海", "杭州")
