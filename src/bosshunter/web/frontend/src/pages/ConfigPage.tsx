@@ -11,7 +11,7 @@ import { SendWindowsInput, sendWindowsError } from '@/components/config/SendWind
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card'
 import { Save, RotateCcw, ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
 import { useState, useEffect, useRef } from 'react'
-import { PLATFORM_LABELS, PLATFORM_SHORT_LABELS } from '@/lib/platforms'
+import { EXTERNAL_PLATFORMS, PLATFORM_IDS, PLATFORM_LABELS, PLATFORM_SHORT_LABELS, isPlatformId, type PlatformId } from '@/lib/platforms'
 
 const AI_SERVICES = {
   anthropic: {
@@ -45,7 +45,6 @@ const AI_SERVICES = {
 } as const
 
 type AiService = keyof typeof AI_SERVICES
-type PlatformId = 'boss' | 'zhilian' | '51job' | 'liepin'
 
 const BOSS_FILTER_OPTIONS = {
   job_type: ['全职', '兼职', '实习'],
@@ -68,9 +67,7 @@ export default function ConfigPage() {
   const [modelList, setModelList] = useState<{ loading: boolean; models: string[]; message?: string; error?: boolean }>({ loading: false, models: [] })
   const modelRequest = useRef<AbortController | null>(null)
   const [cityOptions, setCityOptions] = useState<CityOption[]>([])
-  const [zhilianCityOptions, setZhilianCityOptions] = useState<CityOption[]>([])
-  const [job51CityOptions, setJob51CityOptions] = useState<CityOption[]>([])
-  const [liepinCityOptions, setLiepinCityOptions] = useState<CityOption[]>([])
+  const [externalCities, setExternalCities] = useState<Partial<Record<PlatformId, CityOption[]>>>({})
   const [cityRefreshing, setCityRefreshing] = useState(false)
   const [cityMessage, setCityMessage] = useState('')
 
@@ -114,24 +111,18 @@ export default function ConfigPage() {
         if (!data.ok) setCityMessage(data.error || '本地城市列表读取失败')
       })
       .catch(() => setCityMessage('本地城市列表读取失败'))
-    fetch('/api/cities?platform=zhilian', { cache: 'no-store' })
-      .then(r => r.json())
-      .then(data => {
-        if (Array.isArray(data.cities)) setZhilianCityOptions(data.cities)
-      })
-      .catch(() => {})
-    fetch('/api/cities?platform=51job', { cache: 'no-store' })
-      .then(r => r.json())
-      .then(data => {
-        if (Array.isArray(data.cities)) setJob51CityOptions(data.cities)
-      })
-      .catch(() => {})
-    fetch('/api/cities?platform=liepin', { cache: 'no-store' })
-      .then(r => r.json())
-      .then(data => {
-        if (Array.isArray(data.cities)) setLiepinCityOptions(data.cities)
-      })
-      .catch(() => {})
+    let cancelled = false
+    for (const platform of EXTERNAL_PLATFORMS) {
+      fetch(`/api/cities?platform=${platform}`, { cache: 'no-store' })
+        .then(response => response.json())
+        .then(data => {
+          if (!cancelled && Array.isArray(data.cities)) {
+            setExternalCities(previous => ({ ...previous, [platform]: data.cities }))
+          }
+        })
+        .catch(() => {})
+    }
+    return () => { cancelled = true }
   }, [])
 
   const toggleSection = (key: string) => {
@@ -226,7 +217,7 @@ export default function ConfigPage() {
   }
 
   const updatePlatformCities = (platform: PlatformId, cities: string[]) => {
-    const platformCityOptions = platform === 'zhilian' ? zhilianCityOptions : platform === 'liepin' ? liepinCityOptions : job51CityOptions
+    const platformCityOptions = externalCities[platform] ?? []
     const cityCodes = platform !== 'boss'
       ? Object.fromEntries(cities.map(city => {
         const found = platformCityOptions.find(option => option.name.replace(/市$/, '') === city.replace(/市$/, ''))
@@ -241,7 +232,7 @@ export default function ConfigPage() {
   const setPlatformEnabled = (platform: PlatformId, enabled: boolean) => {
     updateConfig(`platforms.${platform}.enabled`, enabled)
     const currentOrder: PlatformId[] = Array.isArray(config?.collection?.default_order)
-      ? config.collection.default_order.filter((item: unknown): item is PlatformId => item === 'boss' || item === 'zhilian' || item === '51job' || item === 'liepin')
+      ? config.collection.default_order.filter((item: unknown): item is PlatformId => isPlatformId(item))
       : ['boss'] as PlatformId[]
     const nextOrder = enabled
       ? [...currentOrder, ...(!currentOrder.includes(platform) ? [platform] : [])]
@@ -250,8 +241,8 @@ export default function ConfigPage() {
   }
 
   const setCollectionOrder = (value: string) => {
-    const enabled = (['boss', 'zhilian', '51job', 'liepin'] as PlatformId[]).filter(platform => config?.platforms?.[platform]?.enabled !== false)
-    const requested = value.split(',').filter((item): item is PlatformId => item === 'boss' || item === 'zhilian' || item === '51job' || item === 'liepin')
+    const enabled = PLATFORM_IDS.filter(platform => (config?.platforms?.[platform]?.enabled ?? platform === 'boss'))
+    const requested = value.split(',').filter((item): item is PlatformId => isPlatformId(item))
     const next = [...requested, ...enabled.filter(platform => !requested.includes(platform))]
     updateConfig('collection.default_order', next.length ? next : ['boss'])
   }
@@ -284,7 +275,7 @@ export default function ConfigPage() {
   const bossTheoreticalPages = bossEstimateKeywords.length * bossEstimateCities.length * bossEstimateMaxPages
   const bossDailySearchLimit = Math.max(Number(config.collection?.daily_search_page_limit) || 60, 1)
   const bossTheoreticalExceedsLimit = bossTheoreticalPages > bossDailySearchLimit
-  const guidePlatform = (['boss', 'zhilian', '51job', 'liepin'] as PlatformId[])
+  const guidePlatform = PLATFORM_IDS
     .find(platform => config.platforms?.[platform]?.enabled ?? platform === 'boss')
 
   return (
@@ -423,12 +414,12 @@ export default function ConfigPage() {
         <SectionCard title="搜索设置" sectionKey="search" expanded={expandedSections} toggle={toggleSection}>
           <div className="space-y-4">
             <p className="rounded-xl border border-card-border bg-surface px-3 py-2 text-xs leading-5 text-muted">
-              智联、前程无忧和猎聘只自动采集、评分和生成招呼语；岗位池会提供原平台链接，你完成投递后可手动标记“已发送”。BossHunter 不会替你在这些平台发送、回复或监听。
+              外部渠道的岗位可以采集、评分和生成招呼语。在原平台投递后，可回到岗位池标记“已发送”。
             </p>
-            {(['boss', 'zhilian', '51job', 'liepin'] as PlatformId[]).map(platform => {
+            {PLATFORM_IDS.map(platform => {
               const search = platformSearch(platform)
               const label = PLATFORM_LABELS[platform]
-              const platformCityOptions = platform === 'zhilian' ? zhilianCityOptions : platform === 'liepin' ? liepinCityOptions : job51CityOptions
+              const platformCityOptions = externalCities[platform] ?? []
               const enabled = config.platforms?.[platform]?.enabled ?? platform === 'boss'
               const cities = Array.isArray(search.cities) && search.cities.length
                 ? search.cities
@@ -460,7 +451,7 @@ export default function ConfigPage() {
                       /> : <>
                         <Input list={`config-${platform}-city-options`} value={cityInput} onChange={event => updatePlatformCities(platform, event.target.value.split(/[,，]/).map(value => value.trim()).filter(Boolean))} placeholder={platform === '51job' ? '如：上海' : '如：深圳'} />
                         <datalist id={`config-${platform}-city-options`}>{platformCityOptions.map(city => <option key={city.code} value={city.name} />)}</datalist>
-                        <p className="mt-1 text-xs text-muted">{PLATFORM_SHORT_LABELS[platform]}只使用已验证的城市编码；当前内置 {platformCityOptions.length} 个城市。</p>
+                        <p className="mt-1 text-xs text-muted">{PLATFORM_SHORT_LABELS[platform]}可选 {platformCityOptions.length} 个地区。</p>
                         {!!cities.length && <div className="mt-2 flex flex-wrap gap-1">{cities.map((city: string) => {
                           const matched = platformCityOptions.find(option => option.name.replace(/市$/, '') === city.replace(/市$/, ''))
                           return <span key={city} className={`rounded-full px-2 py-1 text-xs ${matched ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'}`}>{city} · {matched ? '已自动识别' : '暂未收录'}</span>
@@ -469,7 +460,7 @@ export default function ConfigPage() {
                     </Field>
                     <div className="grid gap-3 md:grid-cols-2">
                       <Field label="最大页数">
-                        <Input type="number" value={search.max_pages || (platform === 'boss' ? 3 : 1)} onChange={event => updatePlatformSearch(platform, 'max_pages', Number(event.target.value))} min={1} max={10} />
+                        <Input type="number" disabled={platform === 'yupao'} value={platform === 'yupao' ? 1 : search.max_pages || (platform === 'boss' ? 3 : 1)} onChange={event => updatePlatformSearch(platform, 'max_pages', Number(event.target.value))} min={1} max={10} />
                         {platform === 'boss' && bossTheoreticalPages > 0 && (
                           <p className={`mt-1 rounded-lg px-3 py-2 text-xs ${bossTheoreticalExceedsLimit ? 'bg-warning-soft font-bold text-warning' : 'bg-success-soft text-success'}`}>
                             理论最多 {bossTheoreticalPages} 页（{bossEstimateKeywords.length} 个关键词 × {bossEstimateCities.length} 个城市 × {bossEstimateMaxPages} 页）。
@@ -482,7 +473,7 @@ export default function ConfigPage() {
                       <Field label="排序">
                         <Select value={search.sort || 'default'} onChange={event => updatePlatformSearch(platform, 'sort', event.target.value)}>
                           <option value="default">默认</option>
-                          {platform !== '51job' && <option value="newest">最新</option>}
+                          {(platform === 'boss' || platform === 'zhilian' || platform === 'liepin') && <option value="newest">最新</option>}
                         </Select>
                       </Field>
                     </div>
@@ -558,6 +549,10 @@ export default function ConfigPage() {
                   <option value="zhilian,boss">智联招聘 → BOSS 直聘</option>
                   <option value="51job">前程无忧</option>
                   <option value="liepin">猎聘</option>
+                  <option value="yupao">鱼泡直聘</option>
+                  {Array.isArray(config.collection?.default_order) && config.collection.default_order.length > 1 && !['boss,zhilian', 'zhilian,boss', 'boss,zhilian,51job', 'boss,zhilian,51job,liepin'].includes(config.collection.default_order.join(',')) && (
+                    <option value={config.collection.default_order.join(',')}>{config.collection.default_order.map((id: string) => PLATFORM_SHORT_LABELS[id]).join(' → ')}</option>
+                  )}
                   <option value="boss,zhilian,51job">BOSS → 智联 → 前程无忧</option>
                   <option value="boss,zhilian,51job,liepin">BOSS → 智联 → 前程无忧 → 猎聘</option>
                 </Select>
