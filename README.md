@@ -130,12 +130,12 @@ bosshunter run
 
 | 排名 | 维护者 | 贡献分 | 榜内占比 |
 |:---:|---|---:|---:|
-| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | 890 | 49.0% |
-| 🥈 | [@bianshilong0604](https://github.com/bianshilong0604) | 388 | 21.4% |
-| 🥉 | [@yukinoshi](https://github.com/yukinoshi) | 337 | 18.6% |
-| 4 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 199 | 11.0% |
+| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | 1123 | 47.0% |
+| 🥈 | [@bianshilong0604](https://github.com/bianshilong0604) | 574 | 24.0% |
+| 🥉 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 355 | 14.9% |
+| 4 | [@yukinoshi](https://github.com/yukinoshi) | 337 | 14.1% |
 
-截至 **2026-10-31 14:05:12（Asia/Shanghai）**，维护榜按独立事项累计有效工作、已证实影响、验证和推进分，个人不封顶；本榜四人共 **1814 分**。百分比仅为本模型已核实范围内的分数占比，不能当作工时或全部价值占比。实现、自测与自审不重复计入维护榜。0604 的审核团队邀请已接受，见 [#200](https://github.com/shengjidaguai-china/BossHunter/pull/200)。
+截至 **2026-12-04 21:51:52（Asia/Shanghai）**，维护榜按独立事项累计有效工作、已证实影响、验证和推进分，个人不封顶；本榜四人共 **2389 分**。百分比仅为本模型已核实范围内的分数占比，不能当作工时或全部价值占比。实现、自测与自审不重复计入维护榜。@bianshilong0604 的审核团队邀请已接受，见 [#200](https://github.com/shengjidaguai-china/BossHunter/pull/200)。
 
 [查看维护者任期](MAINTAINERS.md) · [查看维护贡献及评分](MAINTENANCE_CONTRIBUTIONS.md) · [查看技术审核规则](GOVERNANCE.md)
 
@@ -143,39 +143,38 @@ bosshunter run
 
 ## 🔥 近 30 天项目贡献榜 Top 10
 
-窗口：**2026-10-02 00:00 至 2026-10-31 14:05:12（Asia/Shanghai）**；只计窗口内实际采用的项目成果或增量。按 [v2.1 标准](CONTRIBUTION_CRITERIA.md) 逐项累计，同分并列，列出所有排名不超过 10 的贡献者。
+窗口：**2026-11-05 00:00 至 2026-12-04 21:51:52（Asia/Shanghai）**；只计窗口内实际采用的项目成果或增量。沿用 [v2.1 标准](CONTRIBUTION_CRITERIA.md)，同分并列，列出所有排名不超过 10 的贡献者。
 
 | 排名 | 贡献者 | 贡献分 | 榜内占比 | 主要贡献 |
 |:---:|---|---:|---:|---|
-| 🥇 | [@D1822787566](https://github.com/D1822787566) | 69 | 18.1% | 采集统计及有界错误明细持久化；首次使用跨页交互引导；筛选菜单键盘及外部点击可访问性；空白学历在前后端一致归为未知 |
-| 🥈 | [@Hr18798895295](https://github.com/Hr18798895295) | 48 | 12.6% | 发送时间窗口严格校验与最终边界检查；Windows 新手安装引导 |
-| 🥉 | [@Pototoooo](https://github.com/Pototoooo) | 35 | 9.2% | 仅实习模式及配置/详情/发送保护 |
-| 4 | [@CHNERUI](https://github.com/CHNERUI) | 30 | 7.9% | HR 名称和中文活跃标签解析；浏览器测试隔离真实标签页 |
-| 5 | [@EricKingWhy](https://github.com/EricKingWhy) | 26 | 6.8% | 城市多选及中文查询参数解码 |
-| 5 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 26 | 6.8% | 外包精确匹配、一致性重算及回归 |
-| 5 | [@miaomiao636](https://github.com/miaomiao636) | 26 | 6.8% | 本地面试准备交接与 Markdown 降级 |
-| 5 | [@PetalEcho](https://github.com/PetalEcho) | 26 | 6.8% | 公司屏蔽预览确认及历史隐藏 |
-| 5 | [@xinGeeks](https://github.com/xinGeeks) | 26 | 6.8% | 外包判定接入、持久化和初版徽标 |
-| 10 | [@c4002159](https://github.com/c4002159) | 24 | 6.3% | 51job 空响应有界重试与降速 |
+| 🥇 | [@QC514227](https://github.com/QC514227) | 67 | 21.3% | HR 活跃度在采集与评分共用过滤；BOSS 全国城市编码及缓存刷新保留；今日投递按发送事件自然日计数；配置原子替换短暂占用时有界重试 |
+| 🥈 | [@AvaliableEndless](https://github.com/AvaliableEndless) | 51 | 16.3% | 有期限持续采集与恢复工作台；BOSS 低产城市切换与剩余关键词跳过 |
+| 🥉 | [@wanliii428-ui](https://github.com/wanliii428-ui) | 45 | 14.3% | 独立评分停止恢复与岗位引用锁一致性；招呼语保留用户明确提供的可信网址 |
+| 4 | [@yuppiez99999](https://github.com/yuppiez99999) | 39 | 12.4% | 非月薪报价按未知薪资处理；BOSS 空壳页与真实空结果诊断；评分生命周期测试夹具明确 UTF-8 |
+| 5 | [@Alessmorelab](https://github.com/Alessmorelab) | 37 | 11.8% | 搜索与筛选导出按字面匹配关键词；七日趋势的日期窗口与跨年排序 |
+| 6 | [@modifiMou](https://github.com/modifiMou) | 28 | 8.9% | 实习卡片证据持久化与跨入口保护 |
+| 7 | [@tlbk1](https://github.com/tlbk1) | 21 | 6.7% | 历史岗位迁移回填一次性标记 |
+| 8 | [@ok-dqt](https://github.com/ok-dqt) | 14 | 4.5% | 侧栏折叠与本地偏好记忆 |
+| 9 | [@CHNERUI](https://github.com/CHNERUI) | 12 | 3.8% | macOS 跳过 Chrome 启动时免安装检查 |
 
 ## 🏆 项目贡献总榜 Top 10
 
-截至 **2026-10-31 14:05:12（Asia/Shanghai）**，累计保留 **52 位**署名，**51 位已评分、2454 分**，另 1 位待分项。个人总分不封顶；百分比为本榜分数占比，与维护榜独立。
+截至 **2026-12-04 21:51:52（Asia/Shanghai）**，累计保留 **59 位**署名，**58 位已评分、2828 分**，另 1 位待分项。个人总分不封顶；百分比为本榜分数占比，与维护榜独立。
 
 | 排名 | 贡献者 | 贡献分 | 榜内占比 | 主要贡献 |
 |:---:|---|---:|---:|---|
-| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | 338 | 13.8% | 智联可选 API-fetch 框架；前端产物按需构建与打包交付；智联配置、时间窗及硬过滤接入；三平台城市快照与加载回退；猎聘词级和页级断点接入等 |
-| 🥈 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 189 | 7.7% | 真实对话轮次同步与安全操作；Agent API 本机访问及确认/任务保护；外包精确匹配、一致性重算及回归；智联普通登录提示与真实登录墙区分；监测回复轮次与操作状态等 |
-| 🥉 | [@yukinoshi](https://github.com/yukinoshi) | 159 | 6.5% | AI 错误分类传播与空响应重试；暂停评分自愈与失败落库；配置凭据优先级一致；Windows 保留端口自动回退；评分字段别名及校验诊断等 |
-| 4 | [@shuaigechz-cloud](https://github.com/shuaigechz-cloud) | 148 | 6.0% | 可编辑、预览并人工确认的定制简历；原文和优化预览、显式选择；对应会话的发送送达验证；HR、自身与系统消息方向；确定性招呼语风格规则等 |
-| 5 | [@D1822787566](https://github.com/D1822787566) | 115 | 4.7% | 采集统计及有界错误明细持久化；手动岗位状态和历史入口；岗位池多选筛选与导出一致性；首次使用跨页交互引导；筛选菜单键盘及外部点击可访问性等 |
-| 6 | [@zhenian-666](https://github.com/zhenian-666) | 109 | 4.4% | 统一采集架构与智联只读采集；独立 AI 评分与恢复流程；岗位回收站和恢复边界；多范围 CSV/XLSX 导出与城市目录 |
-| 7 | [@yuj-029](https://github.com/yuj-029) | 76 | 3.1% | 51job 只读采集核心与页面研究；51job API 采样、分页及断点核心；51job 共享薪资预筛及标题空白兼容 |
-| 8 | [@GioiaZheng](https://github.com/GioiaZheng) | 71 | 2.9% | 凭据脱敏、统一安全读取；限定可发送的 ready 岗位；PDF 依赖可选降级；人工确认与招呼语使用说明；移除不支持的 AI 选项 |
-| 9 | [@pikachuprogrammer01](https://github.com/pikachuprogrammer01) | 53 | 2.2% | 简历拖放、原件保留与双预览；macOS 启动器及安装指南 |
-| 9 | [@zepengfan145-netizen](https://github.com/zepengfan145-netizen) | 53 | 2.2% | 拒绝招呼语编造的未提供网址；招呼语队列进度与真实任务状态；失败招呼语复用直接发送通道 |
+| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | 377 | 13.3% | 智联可选 API-fetch 框架；前端产物按需构建与打包交付；智联配置、时间窗及硬过滤接入；三平台城市快照与加载回退等 |
+| 🥈 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 189 | 6.7% | 真实对话轮次同步与安全操作；Agent API 本机访问及确认/任务保护；外包精确匹配、一致性重算及回归；智联普通登录提示与真实登录墙区分等 |
+| 🥉 | [@yukinoshi](https://github.com/yukinoshi) | 159 | 5.6% | AI 错误分类传播与空响应重试；暂停评分自愈与失败落库；配置凭据优先级一致；Windows 保留端口自动回退等 |
+| 4 | [@shuaigechz-cloud](https://github.com/shuaigechz-cloud) | 148 | 5.2% | 可编辑、预览并人工确认的定制简历；原文和优化预览、显式选择；对应会话的发送送达验证；HR、自身与系统消息方向等 |
+| 5 | [@D1822787566](https://github.com/D1822787566) | 115 | 4.1% | 采集统计及有界错误明细持久化；手动岗位状态和历史入口；岗位池多选筛选与导出一致性；首次使用跨页交互引导等 |
+| 6 | [@zhenian-666](https://github.com/zhenian-666) | 109 | 3.9% | 统一采集架构与智联只读采集；独立 AI 评分与恢复流程；岗位回收站和恢复边界；多范围 CSV/XLSX 导出与城市目录 |
+| 7 | [@yuj-029](https://github.com/yuj-029) | 76 | 2.7% | 51job 只读采集核心与页面研究；51job API 采样、分页及断点核心；51job 共享薪资预筛及标题空白兼容 |
+| 8 | [@GioiaZheng](https://github.com/GioiaZheng) | 71 | 2.5% | 凭据脱敏、统一安全读取；限定可发送的 ready 岗位；PDF 依赖可选降级；人工确认与招呼语使用说明等 |
+| 9 | [@QC514227](https://github.com/QC514227) | 67 | 2.4% | HR 活跃度在采集与评分共用过滤；BOSS 全国城市编码及缓存刷新保留；今日投递按发送事件自然日计数；配置原子替换短暂占用时有界重试 |
+| 10 | [@Lvan826199](https://github.com/Lvan826199) | 60 | 2.1% | 岗位自动刷新及迟到响应隔离；reasoning effort 参数拒绝的限定兼容恢复；独立评分进度持续展示 |
 
-[查看完整项目榜与历月记录](CONTRIBUTORS.md) · [查看维护贡献与工作量](MAINTENANCE_CONTRIBUTIONS.md) · [评分标准](CONTRIBUTION_CRITERIA.md) · [逐项证据](CONTRIBUTION_AUDIT_2026-10-31.md)
+[查看完整项目榜与历月记录](CONTRIBUTORS.md) · [查看维护贡献与工作量](MAINTENANCE_CONTRIBUTIONS.md) · [评分标准](CONTRIBUTION_CRITERIA.md) · [逐项证据](CONTRIBUTION_AUDIT_2026-12-04.md)
 
 ## 许可证
 
