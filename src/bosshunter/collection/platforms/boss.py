@@ -14,7 +14,10 @@ from urllib.parse import quote, urlencode
 import httpx
 
 from bosshunter.ai.prefilter import quick_score
-from bosshunter.employment import internship_config_error, internship_only, internship_rejection
+from bosshunter.employment import (
+    BOSS_INTERNSHIP_CARD, has_internship_card_tag, internship_config_error,
+    internship_only, internship_rejection,
+)
 from bosshunter.browser import close_tab, evaluate, navigate, new_tab, scroll, wait_for_load
 from bosshunter.cities import get_city_code
 from bosshunter.collection.city_yield import CityYieldTracker, TERMINAL_CITIES, normalize_city_policy
@@ -104,6 +107,14 @@ def _decode_fields(raw: dict) -> dict:
             for key, value in raw.items()}
 
 
+def _card_tags(raw: Any) -> list[str]:
+    """Decode card tag texts; tags are a list so _decode_fields skips them."""
+    if not isinstance(raw, dict):
+        return []
+    return [decode_boss_text(tag) if isinstance(tag, str) else str(tag or "")
+            for tag in (raw.get("tags") or [])]
+
+
 _SALARY_DECODE_ACTIONS = ("stop", "skip_job")
 
 
@@ -130,6 +141,26 @@ JS_VERIFY_INTERNSHIP_FILTER = """(() => {
 })()"""
 
 JS_IS_SCROLL_LIST = "Boolean(document.querySelector('.page-jobs .job-list-container .rec-job-list'))"
+
+JS_VERIFY_SEARCH_PAGE = """
+(() => {
+	const jobCards = document.querySelectorAll('.job-card-wrap').length;
+	if (jobCards > 0) return JSON.stringify({ready: true, reason: 'job_cards_present'});
+	const markers = [
+		'.page-jobs', '.job-list-container', '.search-condition',
+		'.condition-search', '.rec-job-list', '.job-search-sidebar',
+		'.search-job-result', '.job-list',
+	];
+	for (const sel of markers) {
+		if (document.querySelector(sel)) return JSON.stringify({ready: true, reason: 'structure_present'});
+	}
+	const title = String(document.title || '');
+	if (/求职|找工作|招聘信息.*BOSS|BOSS直聘/.test(title) && document.body?.innerText?.length < 500) {
+		return JSON.stringify({ready: false, reason: 'generic_shell_title'});
+	}
+	return JSON.stringify({ready: false, reason: 'no_search_structure'});
+})()
+"""
 # Chrome can defer native scroll events in a hidden tab. The site's public
 # scroll handler must run after moving the viewport to request the next batch.
 JS_DISPATCH_LIST_SCROLL = "window.dispatchEvent(new Event('scroll'))"
@@ -186,6 +217,7 @@ JS_EXTRACT_LIST = """
             title: nameEl.textContent.trim(), salary: salaryEl ? salaryEl.textContent.trim() : '',
             experience: tags[0] ? tags[0].textContent.trim() : '',
             education: tags[1] ? tags[1].textContent.trim() : '',
+            tags: Array.from(tags).map((t) => t.textContent.trim()).filter(Boolean),
             company: companyEl ? companyEl.textContent.trim() : '',
             location: locationEl ? locationEl.textContent.trim() : '', url: href
         });
@@ -422,6 +454,7 @@ class BossCollector:
         page_failures = 0
         seen_jobs = 0
         incomplete_combos = 0
+        empty_shell_pages = 0
         undecodable_salary: set[str] = set()
         salary_decode_action = _salary_decode_failure_action(self.config)
 
@@ -541,6 +574,14 @@ class BossCollector:
                     new_jobs = [job for job in jobs if not isinstance(job, dict) or not job.get("url")
                                 or generate_boss_job_id(job["url"]) not in loaded_ids]
                     loaded_ids.update(list_ids(jobs))
+                    # Scroll loads one batch on the same search page: confirm the
+                    # internship filter is still in effect before the batch is
+                    # processed. DOM-only check; no extra request or quota.
+                    if only_internships and self.browser.evaluate(worker_target, JS_VERIFY_INTERNSHIP_FILTER) is not True:
+                        raise ListStopped(make_result(
+                            self.platform, "completed_with_shortage", "internship_filter_not_applied",
+                            "无法确认 BOSS 实习筛选已生效，已停止；请在网站核对职位类型后重试",
+                        ))
                     return new_jobs
             if not valid_list_seen:
                 raise ListStopped(make_result(self.platform, "failed", "list_parse_failed", "BOSS 滚动列表无法解析，需要检查页面"))
@@ -761,6 +802,15 @@ class BossCollector:
                                 return make_result(self.platform, "stopped", "user_stopped", "用户已停止")
                             if signal:
                                 return risk(signal["kind"], signal["evidence"])
+                            page_state = self.browser.evaluate(worker_target, JS_VERIFY_SEARCH_PAGE)
+                            try:
+                                verified = json.loads(page_state) if isinstance(page_state, str) else page_state
+                            except (json.JSONDecodeError, TypeError):
+                                verified = None
+                            if isinstance(verified, dict) and not verified.get("ready"):
+                                empty_shell_pages += 1
+                                hooks.on_event(message=f"BOSS 搜索页未加载岗位列表（疑似 CDP 导航空壳页：{verified.get('reason', 'unknown')}）")
+                                break
                             if self.browser.evaluate(worker_target, JS_SEARCH_READY) is not True:
                                 return make_result(self.platform, "failed", "list_load_unconfirmed", "BOSS 空列表尚未可靠加载，等待检查")
                             yield_city("no_jobs_for_search")
@@ -794,6 +844,11 @@ class BossCollector:
                                 continue
                             if not hooks.on_list_candidate(candidate):
                                 continue
+                            # The internship-only search has passed
+                            # JS_VERIFY_INTERNSHIP_FILTER above, so a card tag such
+                            # as 「X天/周」/「X个月」 is trustworthy internship evidence.
+                            if only_internships and has_internship_card_tag(_card_tags(raw)):
+                                candidate = replace(candidate, employment_source=BOSS_INTERNSHIP_CARD)
                             if _PRIVATE_GLYPH.search(candidate.salary):
                                 if salary_decode_action != "skip_job":
                                     hooks.on_parse_failed("BOSS 薪资包含未识别的字体字符")
@@ -914,6 +969,12 @@ class BossCollector:
                 if worker_target:
                     self.browser.close_tab(worker_target)
         if not seen_jobs:
+            if empty_shell_pages > 0:
+                return PlatformCollectionResult(
+                    self.platform, "completed_with_shortage", "cdp_empty_shell",
+                    f"BOSS 本轮未读取到岗位，{empty_shell_pages} 个搜索页缺少岗位列表 DOM（CDP 导航可能触发平台反爬空壳页）。"
+                    "建议：在同一 Chrome 中手动打开搜索页确认岗位正常显示；或尝试重新采集。",
+                )
             return make_result(
                 self.platform, "completed_with_shortage", last_yield_reason or "no_jobs_extracted",
                 "BOSS 本轮未读取到岗位，请检查搜索页是否加载完成、登录状态及搜索条件",
@@ -998,4 +1059,5 @@ class BossCollector:
             company_industry=str(detail.get("company_industry") or "").strip(),
             url=detail_url,
             source_keyword=candidate.source_keyword,
+            employment_source=candidate.employment_source,
         )
