@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import type { WorkbenchTask } from '@/hooks/useDashboard'
-import { EXTERNAL_PLATFORMS, PLATFORM_IDS, PLATFORM_LABELS, PLATFORM_SHORT_LABELS, isPlatformId, type PlatformId } from '@/lib/platforms'
+import { EXTERNAL_PLATFORMS, PLATFORM_IDS, PLATFORM_LABELS, PLATFORM_SHORT_LABELS, YUPAO_PAGE_LIMIT_HINT, isPlatformId, type PlatformId } from '@/lib/platforms'
 
 
 interface PlatformDraft {
@@ -338,6 +338,7 @@ export function CollectJobsDialog({ open, mode = 'collect', activeTask, onClose,
                     <label className="text-xs font-bold text-muted">最大页数<Input type="number" min={1} max={10} disabled={platform === 'yupao'} value={platform === 'yupao' ? '1' : draft.maxPages} onChange={event => updateDraft(platform, 'maxPages', event.target.value)} /></label>
                     <label className="text-xs font-bold text-muted">排序<Select value={draft.sort} onChange={event => updateDraft(platform, 'sort', event.target.value)}><option value="default">默认</option>{(platform === 'boss' || platform === 'zhilian' || platform === 'liepin') && <option value="newest">最新</option>}</Select></label>
                   </div>
+                  {platform === 'yupao' && <p className="text-xs text-muted">{YUPAO_PAGE_LIMIT_HINT}</p>}
                 </div>}
                 {!draft.enabled && mode === 'full' && platform !== 'boss' && <p className="mt-3 text-xs text-muted">当前只支持“岗位采集”，不进入发送全流程。</p>}
               </section>

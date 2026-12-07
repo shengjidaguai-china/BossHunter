@@ -1,7 +1,7 @@
 import json
 from threading import Event
 from urllib.parse import parse_qs, urlsplit
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pytest
 
@@ -67,6 +67,51 @@ def run(pages, callbacks, city="上海"):
     collector = YupaoCollector(CONFIG, session=pages, delay=0)
     with patch("bosshunter.collection.platforms.yupao.SendWindowChecker.is_active", return_value=True):
         return collector.collect(request, callbacks)
+
+
+def test_each_navigation_waits_even_after_an_empty_search():
+    pages, callbacks = Pages(), hooks([])
+    request = PlatformCollectionRequest("yupao", ["空缺", KEYWORD], ["上海"], {"上海": "25"}, max_pages=1)
+    waits = []
+
+    def record_wait(seconds):
+        waits.append((len(pages.opened), seconds))
+        return False
+
+    with (
+        patch("bosshunter.collection.platforms.yupao.SendWindowChecker.is_active", return_value=True),
+        patch("bosshunter.collection.platforms.yupao.random.uniform", side_effect=[11, 15, 13]) as sample,
+        patch.object(callbacks.stop_event, "wait", side_effect=record_wait),
+        patch.object(pages, "evaluate", side_effect=[
+            {"url": search_url("25", "空缺"), "body": "暂无职位", "links": []},
+            {"url": search_url("25", KEYWORD), **pages.listing},
+            {"url": LINK, **pages.detail},
+        ]),
+    ):
+        assert YupaoCollector(CONFIG, session=pages).collect(request, callbacks).status == "completed"
+
+    assert sample.call_args_list == [call(10, 18)] * 3
+    assert waits == [(0, 11), (1, 15), (2, 13)]
+    assert pages.opened == [search_url("25", "空缺"), search_url("25", KEYWORD), LINK]
+
+
+def test_stop_during_fixed_wait_closes_tab_without_navigation():
+    pages, callbacks = Pages(), hooks([])
+    request = PlatformCollectionRequest("yupao", [KEYWORD], ["上海"], {"上海": "25"}, max_pages=1)
+    collector = YupaoCollector(CONFIG, session=pages, delay=(3, 3))
+    with (
+        patch("bosshunter.collection.platforms.yupao.SendWindowChecker.is_active", return_value=True),
+        patch.object(callbacks.stop_event, "wait", return_value=True) as wait,
+    ):
+        assert collector.collect(request, callbacks).reason_code == "user_stopped"
+    wait.assert_called_once_with(3)
+    assert pages.opened == [] and pages.closed == ["our-tab"]
+
+
+@pytest.mark.parametrize("delay", [-1, (3, 1), (0, float("inf"))])
+def test_invalid_wait_range(delay):
+    with pytest.raises(ValueError, match="等待区间"):
+        YupaoCollector(CONFIG, delay=delay)
 
 
 def test_public_search_and_manual_delivery(tmp_path):

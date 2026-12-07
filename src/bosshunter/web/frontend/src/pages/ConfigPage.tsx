@@ -11,7 +11,7 @@ import { SendWindowsInput, sendWindowsError } from '@/components/config/SendWind
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card'
 import { Save, RotateCcw, ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
 import { useState, useEffect, useRef } from 'react'
-import { EXTERNAL_PLATFORMS, PLATFORM_IDS, PLATFORM_LABELS, PLATFORM_SHORT_LABELS, isPlatformId, type PlatformId } from '@/lib/platforms'
+import { EXTERNAL_PLATFORMS, PLATFORM_IDS, PLATFORM_LABELS, PLATFORM_SHORT_LABELS, YUPAO_PAGE_LIMIT_HINT, isPlatformId, type PlatformId } from '@/lib/platforms'
 
 const AI_SERVICES = {
   anthropic: {
@@ -459,7 +459,7 @@ export default function ConfigPage() {
                       </>}
                     </Field>
                     <div className="grid gap-3 md:grid-cols-2">
-                      <Field label="最大页数">
+                      <Field label="最大页数" hint={platform === 'yupao' ? YUPAO_PAGE_LIMIT_HINT : undefined}>
                         <Input type="number" disabled={platform === 'yupao'} value={platform === 'yupao' ? 1 : search.max_pages || (platform === 'boss' ? 3 : 1)} onChange={event => updatePlatformSearch(platform, 'max_pages', Number(event.target.value))} min={1} max={10} />
                         {platform === 'boss' && bossTheoreticalPages > 0 && (
                           <p className={`mt-1 rounded-lg px-3 py-2 text-xs ${bossTheoreticalExceedsLimit ? 'bg-warning-soft font-bold text-warning' : 'bg-success-soft text-success'}`}>

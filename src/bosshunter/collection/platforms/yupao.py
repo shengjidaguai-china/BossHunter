@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import random
 import re
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -135,20 +137,24 @@ class _Stopped(Exception):
 class YupaoCollector:
     platform = "yupao"
 
-    def __init__(self, config=None, *, session=browser, delay=10):
+    def __init__(self, config=None, *, session=browser, delay: float | tuple[float, float] = (10, 18)):
         self.config = config or {}
         self.session = session
-        self.delay = delay
+        low, high = (delay, delay) if isinstance(delay, (int, float)) else delay
+        if not (math.isfinite(low) and math.isfinite(high) and 0 <= low <= high):
+            raise ValueError("采集等待区间必须为有限非负数，且最小值不能大于最大值")
+        self.delay_range = (low, high)
 
-    @staticmethod
-    def _wait(hooks, seconds):
+    def _wait(self, hooks, seconds=None):
+        if seconds is None:
+            seconds = random.uniform(*self.delay_range)
         if hooks.stop_event is None:
             time.sleep(seconds)
         elif hooks.stop_event.wait(seconds):
             raise _Stopped
 
     def _read(self, hooks, tab, url, *, detail=False):
-        self._wait(hooks, 0)
+        self._wait(hooks)
         if not self.session.navigate(tab, url):
             raise CollectionError("navigation_failed", "无法打开招聘页面")
         self.session.wait_for_load(tab, timeout=15)
@@ -216,7 +222,6 @@ class YupaoCollector:
         if not links:
             raise CollectionError("selector_changed", "列表未包含原平台职位链接")
         for link in links.values():
-            self._wait(hooks, self.delay)
             detail = self._read(hooks, tab, link, detail=True)
             if job_is_offline(detail["body"]):
                 hooks.on_parse_failed("职位已下线")
@@ -246,4 +251,3 @@ class YupaoCollector:
                 raise _Stopped
             if not hooks.can_checkpoint():
                 raise CollectionError("save_failed", "岗位保存失败")
-        self._wait(hooks, self.delay)

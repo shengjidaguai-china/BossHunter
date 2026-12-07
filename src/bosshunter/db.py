@@ -30,7 +30,8 @@ DELETION_PROTECTED_HISTORY_ACTIONS = {
     "sent", "manual_sent", "replied", "resume_sent", "needs_resume", "follow_up_sent", "reply_pending", "auto_replied",
 }
 EXTERNAL_PLATFORM_LABELS = {code: label for code, label in PLATFORM_LABELS.items() if code != "boss"}
-EXTERNAL_MANUAL_SEND_PLATFORMS = set(EXTERNAL_PLATFORM_LABELS)
+# A display label alone must never grant permission to change delivery status.
+EXTERNAL_MANUAL_SEND_PLATFORMS = frozenset({"zhilian", "51job", "liepin", "yupao"})
 
 
 def _default_outsourcing_rules() -> Rules:

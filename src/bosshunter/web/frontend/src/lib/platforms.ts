@@ -5,6 +5,8 @@ export function isPlatformId(value: unknown): value is PlatformId {
   return PLATFORM_IDS.some(id => id === value)
 }
 
+export const YUPAO_PAGE_LIMIT_HINT = '每组城市和关键词仅采集公开首屏。'
+
 export const EXTERNAL_PLATFORMS = PLATFORM_IDS.filter(id => id !== 'boss')
 
 export const PLATFORM_LABELS: Record<string, string> = {
