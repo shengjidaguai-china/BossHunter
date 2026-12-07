@@ -136,7 +136,9 @@ def test_collector_waits_for_detail_then_guards(title, jd, count):
     _, items, events, scripts = collect_fixture(title, jd)
     assert JS_EXTRACT_DETAIL in scripts  # type missing on card must reach JD
     assert len(items) == count
-    assert sum(bool(e.get("increment_filtered")) for e in events) == 1 - count
+    filtered = [e for e in events if e.get("increment_filtered")]
+    assert len(filtered) == 1 - count
+    assert all(isinstance(e.get("filtered_candidate"), JobCandidate) for e in filtered)
 
 
 @pytest.mark.parametrize("applied", [False, None, "true", {}])
