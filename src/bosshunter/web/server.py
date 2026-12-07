@@ -79,10 +79,11 @@ from bosshunter.db import (
 	update_job_status,
 	update_jobs_manual_status,
 )
-from bosshunter.collection.capabilities import platform_supports
+from bosshunter.collection.capabilities import PLATFORM_LABELS, platform_supports
 from bosshunter.collection.orchestrator import CollectionOrchestrator, normalize_collection_options
 from bosshunter.collection.platforms.zhilian import load_zhilian_city_snapshot
 from bosshunter.collection.platforms.job51 import load_51job_city_snapshot
+from bosshunter.collection.platforms.yupao import YUPAO_CITIES
 from bosshunter.collection.platforms.liepin import load_liepin_city_snapshot
 from bosshunter.collection_run_store import (
 	boss_resume_options,
@@ -1261,7 +1262,7 @@ def api_job_search():
 		params.extend(status_filters)
 	source_platforms = _query_values("source_platform")
 	if source_platforms:
-		if any(value not in {"boss", "zhilian", "51job", "liepin"} for value in source_platforms):
+		if any(value not in PLATFORM_LABELS for value in source_platforms):
 			return _json_response({"error": "source_platform 参数无效"}, 400)
 		placeholders = ",".join("?" for _ in source_platforms)
 		conditions.append(f"COALESCE(source_platform, 'boss') IN ({placeholders})")
@@ -1864,7 +1865,7 @@ def api_workbench_task_start():
 					"enabled": platform in selected_platforms,
 					"search": value,
 				}
-			for platform in ("boss", "zhilian", "51job", "liepin"):
+			for platform in PLATFORM_LABELS:
 				if platform not in selected_platforms and isinstance(platform_configs.get(platform), dict):
 					platform_configs[platform]["enabled"] = False
 			base_config["platforms"] = platform_configs
@@ -2841,7 +2842,7 @@ def api_agent_onboarding():
 		if not (_agent_has_saved_string_list(saved_search, "cities") or _agent_has_saved_string_list(saved_profile, "target_cities")):
 			missing.append({"key": "cities", "prompt": "你希望在哪些城市求职？"})
 		if not preferences["platform_order"]:
-			missing.append({"key": "platform_order", "prompt": "默认使用 BOSS 直聘，是否还要加入智联、51job 或猎聘？"})
+			missing.append({"key": "platform_order", "prompt": "默认使用 BOSS 直聘，是否还要加入智联、51job、猎聘或鱼泡直聘？"})
 
 		return _json_response({
 			"api_version": AGENT_API_VERSION,
@@ -3064,7 +3065,7 @@ def api_agent_task_start():
 				]
 				if collection_only:
 					return _json_response({
-						"error": "智联、前程无忧和猎聘只能单独采集，不能进入投递全流程",
+						"error": "外部招聘平台请使用岗位采集，投递全流程仅支持 BOSS 直聘",
 						"collection_only_platforms": collection_only,
 					}, 400)
 				options["auto_score"] = True
@@ -3132,6 +3133,9 @@ def api_city_snapshot():
 			"note": snapshot.get("note", ""),
 			"cities": snapshot["cities"],
 		})
+	if platform == "yupao":
+		cities = [{"name": name, "code": code} for name, code in YUPAO_CITIES.items()]
+		return _json_response({"ok": True, "source": "bundled", "count": len(cities), "cities": cities})
 	if platform == "liepin":
 		snapshot = load_liepin_city_snapshot()
 		return _json_response({
@@ -3163,8 +3167,8 @@ def api_city_snapshot():
 @app.route("/api/cities/refresh", method="POST")
 def api_city_refresh():
 	platform = request.params.get("platform", "").strip().lower()
-	if platform in {"zhilian", "51job", "liepin"}:
-		label = "智联" if platform == "zhilian" else "51job" if platform == "51job" else "猎聘"
+	if platform in PLATFORM_LABELS and platform != "boss":
+		label = PLATFORM_LABELS[platform]
 		return _json_response({
 			"ok": False,
 			"source": "local",

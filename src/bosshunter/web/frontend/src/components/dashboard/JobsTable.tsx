@@ -4,7 +4,7 @@ import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Ban, CheckCircle2, ChevronDown, ChevronUp, ExternalLink, Trash2 } from 'lucide-react'
 import { getStatusLabel } from '@/lib/status'
-import { PLATFORM_SHORT_LABELS } from '@/lib/platforms'
+import { isExternalPlatform, PLATFORM_SHORT_LABELS, safeJobUrl } from '@/lib/platforms'
 import type { Job } from '@/hooks/useDashboard'
 import type { JobSortKey, JobSortOrder } from '@/hooks/useJobSearch'
 import { InterviewPreparation } from '@/components/jobs/InterviewPreparation'
@@ -27,28 +27,6 @@ interface JobsTableProps {
   sortBy: JobSortKey
   sortOrder: JobSortOrder
   onSortChange: (sortBy: JobSortKey) => void
-}
-
-function safeJobUrl(job: Job): string | null {
-  const platform = job.source_platform || 'boss'
-  if (platform !== 'boss' && platform !== 'zhilian' && platform !== '51job' && platform !== 'liepin') return null
-  try {
-    const parsed = platform === 'boss'
-      ? new URL(job.url || '', 'https://www.zhipin.com')
-      : new URL(job.url || '')
-    if (parsed.protocol !== 'https:') return null
-    const rootDomain = platform === 'boss'
-      ? 'zhipin.com'
-      : platform === 'zhilian'
-        ? 'zhaopin.com'
-        : platform === '51job'
-          ? '51job.com'
-          : 'liepin.com'
-    if (parsed.hostname !== rootDomain && !parsed.hostname.endsWith(`.${rootDomain}`)) return null
-    return parsed.toString()
-  } catch {
-    return null
-  }
 }
 
 function statusVariant(status: string) {
@@ -147,8 +125,8 @@ export function JobsTable({ jobs, page, pageSize, total, onPageChange, selectedI
             <tbody>
               {jobs.map(job => {
                 const isExpanded = expanded === job.id
-                const isExternalPlatform = job.source_platform === 'zhilian' || job.source_platform === '51job' || job.source_platform === 'liepin'
-                const jobUrl = safeJobUrl(job)
+                const external = isExternalPlatform(job.source_platform)
+                const jobUrl = safeJobUrl(job.url, job.source_platform || 'boss')
                 const alreadySent = ['sent', 'replied', 'resume_sent', 'needs_resume', 'follow_up_sent'].includes(job.status)
                 const company = (job.company || '').trim()
                 const blockedRule = blockedCompanies.find(rule => rule.trim() && company.toLowerCase().includes(rule.trim().toLowerCase()))
@@ -204,20 +182,20 @@ export function JobsTable({ jobs, page, pageSize, total, onPageChange, selectedI
                       {hasActions && (
                         <td className="px-3 py-3" onClick={event => event.stopPropagation()}>
                           <div className="flex flex-wrap items-center justify-center gap-1.5">
-                            {isExternalPlatform && jobUrl && (
+                            {external && jobUrl && (
                               <a href={jobUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-lg border border-card-border px-2 py-1.5 text-[11px] font-bold text-primary hover:bg-secondary">
                                 <ExternalLink className="h-3.5 w-3.5" />打开平台
                               </a>
                             )}
-                            {isExternalPlatform && !jobUrl && (
+                            {external && !jobUrl && (
                               <span className="rounded-lg bg-warning-soft px-2 py-1.5 text-[11px] font-bold text-warning">链接不可用</span>
                             )}
-                            {!isExternalPlatform && jobUrl && (
+                            {!external && jobUrl && (
                               <a href={jobUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-lg border border-card-border px-2 py-1.5 text-[11px] font-bold text-primary hover:bg-secondary">
                                 <ExternalLink className="h-3.5 w-3.5" />跳转岗位
                               </a>
                             )}
-                            {isExternalPlatform && onMarkManuallySent && (
+                            {external && onMarkManuallySent && (
                               <button
                                 type="button"
                                 disabled={alreadySent}

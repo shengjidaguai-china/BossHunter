@@ -10,7 +10,7 @@
 |---|---|---|
 | `profile` | `resume_path`, `salary_min/max`, `deal_breakers` | 简历、期望薪资与排除条件 |
 | `search` | `keywords`, `cities`, `max_pages` | 默认搜索策略 |
-| `platforms` | `boss`, `zhilian`, `51job`, `liepin` | 各平台开关与独立搜索条件 |
+| `platforms` | `boss`, `zhilian`, `51job`, `liepin`, `yupao` | 各平台开关与独立搜索条件 |
 | `collection` | `daily_search_page_limit`, `risk_pause_*` | 采集额度与风险暂停策略 |
 | `scoring` | `threshold`, `max_candidates` | 评分阈值与候选数量 |
 | `throttle` | `daily_limit`, `interval_min/max`, `send_windows` | 低频发送策略 |
@@ -78,3 +78,5 @@ bosshunter ai-status
   原有人工确认、薪资/排除词规则、发送额度、节流、验证码及风险暂停机制保持不变。
 - 页面展示独立的职位类型和待核实原因；不修改已有记录中的校招/社招字段。
   `jobs` 表通过幂等迁移新增可空列 `employment_source`。旧行保持 NULL，重复初始化不会重写已有证据或校招/社招字段。
+
+鱼泡直聘默认关闭。在工作台「采集岗位」勾选渠道，填写城市和关键词。鱼泡每个城市、关键词读取一页公开列表。投递后可在岗位池手动标记已发送。

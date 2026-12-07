@@ -1,0 +1,213 @@
+import json
+from threading import Event
+from urllib.parse import parse_qs, urlsplit
+from unittest.mock import call, patch
+
+import pytest
+
+from bosshunter.collection.base import CollectionError, CollectorHooks
+from bosshunter.collection.models import PlatformCollectionRequest
+from bosshunter.collection.orchestrator import CollectionOrchestrator, normalize_collection_options
+from bosshunter.collection.platforms.yupao import YupaoCollector, job_id, matches_search, search_url
+from bosshunter.db import get_db, mark_external_jobs_sent
+
+
+LINK = "https://www.yupao.com/zhaogong/123/abcdef.html?recallAddressId=8"
+KEYWORD = "量化 C++ & Python"
+CONFIG = {
+    "profile": {"allow_internship": True, "filter_unparsed_salary": False},
+    "throttle": {"day_off_probability": 0, "send_windows": ["00:00-23:59"]},
+}
+
+
+class Pages:
+    def __init__(self):
+        self.closed = []
+        self.opened = []
+        self.detail = {
+            "title": "量化研究员招聘", "heading": "量化研究员", "company": "",
+            "body": (
+                "登录丨注册\n量化研究员\n1.5-2万/月\n职位详情\n举报\n维护因子模型\n职位总结\n工商信息\n"
+                "公司名称：\n示例资管\n法定代表人：\n某某\n工作地址\n上海市浦东新区\n搜索\n"
+            ),
+        }
+        self.listing = {"body": "登录/注册\n搜索职位", "links": [LINK, LINK]}
+
+    def new_tab(self, url, background):
+        assert url == "about:blank" and background
+        return "our-tab"
+
+    def navigate(self, tab, url):
+        assert tab == "our-tab"
+        self.opened.append(url)
+        return True
+
+    def wait_for_load(self, tab, timeout):
+        return True
+
+    def evaluate(self, tab, script):
+        url = self.opened[-1]
+        if job_id(url):
+            page = self.detail
+        else:
+            page = self.listing
+        return json.dumps({"url": url, **page})
+
+    def close_tab(self, tab):
+        self.closed.append(tab)
+
+
+def hooks(saved):
+    return CollectorHooks(Event(), lambda _: True, lambda job: saved.append(job) is None,
+                          lambda message: None, lambda **kwargs: None)
+
+
+def run(pages, callbacks, city="上海"):
+    request = PlatformCollectionRequest("yupao", [KEYWORD], [city], {city: "25"}, max_pages=1)
+    collector = YupaoCollector(CONFIG, session=pages, delay=0)
+    with patch("bosshunter.collection.platforms.yupao.SendWindowChecker.is_active", return_value=True):
+        return collector.collect(request, callbacks)
+
+
+def test_each_navigation_waits_even_after_an_empty_search():
+    pages, callbacks = Pages(), hooks([])
+    request = PlatformCollectionRequest("yupao", ["空缺", KEYWORD], ["上海"], {"上海": "25"}, max_pages=1)
+    waits = []
+
+    def record_wait(seconds):
+        waits.append((len(pages.opened), seconds))
+        return False
+
+    with (
+        patch("bosshunter.collection.platforms.yupao.SendWindowChecker.is_active", return_value=True),
+        patch("bosshunter.collection.platforms.yupao.random.uniform", side_effect=[11, 15, 13]) as sample,
+        patch.object(callbacks.stop_event, "wait", side_effect=record_wait),
+        patch.object(pages, "evaluate", side_effect=[
+            {"url": search_url("25", "空缺"), "body": "暂无职位", "links": []},
+            {"url": search_url("25", KEYWORD), **pages.listing},
+            {"url": LINK, **pages.detail},
+        ]),
+    ):
+        assert YupaoCollector(CONFIG, session=pages).collect(request, callbacks).status == "completed"
+
+    assert sample.call_args_list == [call(10, 18)] * 3
+    assert waits == [(0, 11), (1, 15), (2, 13)]
+    assert pages.opened == [search_url("25", "空缺"), search_url("25", KEYWORD), LINK]
+
+
+def test_stop_during_fixed_wait_closes_tab_without_navigation():
+    pages, callbacks = Pages(), hooks([])
+    request = PlatformCollectionRequest("yupao", [KEYWORD], ["上海"], {"上海": "25"}, max_pages=1)
+    collector = YupaoCollector(CONFIG, session=pages, delay=(3, 3))
+    with (
+        patch("bosshunter.collection.platforms.yupao.SendWindowChecker.is_active", return_value=True),
+        patch.object(callbacks.stop_event, "wait", return_value=True) as wait,
+    ):
+        assert collector.collect(request, callbacks).reason_code == "user_stopped"
+    wait.assert_called_once_with(3)
+    assert pages.opened == [] and pages.closed == ["our-tab"]
+
+
+@pytest.mark.parametrize("delay", [-1, (3, 1), (0, float("inf"))])
+def test_invalid_wait_range(delay):
+    with pytest.raises(ValueError, match="等待区间"):
+        YupaoCollector(CONFIG, delay=delay)
+
+
+def test_public_search_and_manual_delivery(tmp_path):
+    pages = Pages()
+    options = normalize_collection_options(CONFIG, {
+        "platform_order": ["yupao"],
+        "platforms": {"yupao": {"keywords": [KEYWORD], "cities": ["上海"], "city_codes": {"上海": "wrong"},
+                                "max_pages": 1}},
+    })
+    assert options["platforms"]["yupao"]["city_codes"] == {"上海": "25"}
+    path = tmp_path / "jobs.db"
+    runner = CollectionOrchestrator(CONFIG, db_path=path)
+    assert runner.registry.get("yupao").platform == "yupao"
+    runner.registry.register("yupao", lambda: YupaoCollector(CONFIG, session=pages, delay=0))
+    with patch("bosshunter.collection.platforms.yupao.SendWindowChecker.is_active", return_value=True):
+        runner.run(options)
+        CollectionOrchestrator(CONFIG, db_path=path, registry=runner.registry).run(options)
+    assert pages.closed == ["our-tab", "our-tab"]
+    params = parse_qs(urlsplit(pages.opened[0]).query)
+    assert params["keywords"] == [KEYWORD]
+    conn = get_db(path)
+    try:
+        rows = conn.execute("SELECT * FROM jobs").fetchall()
+        assert len(rows) == 1
+        row = dict(rows[0])
+        assert row["id"] == "yupao:" + job_id(LINK)
+        assert row["url"] == LINK and row["source_keyword"] == KEYWORD
+        assert (row["title"], row["company"], row["salary"], row["city"]) == ("量化研究员", "示例资管", "1.5-2万/月", "上海")
+        assert "因子" in row["jd"] and "投递要求" not in row["jd"]
+        assert mark_external_jobs_sent(conn, [row["id"]], confirmed=True)["affected_count"] == 1
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("page,reason", [
+    ({"body": "安全验证", "links": []}, "rate_limit"),
+    ({"body": "请先登录", "links": []}, "login_required"),
+    ({"body": "其他页面", "links": ["https://www.yupao.com.evil.example/zhaogong/1.html"]}, "selector_changed"),
+])
+def test_blocked_pages_never_persist_or_navigate_further(page, reason):
+    pages, saved = Pages(), []
+    pages.listing = page
+    with pytest.raises(CollectionError) as error:
+        run(pages, hooks(saved))
+    assert error.value.code == reason
+    assert not saved and len(pages.opened) == 1 and pages.closed == ["our-tab"]
+
+
+def test_filled_banner_skips_only_the_closed_job():
+    pages, saved, skipped = Pages(), [], []
+    first = dict(pages.detail)
+    first["body"] = "已招满\n" + first["body"]
+    second = dict(pages.detail)
+    second["body"] = second["body"].replace("维护因子模型", "其他团队已招满，本岗位仍在招聘")
+    second_link = LINK.replace("/123/", "/456/")
+    pages.listing["links"] = [LINK, second_link]
+    callbacks = hooks(saved)
+    callbacks.on_parse_failed = skipped.append
+
+    with patch.object(pages, "evaluate", side_effect=[
+        {"url": search_url("25", KEYWORD), **pages.listing},
+        {"url": LINK, **first},
+        {"url": second_link, **second},
+    ]):
+        assert run(pages, callbacks).status == "completed"
+
+    assert skipped == ["职位已下线"]
+    assert [job.source_job_id for job in saved] == ["456"]
+
+
+def test_detail_stop_and_city_mismatch():
+    pages, saved = Pages(), []
+    pages.detail["body"] = pages.detail["body"].replace("上海", "杭州")
+    assert run(pages, hooks(saved)).status == "completed"
+    assert saved == []
+    pages.detail["body"] = "访问过于频繁"
+    with pytest.raises(CollectionError, match="验证或限制访问"):
+        run(pages, hooks(saved))
+    assert saved == []
+
+
+def test_invalid_city_untrusted_url_and_search_depth():
+    with pytest.raises(ValueError, match="未收录城市"):
+        normalize_collection_options({}, {"platform_order": ["yupao"],
+            "platforms": {"yupao": {"keywords": ["销售"], "cities": ["未知城市"]}}})
+    with pytest.raises(ValueError, match="公开首屏"):
+        normalize_collection_options({}, {"platform_order": ["yupao"],
+            "platforms": {"yupao": {"keywords": ["销售"], "cities": ["上海"], "max_pages": 2}}})
+    for url in ("http://www.yupao.com/zhaogong/1.html", "https://www.yupao.com@other.example/zhaogong/1.html",
+                "https://www.yupao.com/qiye/123.html"):
+        assert not job_id(url)
+
+
+def test_canonical_search_preserves_area_keyword_and_page():
+    expected = search_url("25", "Java开发")
+    pretty = "https://www.yupao.com/topic/a25-example/"
+    assert matches_search(expected, pretty, "「上海java开发招聘信息」上海java开发哪里找工作")
+    assert not matches_search(expected, pretty, "「上海销售招聘信息」")
+    assert not matches_search(expected, pretty.replace("a25-", "a2-"), "「上海java开发招聘信息」")
