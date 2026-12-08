@@ -32,6 +32,28 @@ class VirtualTime:
         self.elapsed += seconds * 60
 
 
+class SessionSignalTests(TestCase):
+    def test_negative_wait_is_clamped(self):
+        from bosshunter.collection.session import SessionSignal
+
+        class FakeSession:
+            def __init__(self):
+                self.sleeps = []
+
+            def clock(self):
+                return 0.0
+
+            def stopped(self):
+                return False
+
+            def sleep(self, seconds):
+                self.sleeps.append(seconds)
+
+        session = FakeSession()
+        self.assertFalse(SessionSignal(session).wait(-1.0))
+        self.assertEqual(session.sleeps, [])
+
+
 class SessionTests(TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

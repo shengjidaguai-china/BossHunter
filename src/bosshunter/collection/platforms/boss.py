@@ -340,6 +340,7 @@ def generate_boss_job_id(url: str) -> str:
 
 
 def _wait_or_stop(stop_event, seconds: float, sleep: Callable[[float], None] = time.sleep) -> bool:
+    seconds = max(0.0, float(seconds))
     if stop_event is not None:
         return stop_event.wait(seconds)
     sleep(seconds)

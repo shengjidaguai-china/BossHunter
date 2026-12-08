@@ -677,6 +677,13 @@ class BossEdgeCaseTests(TestCase):
         self.assertFalse(result)
         self.assertEqual(slept, [0.5])
 
+    def test_wait_or_stop_clamps_negative_seconds(self):
+        from bosshunter.collection.platforms.boss import _wait_or_stop
+        slept = []
+        result = _wait_or_stop(None, -0.5, sleep=slept.append)
+        self.assertFalse(result)
+        self.assertEqual(slept, [0.0])
+
     def test_positive_int_invalid_returns_default(self):
         from bosshunter.collection.platforms.boss import _positive_int
         self.assertEqual(_positive_int("abc", 60), 60)
