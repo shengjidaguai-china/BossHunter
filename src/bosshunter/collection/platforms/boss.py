@@ -9,7 +9,7 @@ import re
 import time
 from dataclasses import dataclass, replace
 from typing import Any, Callable
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import httpx
 
@@ -146,6 +146,12 @@ JS_VERIFY_SEARCH_PAGE = """
 (() => {
 	const jobCards = document.querySelectorAll('.job-card-wrap').length;
 	if (jobCards > 0) return JSON.stringify({ready: true, reason: 'job_cards_present'});
+	const empty = document.querySelector('.job-empty-box');
+	if (document.readyState === 'complete' && empty?.getClientRects().length
+		&& empty.innerText.includes('没有找到相关职位')
+		&& !document.querySelector('.job-list-loading, .loading-mask')) {
+		return JSON.stringify({ready: true, reason: 'confirmed_empty_search', url: location.href});
+	}
 	const markers = [
 		'.page-jobs', '.job-list-container', '.search-condition',
 		'.condition-search', '.rec-job-list', '.job-search-sidebar',
@@ -199,6 +205,21 @@ def build_boss_filter_query(filters: Any) -> str:
         encoded_values = values if key == "industry" else [BOSS_FILTER_OPTIONS[key][value] for value in values]
         query[BOSS_FILTER_PARAMS[key]] = ",".join(encoded_values)
     return urlencode(query)
+
+
+def _matches_boss_search(url: Any, requested_url: str) -> bool:
+    if not isinstance(url, str):
+        return False
+    actual, requested = urlsplit(url), urlsplit(requested_url)
+    actual_query, requested_query = parse_qs(actual.query), parse_qs(requested.query)
+    return (
+        actual.scheme == requested.scheme
+        and actual.netloc == requested.netloc
+        and actual.path in {"/web/geek/job", "/web/geek/jobs"}
+        and actual_query.get("page", ["1"]) == requested_query.get("page", ["1"])
+        and all(actual_query.get(key) == value for key, value in requested_query.items())
+    )
+
 
 JS_EXTRACT_LIST = """
 (() => {
@@ -455,6 +476,7 @@ class BossCollector:
         seen_jobs = 0
         incomplete_combos = 0
         empty_shell_pages = 0
+        empty_searches = 0
         undecodable_salary: set[str] = set()
         salary_decode_action = _salary_decode_failure_action(self.config)
 
@@ -796,7 +818,6 @@ class BossCollector:
                         page_failures = 0
                         if not jobs:
                             # An empty extraction alone does not prove the search is exhausted.
-                            combo_complete = False
                             signal = confirm_risk(worker_target)
                             if signal and signal["kind"] == "user_stopped":
                                 return make_result(self.platform, "stopped", "user_stopped", "用户已停止")
@@ -807,11 +828,21 @@ class BossCollector:
                                 verified = json.loads(page_state) if isinstance(page_state, str) else page_state
                             except (json.JSONDecodeError, TypeError):
                                 verified = None
+                            confirmed_empty = isinstance(verified, dict) and verified.get("reason") == "confirmed_empty_search"
+                            if confirmed_empty and _matches_boss_search(verified.get("url"), search_url):
+                                empty_searches += 1
+                                hooks.on_event(message=f"BOSS {city} · {keyword}：没有找到相关职位")
+                                combo_complete = combo_complete and hooks.can_checkpoint()
+                                if combo_complete:
+                                    # An explicit empty page exhausts this keyword's remaining pages.
+                                    hooks.on_page_complete(city, keyword, request.max_pages)
+                                break
+                            combo_complete = False
                             if isinstance(verified, dict) and not verified.get("ready"):
                                 empty_shell_pages += 1
                                 hooks.on_event(message=f"BOSS 搜索页未加载岗位列表（疑似 CDP 导航空壳页：{verified.get('reason', 'unknown')}）")
                                 break
-                            if self.browser.evaluate(worker_target, JS_SEARCH_READY) is not True:
+                            if confirmed_empty or self.browser.evaluate(worker_target, JS_SEARCH_READY) is not True:
                                 return make_result(self.platform, "failed", "list_load_unconfirmed", "BOSS 空列表尚未可靠加载，等待检查")
                             yield_city("no_jobs_for_search")
                         fingerprint = frozenset(list_ids(jobs))
@@ -974,6 +1005,10 @@ class BossCollector:
                     self.platform, "completed_with_shortage", "cdp_empty_shell",
                     f"BOSS 本轮未读取到岗位，{empty_shell_pages} 个搜索页缺少岗位列表 DOM（CDP 导航可能触发平台反爬空壳页）。"
                     "建议：在同一 Chrome 中手动打开搜索页确认岗位正常显示；或尝试重新采集。",
+                )
+            if empty_searches and not incomplete_combos:
+                return make_result(
+                    self.platform, "completed_with_shortage", "no_jobs_for_search", "BOSS 本轮检查的搜索条件没有匹配岗位",
                 )
             return make_result(
                 self.platform, "completed_with_shortage", last_yield_reason or "no_jobs_extracted",
