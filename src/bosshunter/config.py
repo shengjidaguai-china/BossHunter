@@ -11,6 +11,8 @@ import yaml
 
 # BOSS直聘城市编码映射
 CITY_CODES: dict[str, str] = {
+    # BOSS直聘全国搜索（站点城市选择器未展示，但搜索接口支持该编码）
+    "全国": "100010000",
     "北京": "101010100",
     "上海": "101020100",
     "深圳": "101280600",
@@ -80,6 +82,7 @@ DEFAULTS: dict[str, Any] = {
         "salary_max": 0,
         "salary_ceil_ratio": 1.5,
         "filter_unparsed_salary": True,
+        "hr_active_max_days": 0,
         "allow_internship": False,
         "deal_breakers": [],
         "jd_deal_breakers": [],
@@ -345,6 +348,7 @@ def _write_yaml_atomic(path: Path, data: dict[str, Any]) -> None:
         for attempt in range(6):
             try:
                 os.replace(temporary_path, path)
+                temporary_path = None
                 break
             except OSError as exc:
                 # Windows readers (including antivirus/indexers) can briefly
@@ -353,7 +357,6 @@ def _write_yaml_atomic(path: Path, data: dict[str, Any]) -> None:
                 if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 5:
                     raise
                 time.sleep(min(0.05 * 2**attempt, 0.4))
-        temporary_path = None
     finally:
         if temporary_path is not None:
             try:

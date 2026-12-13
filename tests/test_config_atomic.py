@@ -58,7 +58,7 @@ class ConfigAtomicTests(unittest.TestCase):
                     _write_yaml_atomic(path, {'value': 'new'})
                 self.assertEqual(replace.call_count, 6)
                 self.assertEqual(wait.call_count, 5)
-                self.assertLessEqual(sum(call.args[0] for call in wait.call_args_list), 1.2)
+                self.assertEqual([call.args[0] for call in wait.call_args_list], [0.05, 0.1, 0.2, 0.4, 0.4])
                 self.assertEqual(path.read_bytes(), original)
                 self.assertEqual(list(Path(tmp).glob('*.tmp')), [])
 
