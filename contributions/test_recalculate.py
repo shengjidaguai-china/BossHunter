@@ -10,7 +10,7 @@ from recalculate import calculate, validate
 class AttributionChecks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.ledger = json.loads(Path(__file__).with_name("2026-10-31.json").read_text())
+        cls.ledger = json.loads(Path(__file__).with_name("2026-10-31.json").read_text(encoding="utf-8"))
 
     def test_reviewed_split_scopes_and_totals(self):
         result = calculate(self.ledger)

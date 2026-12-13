@@ -205,7 +205,7 @@ def calculate(data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ledger", type=Path, default=HERE / "2026-10-31.json")
+    parser.add_argument("--ledger", type=Path, default=HERE / "2026-12-04.json")
     parser.add_argument("--check", action="store_true", help="also check the saved calculation matches")
     parser.add_argument("--write", action="store_true", help="save the recalculated result")
     args = parser.parse_args()
