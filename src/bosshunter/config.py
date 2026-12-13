@@ -45,24 +45,28 @@ AI_SERVICE_PRESETS: dict[str, dict[str, str]] = {
         "label": "Claude / Anthropic",
         "base_url": "",
         "key_env": "ANTHROPIC_API_KEY",
+        "missing_model": "inherit",
     },
     "deepseek": {
         "provider": "openai_compatible",
         "label": "DeepSeek",
         "base_url": "https://api.deepseek.com",
         "key_env": "DEEPSEEK_API_KEY",
+        "missing_model": "inherit",
     },
     "doubao": {
         "provider": "openai_compatible",
         "label": "豆包 / 火山方舟",
         "base_url": "https://ark.cn-beijing.volces.com/api/v3",
         "key_env": "ARK_API_KEY",
+        "missing_model": "inherit",
     },
     "custom": {
         "provider": "openai_compatible",
         "label": "自定义服务（任意兼容模型）",
         "base_url": "",
         "key_env": "OPENAI_API_KEY",
+        "missing_model": "inherit",
     },
 }
 
@@ -265,12 +269,11 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
     if user_cfg:
         _deep_merge(cfg, user_cfg)
     _normalize_config_sections(cfg)
-    if (
-        cfg["ai"].get("service") not in {"anthropic", "deepseek", "doubao", "custom"}
-        and "model" not in (user_cfg.get("ai") or {})
-    ):
-        cfg["ai"]["model"] = ""
-    if cfg.get("ai", {}).get("service") in {"codex_cli", "claude_cli"}:
+    preset = AI_SERVICE_PRESETS.get(cfg["ai"].get("service"), {})
+    # Only legacy presets inherit the global model when the field is absent.
+    if preset.get("missing_model") != "inherit" and "model" not in (user_cfg.get("ai") or {}):
+        cfg["ai"]["model"] = preset.get("default_model", "")
+    if preset.get("provider") == "local_cli":
         cfg["_local_ai_config_path"] = str(config_path.resolve())
     if cfg["ai"].get("service") == "custom" and "provider" not in (user_cfg.get("ai") or {}):
         cfg["ai"]["provider"] = "openai_compatible"

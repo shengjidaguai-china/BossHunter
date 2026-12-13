@@ -667,8 +667,9 @@ export default function ConfigPage() {
             {localAi && <div className="rounded-xl border border-primary/20 p-4 space-y-3">
               <p className="text-sm">先在终端安装并登录对应工具，再保存本页配置，点击“验证并授权”。</p>
               <p className="text-xs text-muted">Codex 的模型名称留空时，使用其配置文件中已选择的模型；若尚未配置模型，请填写账号可用的模型 ID。</p>
-              <p className="text-xs text-muted">验证会发送一条简短测试请求，消耗少量额度。授权后，该工具会接收任务所需的简历和岗位文本，并可能发送至其模型服务。登录凭据由工具自身管理。</p>
-              <p role="status" className="text-xs text-muted">{config.ai?.local_cli_authorized ? '已验证并授权' : '尚未验证授权'}；工具升级或更换模型后需要重新授权。</p>
+              <p className="text-xs text-muted">请先在终端登录所选工具。验证和任务调用均使用工具自身的登录状态，不继承启动环境中的 API Key、网关地址或代理设置。</p>
+              <p className="text-xs text-muted">验证会发送一条简短测试请求，消耗少量额度。授权后，该工具会接收任务所需的简历和岗位文本，并可能发送至其模型服务。</p>
+              <p role="status" className="text-xs text-muted">{config.ai?.local_cli_authorized ? '已验证并授权' : '尚未验证授权'}。工具、模型或登录目录变更后需要重新授权。</p>
               <div className="flex gap-2">
                 <Button type="button" disabled={localAiBusy || dirty} onClick={() => handleLocalAi('authorize')}>
                   {localAiBusy ? '处理中…' : '验证并授权'}

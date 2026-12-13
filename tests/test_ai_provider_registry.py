@@ -11,7 +11,7 @@ from unittest.mock import patch
 import httpx
 
 from bosshunter.ai import credentials, scorer
-from bosshunter.config import AI_SERVICE_PRESETS, load_config, save_config
+from bosshunter.config import AI_SERVICE_PRESETS, DEFAULTS, load_config, save_config
 from bosshunter.web import server
 from bosshunter.web.preflight import check_ai_connection
 
@@ -83,6 +83,19 @@ class ProviderRegistryTests(unittest.TestCase):
                     self.assertEqual(payload["max_completion_tokens"], 256)
                     self.assertNotIn("max_tokens", payload)
                     self.assertNotIn("temperature", payload)
+
+    def test_missing_model_uses_preset_policy_without_overriding_explicit_values(self):
+        for service in AI_SERVICE_PRESETS:
+            with self.subTest(service=service):
+                save_config({"ai": {"service": service}}, server.CONFIG_PATH)
+                legacy = service in {"anthropic", "deepseek", "doubao", "custom"}
+                expected = DEFAULTS["ai"]["model"] if legacy else ""
+                self.assertEqual(load_config(server.CONFIG_PATH)["ai"]["model"], expected)
+        with patch.dict(AI_SERVICE_PRESETS["gemini"], {"default_model": "provider-model"}):
+            save_config({"ai": {"service": "gemini"}}, server.CONFIG_PATH)
+            self.assertEqual(load_config(server.CONFIG_PATH)["ai"]["model"], "provider-model")
+            save_config({"ai": {"service": "gemini", "model": ""}}, server.CONFIG_PATH)
+            self.assertEqual(load_config(server.CONFIG_PATH)["ai"]["model"], "")
 
     def test_new_cloud_service_never_inherits_another_providers_environment_key(self):
         with patch.dict("os.environ", {"OPENAI_API_KEY": "unrelated", "ANTHROPIC_API_KEY": "also-unrelated"}, clear=True):
