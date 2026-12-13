@@ -1539,12 +1539,11 @@ class WebApiRouteTests(unittest.TestCase):
             base_dir = Path(tmp)
             db = get_db(base_dir / "data" / "bosshunter.db")
             try:
-                # Funnel "today" uses the machine's local calendar day. Keep fixtures
-                # in the same clock so this remains stable around local midnight.
-                now = datetime.now()
+                # SQLite stores UTC and converts to local time for the daily funnel.
+                now = datetime.now(UTC)
                 fixtures = (
                     ("today-ready", "ready", now),
-                    ("today-sent", "sent", now - timedelta(hours=1)),
+                    ("today-sent", "sent", now),
                     ("older-sent", "sent", now - timedelta(days=2)),
                 )
                 for job_id, job_status, created_at in fixtures:
@@ -1555,6 +1554,11 @@ class WebApiRouteTests(unittest.TestCase):
                         "UPDATE jobs SET created_at = ? WHERE id = ?",
                         (created_at.strftime("%Y-%m-%d %H:%M:%S"), job_id),
                     )
+                    if job_status == "sent":
+                        db.execute(
+                            "INSERT INTO history (job_id, action, created_at) VALUES (?, 'sent', ?)",
+                            (job_id, created_at.strftime("%Y-%m-%d %H:%M:%S")),
+                        )
                 db.commit()
             finally:
                 db.close()
