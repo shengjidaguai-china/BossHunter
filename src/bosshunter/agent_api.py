@@ -12,8 +12,10 @@ import re
 from typing import Any
 
 
+from bosshunter.collection.capabilities import PLATFORM_LABELS
+
 AGENT_API_VERSION = "v1"
-PLATFORMS = ("boss", "zhilian", "51job", "liepin")
+PLATFORMS = tuple(PLATFORM_LABELS)
 _TEXT_LIST_FIELDS = ("keywords", "cities", "deal_breakers", "jd_deal_breakers", "blocked_companies")
 _OPTIONAL_TEXT_FIELDS = ("education", "recruitment_type")
 _ALLOWED_FIELDS = frozenset(
@@ -273,7 +275,7 @@ def _validated_platform_order(value: Any) -> list[str]:
     if not isinstance(value, list) or not value:
         raise AgentRequestError("platform_order 必须是非空平台列表")
     if any(not isinstance(platform, str) or platform not in PLATFORMS for platform in value):
-        raise AgentRequestError("platform_order 只支持 boss、zhilian、51job、liepin")
+        raise AgentRequestError("platform_order 只支持 " + "、".join(PLATFORMS))
     if len(set(value)) != len(value):
         raise AgentRequestError("platform_order 不能重复")
     return list(value)
@@ -288,9 +290,11 @@ def _validated_max_pages(value: Any, target_platforms: list[str]) -> dict[str, i
         for platform in target_platforms:
             if platform not in value:
                 raise AgentRequestError(f"max_pages 缺少 {platform}")
-            result[platform] = _validated_number(f"max_pages.{platform}", value[platform], 1, 10)
+            result[platform] = _validated_number(f"max_pages.{platform}", value[platform], 1, 1 if platform == "yupao" else 10)
         return result
     page_count = _validated_number("max_pages", value, 1, 10)
+    if "yupao" in target_platforms and page_count != 1:
+        raise AgentRequestError("鱼泡直聘的最大页数为 1，可按平台分别设置 max_pages")
     return {platform: page_count for platform in target_platforms}
 
 
