@@ -20,13 +20,21 @@ from bosshunter.collection.models import (
 from bosshunter.collection.platforms.boss import BossCollector, normalize_boss_search_filters
 from bosshunter.collection.platforms.job51 import Job51Collector, get_51job_city_code
 from bosshunter.collection.platforms.liepin import LiepinCollector, get_liepin_city_code
+from bosshunter.collection.platforms.shixiseng_browser import BrowserShixisengCollector
 from bosshunter.collection.platforms.zhilian import ZhilianCollector, get_zhilian_city_code
 from bosshunter.collection.registry import CollectorRegistry
 from bosshunter.collection_run_store import (
     boss_combo_key, boss_resume_options, claim_boss_resume, create_collection_run,
     save_boss_checkpoint, save_city_state, append_run_job, update_collection_run,
 )
-from bosshunter.db import get_db, insert_job_if_new, job_identity_exists, recompute_outsourcing
+from bosshunter.db import (
+    fill_shixiseng_job_details,
+    get_db,
+    insert_job_if_new,
+    job_identity_exists,
+    recompute_outsourcing,
+    shixiseng_detail_updates,
+)
 from bosshunter.employment import internship_config_error
 from bosshunter.job_filters import (
     hr_active_limit_days,
@@ -37,12 +45,13 @@ from bosshunter.job_filters import (
 from bosshunter.outsourcing import load_rules
 
 
-SUPPORTED_PLATFORMS = {"boss", "zhilian", "51job", "liepin"}
+SUPPORTED_PLATFORMS = {"boss", "zhilian", "51job", "liepin", "shixiseng"}
 SORT_OPTIONS = {
     "boss": {"default", "newest"},
     "zhilian": {"default", "newest"},
     "51job": {"default"},
     "liepin": {"default", "newest"},
+    "shixiseng": {"default"},
 }
 
 
@@ -82,12 +91,12 @@ def normalize_collection_options(config: dict[str, Any], raw_options: dict[str, 
         and (legacy_search.get("keywords") or legacy_search.get("cities"))
     ):
         boss_search = dict(legacy_search)
-    zhilian_search = configured_platforms.get("zhilian", {}).get("search", {}) if isinstance(configured_platforms.get("zhilian"), dict) else {}
-    job51_search = configured_platforms.get("51job", {}).get("search", {}) if isinstance(configured_platforms.get("51job"), dict) else {}
-    liepin_search = configured_platforms.get("liepin", {}).get("search", {}) if isinstance(configured_platforms.get("liepin"), dict) else {}
-
     platforms: dict[str, Any] = {}
-    for platform, fallback in (("boss", boss_search), ("zhilian", zhilian_search), ("51job", job51_search), ("liepin", liepin_search)):
+    for platform in SORT_OPTIONS:
+        platform_config = configured_platforms.get(platform)
+        fallback = platform_config.get("search", {}) if isinstance(platform_config, dict) else {}
+        if platform == "boss":
+            fallback = boss_search
         value = raw_platforms.get(platform) if isinstance(raw_platforms.get(platform), dict) else {}
         search = value.get("search") if isinstance(value.get("search"), dict) else value
         if not isinstance(search, dict):
@@ -141,6 +150,8 @@ def normalize_collection_options(config: dict[str, Any], raw_options: dict[str, 
     if "continuous_collection" in supplied:
         options["continuous_collection"] = supplied["continuous_collection"]
     normalized = validate_collection_options(options)
+    if "shixiseng" in normalized["platform_order"] and config.get("profile", {}).get("allow_internship") is not True:
+        raise ValueError("采集实习僧岗位前，请在个人配置中开启‘接受实习/管培岗位’。")
     if "boss" in normalized["platform_order"]:
         effective = {"profile": config.get("profile", {}), "platforms": {
             "boss": {"search": {"filters": normalized["platforms"]["boss"]["filters"]}},
@@ -161,7 +172,7 @@ def validate_collection_options(options: dict[str, Any]) -> dict[str, Any]:
     if len(order) != len(set(order)):
         raise ValueError("采集平台顺序不能重复")
     if any(platform not in SUPPORTED_PLATFORMS for platform in order):
-        raise ValueError("采集平台只支持 boss、zhilian、51job 或 liepin")
+        raise ValueError("采集平台只支持 boss、zhilian、51job、liepin 或 shixiseng")
     if not isinstance(platforms, dict) or set(platforms) != set(order):
         raise ValueError("平台顺序与平台配置不一致")
     if not isinstance(options.get("auto_score", False), bool):
@@ -330,11 +341,14 @@ class _SharedProcessor:
 
     def inspect(self, candidate: JobCandidate) -> bool:
         self.progress.seen += 1
-        if job_identity_exists(
+        exists = job_identity_exists(
             self.conn,
             candidate.platform,
             candidate.source_job_id,
             legacy_job_id=candidate.storage_id,
+        )
+        if exists and not (
+            candidate.platform == "shixiseng" and shixiseng_detail_updates(self.conn, candidate.as_job_record())[1]
         ):
             self.progress.duplicate += 1
             self.event()
@@ -365,6 +379,7 @@ class _SharedProcessor:
         if matched := matching_deal_breaker(candidate.jd, profile.get("jd_deal_breakers") or []):
             self.event(message=f"JD 命中排除词：{matched}", increment_filtered=True, filtered_candidate=candidate)
             return True
+        updated = False
         try:
             if self.city_context:
                 city, tracker = self.city_context
@@ -382,8 +397,16 @@ class _SharedProcessor:
                 if inserted:
                     tracker.record_inserted(candidate.storage_id, elapsed)
                     self.last_receipt["recorded"] = True
+            elif candidate.platform == "shixiseng":
+                job = candidate.as_job_record()
+                with self.conn:
+                    inserted = insert_job_if_new(self.conn, job, rules=self.outsourcing_rules, commit=False)
+                    if not inserted:
+                        updated = fill_shixiseng_job_details(self.conn, job, rules=self.outsourcing_rules)
+                self.last_receipt.update(inserted=inserted, updated=updated, job_id=candidate.storage_id)
             else:
                 inserted = insert_job_if_new(self.conn, candidate.as_job_record(), rules=self.outsourcing_rules)
+                self.last_receipt.update(inserted=inserted, job_id=candidate.storage_id)
         except Exception as exc:
             self.progress.save_failed += 1
             reason = f"保存岗位失败：{type(exc).__name__}"
@@ -394,7 +417,7 @@ class _SharedProcessor:
             return True
         if inserted:
             self.new_job_ids.append(candidate.storage_id)
-        else:
+        elif not updated:
             self.progress.duplicate += 1
         self.event(phase="saving")
         if self.stop_event is not None and self.stop_event.is_set():
@@ -525,6 +548,8 @@ class CollectionOrchestrator:
                         if platform == "zhilian" and self._uses_default_registry
                         else LiepinCollector(config=self.config, safety_conn=conn)
                         if platform == "liepin" and self._uses_default_registry
+                        else BrowserShixisengCollector(self.config, conn)
+                        if platform == "shixiseng" and self._uses_default_registry
                         else self.registry.get(platform)
                     )
                     result = collector.collect(request, hooks)
