@@ -68,7 +68,7 @@ def test_scope_and_legacy_precedence(filters, expected):
     assert internship_only(config) is expected
 
 
-@pytest.mark.parametrize("platform", ["zhilian", "51job", "liepin"])
+@pytest.mark.parametrize("platform", ["zhilian", "51job", "liepin", "yupao"])
 def test_guard_does_not_apply_to_other_platforms(platform):
     assert not internship_rejection({"title": "全职", "source_platform": platform}, CONFIG)
 
