@@ -90,6 +90,14 @@ platforms:
       max_pages: 1
       sort: default
 
+  yupao:
+    enabled: false
+    search:
+      keywords: []
+      cities: ["上海"]
+      max_pages: 1  # 每个城市、关键词读取公开首屏
+      sort: default
+
 scoring:
   threshold: 70
   max_candidates: 20
