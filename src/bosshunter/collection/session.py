@@ -64,11 +64,13 @@ class SessionSignal:
         return "user_stopped" if self.session.state.get("stop_requested") else "session_deadline"
 
     def wait(self, seconds):
+        seconds = max(0.0, float(seconds))
         end = self.session.clock() + seconds
         while self.session.clock() < end:
             if self.is_set():
                 return True
-            self.session.sleep(min(1.0, end - self.session.clock()))
+            remaining = max(0.0, end - self.session.clock())
+            self.session.sleep(min(1.0, remaining))
         return self.is_set()
 
 

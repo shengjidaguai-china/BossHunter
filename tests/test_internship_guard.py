@@ -68,7 +68,7 @@ def test_scope_and_legacy_precedence(filters, expected):
     assert internship_only(config) is expected
 
 
-@pytest.mark.parametrize("platform", ["zhilian", "51job", "liepin"])
+@pytest.mark.parametrize("platform", ["zhilian", "51job", "liepin", "yupao"])
 def test_guard_does_not_apply_to_other_platforms(platform):
     assert not internship_rejection({"title": "全职", "source_platform": platform}, CONFIG)
 
@@ -599,12 +599,11 @@ def test_scroll_batch_recheck_passes_and_keeps_stamping_evidence():
     (BOSS_INTERNSHIP_CARD, []),
     ("", ["card-evidence"]),
 ])
-def test_sender_knows_persisted_card_evidence(evidence, blocked):
+def test_sender_knows_persisted_card_evidence(evidence, blocked, tmp_path):
     from bosshunter.executor.sender import send_greetings
 
     config = deepcopy(CONFIG)
-    db = MagicMock()
-    db.execute.return_value.fetchone.return_value = {"cnt": 0}
+    db = get_db(tmp_path / "jobs.db")
     with patch("bosshunter.executor.sender.get_db", return_value=db), \
          patch("bosshunter.executor.sender.PlatformAccessGuard"), \
          patch("bosshunter.executor.sender.get_jobs_ready_to_send", return_value=[

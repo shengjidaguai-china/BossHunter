@@ -1,0 +1,3343 @@
+{
+  "snapshot": "2026-12-04T21:51:52+08:00",
+  "main_sha": "f6ea3d248f24898a3c18d3159f030d9796fa4a06",
+  "project": [
+    {
+      "person": "yuppiez99999",
+      "rank": 1,
+      "points": 377,
+      "share_tenths": 133,
+      "dimensions": [
+        58,
+        38,
+        47,
+        53
+      ],
+      "weighted_dimensions": [
+        116,
+        114,
+        94,
+        53
+      ],
+      "case_count": 26,
+      "mean_points": 14.5
+    },
+    {
+      "person": "fengziliang43-cmyk",
+      "rank": 2,
+      "points": 189,
+      "share_tenths": 67,
+      "dimensions": [
+        26,
+        21,
+        26,
+        22
+      ],
+      "weighted_dimensions": [
+        52,
+        63,
+        52,
+        22
+      ],
+      "case_count": 8,
+      "mean_points": 23.62
+    },
+    {
+      "person": "yukinoshi",
+      "rank": 3,
+      "points": 159,
+      "share_tenths": 56,
+      "dimensions": [
+        20,
+        20,
+        21,
+        17
+      ],
+      "weighted_dimensions": [
+        40,
+        60,
+        42,
+        17
+      ],
+      "case_count": 9,
+      "mean_points": 17.67
+    },
+    {
+      "person": "shuaigechz-cloud",
+      "rank": 4,
+      "points": 148,
+      "share_tenths": 52,
+      "dimensions": [
+        18,
+        20,
+        19,
+        14
+      ],
+      "weighted_dimensions": [
+        36,
+        60,
+        38,
+        14
+      ],
+      "case_count": 6,
+      "mean_points": 24.67
+    },
+    {
+      "person": "D1822787566",
+      "rank": 5,
+      "points": 115,
+      "share_tenths": 41,
+      "dimensions": [
+        18,
+        15,
+        10,
+        14
+      ],
+      "weighted_dimensions": [
+        36,
+        45,
+        20,
+        14
+      ],
+      "case_count": 6,
+      "mean_points": 19.17
+    },
+    {
+      "person": "zhenian-666",
+      "rank": 6,
+      "points": 109,
+      "share_tenths": 39,
+      "dimensions": [
+        16,
+        15,
+        11,
+        10
+      ],
+      "weighted_dimensions": [
+        32,
+        45,
+        22,
+        10
+      ],
+      "case_count": 4,
+      "mean_points": 27.25
+    },
+    {
+      "person": "yuj-029",
+      "rank": 7,
+      "points": 76,
+      "share_tenths": 27,
+      "dimensions": [
+        10,
+        12,
+        7,
+        6
+      ],
+      "weighted_dimensions": [
+        20,
+        36,
+        14,
+        6
+      ],
+      "case_count": 3,
+      "mean_points": 25.33
+    },
+    {
+      "person": "GioiaZheng",
+      "rank": 8,
+      "points": 71,
+      "share_tenths": 25,
+      "dimensions": [
+        8,
+        8,
+        11,
+        9
+      ],
+      "weighted_dimensions": [
+        16,
+        24,
+        22,
+        9
+      ],
+      "case_count": 5,
+      "mean_points": 14.2
+    },
+    {
+      "person": "QC514227",
+      "rank": 9,
+      "points": 67,
+      "share_tenths": 24,
+      "dimensions": [
+        8,
+        10,
+        7,
+        7
+      ],
+      "weighted_dimensions": [
+        16,
+        30,
+        14,
+        7
+      ],
+      "case_count": 4,
+      "mean_points": 16.75
+    },
+    {
+      "person": "Lvan826199",
+      "rank": 10,
+      "points": 60,
+      "share_tenths": 21,
+      "dimensions": [
+        8,
+        8,
+        6,
+        8
+      ],
+      "weighted_dimensions": [
+        16,
+        24,
+        12,
+        8
+      ],
+      "case_count": 3,
+      "mean_points": 20.0
+    },
+    {
+      "person": "modifiMou",
+      "rank": 11,
+      "points": 56,
+      "share_tenths": 20,
+      "dimensions": [
+        8,
+        7,
+        7,
+        5
+      ],
+      "weighted_dimensions": [
+        16,
+        21,
+        14,
+        5
+      ],
+      "case_count": 2,
+      "mean_points": 28.0
+    },
+    {
+      "person": "pikachuprogrammer01",
+      "rank": 12,
+      "points": 53,
+      "share_tenths": 19,
+      "dimensions": [
+        7,
+        7,
+        6,
+        6
+      ],
+      "weighted_dimensions": [
+        14,
+        21,
+        12,
+        6
+      ],
+      "case_count": 2,
+      "mean_points": 26.5
+    },
+    {
+      "person": "zepengfan145-netizen",
+      "rank": 12,
+      "points": 53,
+      "share_tenths": 19,
+      "dimensions": [
+        7,
+        8,
+        5,
+        5
+      ],
+      "weighted_dimensions": [
+        14,
+        24,
+        10,
+        5
+      ],
+      "case_count": 3,
+      "mean_points": 17.67
+    },
+    {
+      "person": "AvaliableEndless",
+      "rank": 14,
+      "points": 51,
+      "share_tenths": 18,
+      "dimensions": [
+        7,
+        7,
+        5,
+        6
+      ],
+      "weighted_dimensions": [
+        14,
+        21,
+        10,
+        6
+      ],
+      "case_count": 2,
+      "mean_points": 25.5
+    },
+    {
+      "person": "haohao-fly",
+      "rank": 14,
+      "points": 51,
+      "share_tenths": 18,
+      "dimensions": [
+        7,
+        7,
+        6,
+        4
+      ],
+      "weighted_dimensions": [
+        14,
+        21,
+        12,
+        4
+      ],
+      "case_count": 2,
+      "mean_points": 25.5
+    },
+    {
+      "person": "hdfhssg",
+      "rank": 16,
+      "points": 49,
+      "share_tenths": 17,
+      "dimensions": [
+        8,
+        7,
+        4,
+        4
+      ],
+      "weighted_dimensions": [
+        16,
+        21,
+        8,
+        4
+      ],
+      "case_count": 2,
+      "mean_points": 24.5
+    },
+    {
+      "person": "Hr18798895295",
+      "rank": 17,
+      "points": 48,
+      "share_tenths": 17,
+      "dimensions": [
+        7,
+        6,
+        6,
+        4
+      ],
+      "weighted_dimensions": [
+        14,
+        18,
+        12,
+        4
+      ],
+      "case_count": 2,
+      "mean_points": 24.0
+    },
+    {
+      "person": "Rainmemery",
+      "rank": 17,
+      "points": 48,
+      "share_tenths": 17,
+      "dimensions": [
+        7,
+        6,
+        5,
+        6
+      ],
+      "weighted_dimensions": [
+        14,
+        18,
+        10,
+        6
+      ],
+      "case_count": 3,
+      "mean_points": 16.0
+    },
+    {
+      "person": "meixiaoxie",
+      "rank": 19,
+      "points": 46,
+      "share_tenths": 16,
+      "dimensions": [
+        5,
+        6,
+        7,
+        4
+      ],
+      "weighted_dimensions": [
+        10,
+        18,
+        14,
+        4
+      ],
+      "case_count": 2,
+      "mean_points": 23.0
+    },
+    {
+      "person": "EricKingWhy",
+      "rank": 20,
+      "points": 45,
+      "share_tenths": 16,
+      "dimensions": [
+        6,
+        6,
+        5,
+        5
+      ],
+      "weighted_dimensions": [
+        12,
+        18,
+        10,
+        5
+      ],
+      "case_count": 2,
+      "mean_points": 22.5
+    },
+    {
+      "person": "wanliii428-ui",
+      "rank": 20,
+      "points": 45,
+      "share_tenths": 16,
+      "dimensions": [
+        6,
+        6,
+        5,
+        5
+      ],
+      "weighted_dimensions": [
+        12,
+        18,
+        10,
+        5
+      ],
+      "case_count": 2,
+      "mean_points": 22.5
+    },
+    {
+      "person": "CHNERUI",
+      "rank": 22,
+      "points": 42,
+      "share_tenths": 15,
+      "dimensions": [
+        4,
+        6,
+        5,
+        6
+      ],
+      "weighted_dimensions": [
+        8,
+        18,
+        10,
+        6
+      ],
+      "case_count": 3,
+      "mean_points": 14.0
+    },
+    {
+      "person": "Nourishman",
+      "rank": 23,
+      "points": 40,
+      "share_tenths": 14,
+      "dimensions": [
+        4,
+        6,
+        5,
+        4
+      ],
+      "weighted_dimensions": [
+        8,
+        18,
+        10,
+        4
+      ],
+      "case_count": 2,
+      "mean_points": 20.0
+    },
+    {
+      "person": "Spades6",
+      "rank": 23,
+      "points": 40,
+      "share_tenths": 14,
+      "dimensions": [
+        5,
+        6,
+        4,
+        4
+      ],
+      "weighted_dimensions": [
+        10,
+        18,
+        8,
+        4
+      ],
+      "case_count": 2,
+      "mean_points": 20.0
+    },
+    {
+      "person": "Alessmorelab",
+      "rank": 25,
+      "points": 37,
+      "share_tenths": 13,
+      "dimensions": [
+        4,
+        5,
+        4,
+        6
+      ],
+      "weighted_dimensions": [
+        8,
+        15,
+        8,
+        6
+      ],
+      "case_count": 2,
+      "mean_points": 18.5
+    },
+    {
+      "person": "Hebuyu688",
+      "rank": 26,
+      "points": 35,
+      "share_tenths": 12,
+      "dimensions": [
+        4,
+        5,
+        4,
+        4
+      ],
+      "weighted_dimensions": [
+        8,
+        15,
+        8,
+        4
+      ],
+      "case_count": 2,
+      "mean_points": 17.5
+    },
+    {
+      "person": "Pototoooo",
+      "rank": 26,
+      "points": 35,
+      "share_tenths": 12,
+      "dimensions": [
+        5,
+        4,
+        5,
+        3
+      ],
+      "weighted_dimensions": [
+        10,
+        12,
+        10,
+        3
+      ],
+      "case_count": 1,
+      "mean_points": 35.0
+    },
+    {
+      "person": "kai04072911-sudo",
+      "rank": 28,
+      "points": 32,
+      "share_tenths": 11,
+      "dimensions": [
+        4,
+        5,
+        3,
+        3
+      ],
+      "weighted_dimensions": [
+        8,
+        15,
+        6,
+        3
+      ],
+      "case_count": 1,
+      "mean_points": 32.0
+    },
+    {
+      "person": "zeroTwo0617",
+      "rank": 28,
+      "points": 32,
+      "share_tenths": 11,
+      "dimensions": [
+        5,
+        5,
+        3,
+        1
+      ],
+      "weighted_dimensions": [
+        10,
+        15,
+        6,
+        1
+      ],
+      "case_count": 2,
+      "mean_points": 16.0
+    },
+    {
+      "person": "zh-hanlabs",
+      "rank": 28,
+      "points": 32,
+      "share_tenths": 11,
+      "dimensions": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "weighted_dimensions": [
+        8,
+        12,
+        8,
+        4
+      ],
+      "case_count": 2,
+      "mean_points": 16.0
+    },
+    {
+      "person": "atticus-zhou",
+      "rank": 31,
+      "points": 30,
+      "share_tenths": 11,
+      "dimensions": [
+        4,
+        4,
+        4,
+        2
+      ],
+      "weighted_dimensions": [
+        8,
+        12,
+        8,
+        2
+      ],
+      "case_count": 1,
+      "mean_points": 30.0
+    },
+    {
+      "person": "gaogao34",
+      "rank": 32,
+      "points": 29,
+      "share_tenths": 10,
+      "dimensions": [
+        4,
+        5,
+        3,
+        0
+      ],
+      "weighted_dimensions": [
+        8,
+        15,
+        6,
+        0
+      ],
+      "case_count": 2,
+      "mean_points": 14.5
+    },
+    {
+      "person": "1028huli",
+      "rank": 33,
+      "points": 28,
+      "share_tenths": 10,
+      "dimensions": [
+        4,
+        3,
+        4,
+        3
+      ],
+      "weighted_dimensions": [
+        8,
+        9,
+        8,
+        3
+      ],
+      "case_count": 1,
+      "mean_points": 28.0
+    },
+    {
+      "person": "likris588-ux",
+      "rank": 33,
+      "points": 28,
+      "share_tenths": 10,
+      "dimensions": [
+        4,
+        5,
+        2,
+        1
+      ],
+      "weighted_dimensions": [
+        8,
+        15,
+        4,
+        1
+      ],
+      "case_count": 1,
+      "mean_points": 28.0
+    },
+    {
+      "person": "bianshilong0604",
+      "rank": 35,
+      "points": 26,
+      "share_tenths": 9,
+      "dimensions": [
+        4,
+        3,
+        3,
+        3
+      ],
+      "weighted_dimensions": [
+        8,
+        9,
+        6,
+        3
+      ],
+      "case_count": 1,
+      "mean_points": 26.0
+    },
+    {
+      "person": "miaomiao636",
+      "rank": 35,
+      "points": 26,
+      "share_tenths": 9,
+      "dimensions": [
+        3,
+        3,
+        4,
+        3
+      ],
+      "weighted_dimensions": [
+        6,
+        9,
+        8,
+        3
+      ],
+      "case_count": 1,
+      "mean_points": 26.0
+    },
+    {
+      "person": "PetalEcho",
+      "rank": 35,
+      "points": 26,
+      "share_tenths": 9,
+      "dimensions": [
+        4,
+        3,
+        3,
+        3
+      ],
+      "weighted_dimensions": [
+        8,
+        9,
+        6,
+        3
+      ],
+      "case_count": 1,
+      "mean_points": 26.0
+    },
+    {
+      "person": "xinGeeks",
+      "rank": 35,
+      "points": 26,
+      "share_tenths": 9,
+      "dimensions": [
+        4,
+        4,
+        2,
+        2
+      ],
+      "weighted_dimensions": [
+        8,
+        12,
+        4,
+        2
+      ],
+      "case_count": 1,
+      "mean_points": 26.0
+    },
+    {
+      "person": "c4002159",
+      "rank": 39,
+      "points": 24,
+      "share_tenths": 9,
+      "dimensions": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "weighted_dimensions": [
+        6,
+        9,
+        6,
+        3
+      ],
+      "case_count": 1,
+      "mean_points": 24.0
+    },
+    {
+      "person": "fenghuangyuan1412",
+      "rank": 39,
+      "points": 24,
+      "share_tenths": 9,
+      "dimensions": [
+        2,
+        4,
+        3,
+        2
+      ],
+      "weighted_dimensions": [
+        4,
+        12,
+        6,
+        2
+      ],
+      "case_count": 1,
+      "mean_points": 24.0
+    },
+    {
+      "person": "qingmuy",
+      "rank": 39,
+      "points": 24,
+      "share_tenths": 9,
+      "dimensions": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "weighted_dimensions": [
+        6,
+        9,
+        6,
+        3
+      ],
+      "case_count": 1,
+      "mean_points": 24.0
+    },
+    {
+      "person": "solplum",
+      "rank": 42,
+      "points": 23,
+      "share_tenths": 8,
+      "dimensions": [
+        3,
+        3,
+        3,
+        2
+      ],
+      "weighted_dimensions": [
+        6,
+        9,
+        6,
+        2
+      ],
+      "case_count": 1,
+      "mean_points": 23.0
+    },
+    {
+      "person": "txz990",
+      "rank": 42,
+      "points": 23,
+      "share_tenths": 8,
+      "dimensions": [
+        3,
+        3,
+        3,
+        2
+      ],
+      "weighted_dimensions": [
+        6,
+        9,
+        6,
+        2
+      ],
+      "case_count": 1,
+      "mean_points": 23.0
+    },
+    {
+      "person": "1115yt",
+      "rank": 44,
+      "points": 21,
+      "share_tenths": 8,
+      "dimensions": [
+        2,
+        3,
+        3,
+        2
+      ],
+      "weighted_dimensions": [
+        4,
+        9,
+        6,
+        2
+      ],
+      "case_count": 1,
+      "mean_points": 21.0
+    },
+    {
+      "person": "Henry369-0",
+      "rank": 44,
+      "points": 21,
+      "share_tenths": 8,
+      "dimensions": [
+        3,
+        3,
+        2,
+        2
+      ],
+      "weighted_dimensions": [
+        6,
+        9,
+        4,
+        2
+      ],
+      "case_count": 1,
+      "mean_points": 21.0
+    },
+    {
+      "person": "lau0708",
+      "rank": 44,
+      "points": 21,
+      "share_tenths": 7,
+      "dimensions": [
+        4,
+        3,
+        1,
+        2
+      ],
+      "weighted_dimensions": [
+        8,
+        9,
+        2,
+        2
+      ],
+      "case_count": 1,
+      "mean_points": 21.0
+    },
+    {
+      "person": "tlbk1",
+      "rank": 44,
+      "points": 21,
+      "share_tenths": 7,
+      "dimensions": [
+        2,
+        3,
+        3,
+        2
+      ],
+      "weighted_dimensions": [
+        4,
+        9,
+        6,
+        2
+      ],
+      "case_count": 1,
+      "mean_points": 21.0
+    },
+    {
+      "person": "lujie-cmd",
+      "rank": 48,
+      "points": 20,
+      "share_tenths": 7,
+      "dimensions": [
+        2,
+        2,
+        4,
+        2
+      ],
+      "weighted_dimensions": [
+        4,
+        6,
+        8,
+        2
+      ],
+      "case_count": 1,
+      "mean_points": 20.0
+    },
+    {
+      "person": "CaoJun1015",
+      "rank": 49,
+      "points": 19,
+      "share_tenths": 7,
+      "dimensions": [
+        2,
+        3,
+        2,
+        2
+      ],
+      "weighted_dimensions": [
+        4,
+        9,
+        4,
+        2
+      ],
+      "case_count": 1,
+      "mean_points": 19.0
+    },
+    {
+      "person": "cangyuyi",
+      "rank": 50,
+      "points": 18,
+      "share_tenths": 6,
+      "dimensions": [
+        3,
+        3,
+        1,
+        1
+      ],
+      "weighted_dimensions": [
+        6,
+        9,
+        2,
+        1
+      ],
+      "case_count": 1,
+      "mean_points": 18.0
+    },
+    {
+      "person": "heroims",
+      "rank": 50,
+      "points": 18,
+      "share_tenths": 6,
+      "dimensions": [
+        2,
+        3,
+        2,
+        1
+      ],
+      "weighted_dimensions": [
+        4,
+        9,
+        4,
+        1
+      ],
+      "case_count": 1,
+      "mean_points": 18.0
+    },
+    {
+      "person": "Changxin-YR",
+      "rank": 52,
+      "points": 17,
+      "share_tenths": 6,
+      "dimensions": [
+        1,
+        3,
+        2,
+        2
+      ],
+      "weighted_dimensions": [
+        2,
+        9,
+        4,
+        2
+      ],
+      "case_count": 1,
+      "mean_points": 17.0
+    },
+    {
+      "person": "Jinxuans",
+      "rank": 52,
+      "points": 17,
+      "share_tenths": 6,
+      "dimensions": [
+        1,
+        3,
+        2,
+        2
+      ],
+      "weighted_dimensions": [
+        2,
+        9,
+        4,
+        2
+      ],
+      "case_count": 1,
+      "mean_points": 17.0
+    },
+    {
+      "person": "ok-dqt",
+      "rank": 54,
+      "points": 14,
+      "share_tenths": 5,
+      "dimensions": [
+        2,
+        2,
+        1,
+        2
+      ],
+      "weighted_dimensions": [
+        4,
+        6,
+        2,
+        2
+      ],
+      "case_count": 1,
+      "mean_points": 14.0
+    },
+    {
+      "person": "AcNHong",
+      "rank": 55,
+      "points": 11,
+      "share_tenths": 4,
+      "dimensions": [
+        1,
+        2,
+        1,
+        1
+      ],
+      "weighted_dimensions": [
+        2,
+        6,
+        2,
+        1
+      ],
+      "case_count": 1,
+      "mean_points": 11.0
+    },
+    {
+      "person": "HanmmJade",
+      "rank": 55,
+      "points": 11,
+      "share_tenths": 4,
+      "dimensions": [
+        1,
+        2,
+        1,
+        1
+      ],
+      "weighted_dimensions": [
+        2,
+        6,
+        2,
+        1
+      ],
+      "case_count": 1,
+      "mean_points": 11.0
+    },
+    {
+      "person": "kgleonc",
+      "rank": 55,
+      "points": 11,
+      "share_tenths": 4,
+      "dimensions": [
+        1,
+        2,
+        1,
+        1
+      ],
+      "weighted_dimensions": [
+        2,
+        6,
+        2,
+        1
+      ],
+      "case_count": 1,
+      "mean_points": 11.0
+    },
+    {
+      "person": "Colin-Cai0318",
+      "rank": 58,
+      "points": 10,
+      "share_tenths": 4,
+      "dimensions": [
+        1,
+        1,
+        2,
+        1
+      ],
+      "weighted_dimensions": [
+        2,
+        3,
+        4,
+        1
+      ],
+      "case_count": 1,
+      "mean_points": 10.0
+    }
+  ],
+  "project_recent": [
+    {
+      "person": "QC514227",
+      "rank": 1,
+      "points": 67,
+      "share_tenths": 213,
+      "case_count": 4
+    },
+    {
+      "person": "AvaliableEndless",
+      "rank": 2,
+      "points": 51,
+      "share_tenths": 163,
+      "case_count": 2
+    },
+    {
+      "person": "wanliii428-ui",
+      "rank": 3,
+      "points": 45,
+      "share_tenths": 143,
+      "case_count": 2
+    },
+    {
+      "person": "yuppiez99999",
+      "rank": 4,
+      "points": 39,
+      "share_tenths": 124,
+      "case_count": 3
+    },
+    {
+      "person": "Alessmorelab",
+      "rank": 5,
+      "points": 37,
+      "share_tenths": 118,
+      "case_count": 2
+    },
+    {
+      "person": "modifiMou",
+      "rank": 6,
+      "points": 28,
+      "share_tenths": 89,
+      "case_count": 1
+    },
+    {
+      "person": "tlbk1",
+      "rank": 7,
+      "points": 21,
+      "share_tenths": 67,
+      "case_count": 1
+    },
+    {
+      "person": "ok-dqt",
+      "rank": 8,
+      "points": 14,
+      "share_tenths": 45,
+      "case_count": 1
+    },
+    {
+      "person": "CHNERUI",
+      "rank": 9,
+      "points": 12,
+      "share_tenths": 38,
+      "case_count": 1
+    }
+  ],
+  "maintenance": [
+    {
+      "person": "yuppiez99999",
+      "rank": 1,
+      "points": 1123,
+      "share_tenths": 470,
+      "dimensions": [
+        254,
+        189,
+        135,
+        102
+      ],
+      "weighted_dimensions": [
+        508,
+        378,
+        135,
+        102
+      ],
+      "case_count": 118,
+      "mean_points": 9.52,
+      "coverage": {
+        "start": "2026-08-29",
+        "case_count": 118,
+        "pr_count": 96,
+        "pr_numbers": [
+          61,
+          67,
+          69,
+          73,
+          77,
+          82,
+          90,
+          92,
+          104,
+          139,
+          143,
+          145,
+          164,
+          172,
+          175,
+          176,
+          181,
+          183,
+          189,
+          193,
+          195,
+          196,
+          202,
+          204,
+          208,
+          209,
+          210,
+          212,
+          217,
+          220,
+          221,
+          222,
+          225,
+          226,
+          227,
+          229,
+          233,
+          238,
+          239,
+          241,
+          247,
+          249,
+          250,
+          251,
+          252,
+          253,
+          254,
+          255,
+          256,
+          258,
+          259,
+          261,
+          263,
+          264,
+          267,
+          268,
+          269,
+          270,
+          271,
+          272,
+          273,
+          276,
+          277,
+          278,
+          280,
+          283,
+          285,
+          286,
+          287,
+          288,
+          290,
+          291,
+          292,
+          294,
+          295,
+          296,
+          298,
+          299,
+          300,
+          303,
+          305,
+          306,
+          307,
+          309,
+          312,
+          315,
+          318,
+          319,
+          320,
+          322,
+          325,
+          327,
+          328,
+          330,
+          331,
+          336
+        ],
+        "issue_count": 46,
+        "issue_numbers": [
+          70,
+          78,
+          91,
+          93,
+          144,
+          160,
+          168,
+          174,
+          178,
+          186,
+          187,
+          188,
+          192,
+          198,
+          213,
+          216,
+          228,
+          230,
+          231,
+          232,
+          234,
+          235,
+          236,
+          240,
+          242,
+          243,
+          244,
+          245,
+          248,
+          284,
+          289,
+          293,
+          297,
+          301,
+          302,
+          304,
+          308,
+          311,
+          313,
+          314,
+          316,
+          317,
+          321,
+          323,
+          326,
+          332
+        ],
+        "review_records": 117,
+        "review_records_dedup_text": 117,
+        "issue_reply_records": 89,
+        "active_days": 59,
+        "active_dates": [
+          "2026-08-29",
+          "2026-09-01",
+          "2026-09-02",
+          "2026-09-03",
+          "2026-09-05",
+          "2026-09-06",
+          "2026-09-07",
+          "2026-09-08",
+          "2026-09-09",
+          "2026-09-10",
+          "2026-09-11",
+          "2026-09-12",
+          "2026-09-13",
+          "2026-09-15",
+          "2026-09-16",
+          "2026-09-17",
+          "2026-09-18",
+          "2026-09-19",
+          "2026-09-20",
+          "2026-09-21",
+          "2026-09-23",
+          "2026-09-24",
+          "2026-09-27",
+          "2026-09-28",
+          "2026-09-29",
+          "2026-09-30",
+          "2026-10-01",
+          "2026-10-03",
+          "2026-10-04",
+          "2026-10-05",
+          "2026-10-07",
+          "2026-10-08",
+          "2026-10-09",
+          "2026-10-14",
+          "2026-10-16",
+          "2026-10-21",
+          "2026-10-22",
+          "2026-10-24",
+          "2026-10-25",
+          "2026-10-27",
+          "2026-10-29",
+          "2026-10-30",
+          "2026-10-31",
+          "2026-11-02",
+          "2026-11-03",
+          "2026-11-05",
+          "2026-11-06",
+          "2026-11-11",
+          "2026-11-12",
+          "2026-11-15",
+          "2026-11-16",
+          "2026-11-17",
+          "2026-11-20",
+          "2026-11-22",
+          "2026-11-23",
+          "2026-11-25",
+          "2026-11-27",
+          "2026-11-30",
+          "2026-12-01"
+        ],
+        "merged_prs": 60,
+        "open_prs": 21,
+        "closed_unmerged_prs": 15
+      }
+    },
+    {
+      "person": "bianshilong0604",
+      "rank": 2,
+      "points": 574,
+      "share_tenths": 240,
+      "dimensions": [
+        131,
+        94,
+        93,
+        31
+      ],
+      "weighted_dimensions": [
+        262,
+        188,
+        93,
+        31
+      ],
+      "case_count": 44,
+      "mean_points": 13.05,
+      "coverage": {
+        "start": "2026-08-30",
+        "case_count": 44,
+        "pr_count": 43,
+        "pr_numbers": [
+          88,
+          90,
+          176,
+          206,
+          218,
+          221,
+          222,
+          237,
+          238,
+          239,
+          241,
+          247,
+          254,
+          256,
+          266,
+          269,
+          270,
+          271,
+          272,
+          273,
+          276,
+          278,
+          281,
+          287,
+          288,
+          290,
+          291,
+          295,
+          296,
+          300,
+          303,
+          305,
+          307,
+          315,
+          319,
+          322,
+          324,
+          327,
+          328,
+          330,
+          331,
+          333,
+          334
+        ],
+        "issue_count": 1,
+        "issue_numbers": [
+          216
+        ],
+        "review_records": 50,
+        "review_records_dedup_text": 50,
+        "issue_reply_records": 2,
+        "active_days": 22,
+        "active_dates": [
+          "2026-08-30",
+          "2026-09-07",
+          "2026-09-14",
+          "2026-09-22",
+          "2026-09-24",
+          "2026-09-26",
+          "2026-09-28",
+          "2026-10-08",
+          "2026-10-10",
+          "2026-10-16",
+          "2026-10-24",
+          "2026-10-26",
+          "2026-10-28",
+          "2026-10-30",
+          "2026-11-01",
+          "2026-11-03",
+          "2026-11-19",
+          "2026-11-21",
+          "2026-11-23",
+          "2026-11-27",
+          "2026-11-29",
+          "2026-12-01"
+        ],
+        "merged_prs": 32,
+        "open_prs": 10,
+        "closed_unmerged_prs": 1
+      }
+    },
+    {
+      "person": "fengziliang43-cmyk",
+      "rank": 3,
+      "points": 355,
+      "share_tenths": 149,
+      "dimensions": [
+        81,
+        55,
+        61,
+        22
+      ],
+      "weighted_dimensions": [
+        162,
+        110,
+        61,
+        22
+      ],
+      "case_count": 26,
+      "mean_points": 13.65,
+      "coverage": {
+        "start": "2026-08-30",
+        "case_count": 26,
+        "pr_count": 26,
+        "pr_numbers": [
+          73,
+          147,
+          151,
+          200,
+          205,
+          209,
+          250,
+          252,
+          256,
+          259,
+          264,
+          266,
+          267,
+          268,
+          277,
+          280,
+          281,
+          282,
+          286,
+          294,
+          298,
+          307,
+          309,
+          315,
+          319,
+          334
+        ],
+        "issue_count": 0,
+        "issue_numbers": [],
+        "review_records": 30,
+        "review_records_dedup_text": 30,
+        "issue_reply_records": 0,
+        "active_days": 8,
+        "active_dates": [
+          "2026-09-06",
+          "2026-09-13",
+          "2026-09-27",
+          "2026-09-30",
+          "2026-10-12",
+          "2026-11-06",
+          "2026-11-16",
+          "2026-11-29"
+        ],
+        "merged_prs": 16,
+        "open_prs": 6,
+        "closed_unmerged_prs": 4
+      }
+    },
+    {
+      "person": "yukinoshi",
+      "rank": 4,
+      "points": 337,
+      "share_tenths": 141,
+      "dimensions": [
+        81,
+        50,
+        56,
+        19
+      ],
+      "weighted_dimensions": [
+        162,
+        100,
+        56,
+        19
+      ],
+      "case_count": 32,
+      "mean_points": 10.53,
+      "coverage": {
+        "start": "2026-08-29",
+        "case_count": 32,
+        "pr_count": 32,
+        "pr_numbers": [
+          86,
+          92,
+          161,
+          162,
+          164,
+          171,
+          172,
+          176,
+          179,
+          181,
+          189,
+          200,
+          202,
+          205,
+          206,
+          212,
+          215,
+          217,
+          219,
+          221,
+          225,
+          226,
+          227,
+          229,
+          233,
+          249,
+          255,
+          259,
+          261,
+          262,
+          263,
+          265
+        ],
+        "issue_count": 2,
+        "issue_numbers": [
+          84,
+          163
+        ],
+        "review_records": 35,
+        "review_records_dedup_text": 34,
+        "issue_reply_records": 2,
+        "active_days": 11,
+        "active_dates": [
+          "2026-08-30",
+          "2026-09-01",
+          "2026-09-02",
+          "2026-09-05",
+          "2026-09-06",
+          "2026-09-09",
+          "2026-09-12",
+          "2026-09-19",
+          "2026-09-25",
+          "2026-09-30",
+          "2026-10-04"
+        ],
+        "merged_prs": 29,
+        "open_prs": 1,
+        "closed_unmerged_prs": 2
+      }
+    }
+  ],
+  "project_total": 2828,
+  "project_recent_total": 314,
+  "maintenance_total": 2389,
+  "project_pending": [
+    {
+      "id": "p016",
+      "person": "elowenzhouyb-source",
+      "title": "可靠性方案与联合署名（待分项）",
+      "dimensions": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "points": 0,
+      "reason": "已确认方案被采用，但无法从当前材料分离出独立实现份额；保留署名，暂不与代码作者重复量化。",
+      "source_prs": [
+        27,
+        28
+      ],
+      "source_urls": [
+        "https://github.com/shengjidaguai-china/BossHunter/pull/27",
+        "https://github.com/shengjidaguai-china/BossHunter/pull/28"
+      ],
+      "adoptions": [
+        {
+          "pr": 28,
+          "adopted_at": "2026-08-02T15:34:55Z",
+          "points": 0
+        }
+      ],
+      "status": "pending_allocation"
+    }
+  ],
+  "sensitivity": {
+    "project": {
+      "scenarios": [
+        {
+          "weight_factors_fifths": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "pikachuprogrammer01",
+            "zepengfan145-netizen",
+            "AvaliableEndless",
+            "haohao-fly",
+            "hdfhssg",
+            "Hr18798895295",
+            "Rainmemery",
+            "meixiaoxie",
+            "EricKingWhy",
+            "wanliii428-ui",
+            "CHNERUI",
+            "Nourishman",
+            "Spades6",
+            "Alessmorelab",
+            "Hebuyu688",
+            "Pototoooo",
+            "kai04072911-sudo",
+            "zeroTwo0617",
+            "zh-hanlabs",
+            "atticus-zhou",
+            "gaogao34",
+            "1028huli",
+            "likris588-ux",
+            "bianshilong0604",
+            "miaomiao636",
+            "PetalEcho",
+            "xinGeeks",
+            "c4002159",
+            "fenghuangyuan1412",
+            "qingmuy",
+            "solplum",
+            "txz990",
+            "1115yt",
+            "Henry369-0",
+            "lau0708",
+            "tlbk1",
+            "lujie-cmd",
+            "CaoJun1015",
+            "cangyuyi",
+            "heroims",
+            "Changxin-YR",
+            "Jinxuans",
+            "ok-dqt",
+            "AcNHong",
+            "HanmmJade",
+            "kgleonc",
+            "Colin-Cai0318"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            4,
+            4,
+            4,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "pikachuprogrammer01",
+            "zepengfan145-netizen",
+            "AvaliableEndless",
+            "haohao-fly",
+            "hdfhssg",
+            "Rainmemery",
+            "Hr18798895295",
+            "meixiaoxie",
+            "EricKingWhy",
+            "wanliii428-ui",
+            "CHNERUI",
+            "Nourishman",
+            "Spades6",
+            "Alessmorelab",
+            "Hebuyu688",
+            "Pototoooo",
+            "zh-hanlabs",
+            "kai04072911-sudo",
+            "zeroTwo0617",
+            "atticus-zhou",
+            "1028huli",
+            "gaogao34",
+            "likris588-ux",
+            "bianshilong0604",
+            "miaomiao636",
+            "PetalEcho",
+            "xinGeeks",
+            "c4002159",
+            "qingmuy",
+            "fenghuangyuan1412",
+            "solplum",
+            "txz990",
+            "1115yt",
+            "Henry369-0",
+            "lau0708",
+            "tlbk1",
+            "lujie-cmd",
+            "CaoJun1015",
+            "cangyuyi",
+            "heroims",
+            "Changxin-YR",
+            "Jinxuans",
+            "ok-dqt",
+            "AcNHong",
+            "HanmmJade",
+            "kgleonc",
+            "Colin-Cai0318"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            4,
+            4,
+            6,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "pikachuprogrammer01",
+            "zepengfan145-netizen",
+            "haohao-fly",
+            "AvaliableEndless",
+            "Hr18798895295",
+            "hdfhssg",
+            "meixiaoxie",
+            "Rainmemery",
+            "EricKingWhy",
+            "wanliii428-ui",
+            "CHNERUI",
+            "Nourishman",
+            "Spades6",
+            "Alessmorelab",
+            "Pototoooo",
+            "Hebuyu688",
+            "zh-hanlabs",
+            "kai04072911-sudo",
+            "zeroTwo0617",
+            "atticus-zhou",
+            "1028huli",
+            "gaogao34",
+            "likris588-ux",
+            "miaomiao636",
+            "bianshilong0604",
+            "PetalEcho",
+            "xinGeeks",
+            "c4002159",
+            "fenghuangyuan1412",
+            "qingmuy",
+            "solplum",
+            "txz990",
+            "1115yt",
+            "lujie-cmd",
+            "tlbk1",
+            "Henry369-0",
+            "lau0708",
+            "CaoJun1015",
+            "heroims",
+            "cangyuyi",
+            "Changxin-YR",
+            "Jinxuans",
+            "ok-dqt",
+            "AcNHong",
+            "Colin-Cai0318",
+            "HanmmJade",
+            "kgleonc"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            4,
+            4,
+            6,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "GioiaZheng",
+            "yuj-029",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "pikachuprogrammer01",
+            "zepengfan145-netizen",
+            "AvaliableEndless",
+            "haohao-fly",
+            "Hr18798895295",
+            "Rainmemery",
+            "hdfhssg",
+            "meixiaoxie",
+            "EricKingWhy",
+            "wanliii428-ui",
+            "CHNERUI",
+            "Nourishman",
+            "Spades6",
+            "Alessmorelab",
+            "Pototoooo",
+            "Hebuyu688",
+            "zh-hanlabs",
+            "kai04072911-sudo",
+            "zeroTwo0617",
+            "atticus-zhou",
+            "1028huli",
+            "gaogao34",
+            "miaomiao636",
+            "bianshilong0604",
+            "likris588-ux",
+            "PetalEcho",
+            "xinGeeks",
+            "c4002159",
+            "qingmuy",
+            "fenghuangyuan1412",
+            "solplum",
+            "txz990",
+            "1115yt",
+            "lujie-cmd",
+            "tlbk1",
+            "Henry369-0",
+            "lau0708",
+            "CaoJun1015",
+            "heroims",
+            "Changxin-YR",
+            "Jinxuans",
+            "cangyuyi",
+            "ok-dqt",
+            "AcNHong",
+            "Colin-Cai0318",
+            "HanmmJade",
+            "kgleonc"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            4,
+            6,
+            4,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "zepengfan145-netizen",
+            "pikachuprogrammer01",
+            "AvaliableEndless",
+            "haohao-fly",
+            "hdfhssg",
+            "Hr18798895295",
+            "Rainmemery",
+            "meixiaoxie",
+            "EricKingWhy",
+            "wanliii428-ui",
+            "CHNERUI",
+            "Nourishman",
+            "Spades6",
+            "Alessmorelab",
+            "Hebuyu688",
+            "Pototoooo",
+            "kai04072911-sudo",
+            "zeroTwo0617",
+            "zh-hanlabs",
+            "gaogao34",
+            "atticus-zhou",
+            "likris588-ux",
+            "1028huli",
+            "xinGeeks",
+            "bianshilong0604",
+            "miaomiao636",
+            "PetalEcho",
+            "fenghuangyuan1412",
+            "c4002159",
+            "qingmuy",
+            "solplum",
+            "txz990",
+            "1115yt",
+            "Henry369-0",
+            "lau0708",
+            "tlbk1",
+            "CaoJun1015",
+            "lujie-cmd",
+            "cangyuyi",
+            "heroims",
+            "Changxin-YR",
+            "Jinxuans",
+            "ok-dqt",
+            "AcNHong",
+            "HanmmJade",
+            "kgleonc",
+            "Colin-Cai0318"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            4,
+            6,
+            4,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "zepengfan145-netizen",
+            "pikachuprogrammer01",
+            "AvaliableEndless",
+            "haohao-fly",
+            "hdfhssg",
+            "Rainmemery",
+            "Hr18798895295",
+            "meixiaoxie",
+            "EricKingWhy",
+            "wanliii428-ui",
+            "CHNERUI",
+            "Nourishman",
+            "Spades6",
+            "Alessmorelab",
+            "Hebuyu688",
+            "Pototoooo",
+            "kai04072911-sudo",
+            "zeroTwo0617",
+            "zh-hanlabs",
+            "atticus-zhou",
+            "gaogao34",
+            "likris588-ux",
+            "1028huli",
+            "xinGeeks",
+            "bianshilong0604",
+            "miaomiao636",
+            "PetalEcho",
+            "fenghuangyuan1412",
+            "c4002159",
+            "qingmuy",
+            "solplum",
+            "txz990",
+            "1115yt",
+            "Henry369-0",
+            "lau0708",
+            "tlbk1",
+            "CaoJun1015",
+            "lujie-cmd",
+            "cangyuyi",
+            "heroims",
+            "Changxin-YR",
+            "Jinxuans",
+            "ok-dqt",
+            "AcNHong",
+            "HanmmJade",
+            "kgleonc",
+            "Colin-Cai0318"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            4,
+            6,
+            6,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "zepengfan145-netizen",
+            "pikachuprogrammer01",
+            "haohao-fly",
+            "AvaliableEndless",
+            "hdfhssg",
+            "Hr18798895295",
+            "meixiaoxie",
+            "Rainmemery",
+            "EricKingWhy",
+            "wanliii428-ui",
+            "CHNERUI",
+            "Nourishman",
+            "Spades6",
+            "Alessmorelab",
+            "Hebuyu688",
+            "Pototoooo",
+            "kai04072911-sudo",
+            "zeroTwo0617",
+            "zh-hanlabs",
+            "atticus-zhou",
+            "gaogao34",
+            "likris588-ux",
+            "1028huli",
+            "miaomiao636",
+            "xinGeeks",
+            "bianshilong0604",
+            "PetalEcho",
+            "fenghuangyuan1412",
+            "c4002159",
+            "qingmuy",
+            "solplum",
+            "txz990",
+            "1115yt",
+            "tlbk1",
+            "Henry369-0",
+            "lujie-cmd",
+            "lau0708",
+            "CaoJun1015",
+            "heroims",
+            "cangyuyi",
+            "Changxin-YR",
+            "Jinxuans",
+            "ok-dqt",
+            "AcNHong",
+            "HanmmJade",
+            "kgleonc",
+            "Colin-Cai0318"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            4,
+            6,
+            6,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "pikachuprogrammer01",
+            "zepengfan145-netizen",
+            "AvaliableEndless",
+            "haohao-fly",
+            "hdfhssg",
+            "Hr18798895295",
+            "Rainmemery",
+            "meixiaoxie",
+            "EricKingWhy",
+            "wanliii428-ui",
+            "CHNERUI",
+            "Nourishman",
+            "Spades6",
+            "Alessmorelab",
+            "Hebuyu688",
+            "Pototoooo",
+            "kai04072911-sudo",
+            "zh-hanlabs",
+            "zeroTwo0617",
+            "atticus-zhou",
+            "gaogao34",
+            "1028huli",
+            "likris588-ux",
+            "miaomiao636",
+            "bianshilong0604",
+            "PetalEcho",
+            "xinGeeks",
+            "fenghuangyuan1412",
+            "c4002159",
+            "qingmuy",
+            "solplum",
+            "txz990",
+            "1115yt",
+            "tlbk1",
+            "Henry369-0",
+            "lujie-cmd",
+            "lau0708",
+            "CaoJun1015",
+            "heroims",
+            "Changxin-YR",
+            "Jinxuans",
+            "cangyuyi",
+            "ok-dqt",
+            "AcNHong",
+            "HanmmJade",
+            "kgleonc",
+            "Colin-Cai0318"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            4,
+            4,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "pikachuprogrammer01",
+            "zepengfan145-netizen",
+            "AvaliableEndless",
+            "haohao-fly",
+            "hdfhssg",
+            "Hr18798895295",
+            "Rainmemery",
+            "EricKingWhy",
+            "meixiaoxie",
+            "wanliii428-ui",
+            "CHNERUI",
+            "Spades6",
+            "Nourishman",
+            "Alessmorelab",
+            "Pototoooo",
+            "Hebuyu688",
+            "zeroTwo0617",
+            "kai04072911-sudo",
+            "zh-hanlabs",
+            "atticus-zhou",
+            "gaogao34",
+            "1028huli",
+            "likris588-ux",
+            "bianshilong0604",
+            "PetalEcho",
+            "xinGeeks",
+            "miaomiao636",
+            "c4002159",
+            "qingmuy",
+            "fenghuangyuan1412",
+            "solplum",
+            "txz990",
+            "lau0708",
+            "Henry369-0",
+            "1115yt",
+            "tlbk1",
+            "lujie-cmd",
+            "cangyuyi",
+            "CaoJun1015",
+            "heroims",
+            "Changxin-YR",
+            "Jinxuans",
+            "ok-dqt",
+            "AcNHong",
+            "HanmmJade",
+            "kgleonc",
+            "Colin-Cai0318"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            4,
+            4,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "pikachuprogrammer01",
+            "zepengfan145-netizen",
+            "AvaliableEndless",
+            "haohao-fly",
+            "hdfhssg",
+            "Rainmemery",
+            "Hr18798895295",
+            "EricKingWhy",
+            "wanliii428-ui",
+            "meixiaoxie",
+            "CHNERUI",
+            "Spades6",
+            "Nourishman",
+            "Alessmorelab",
+            "Pototoooo",
+            "Hebuyu688",
+            "zh-hanlabs",
+            "kai04072911-sudo",
+            "zeroTwo0617",
+            "atticus-zhou",
+            "1028huli",
+            "gaogao34",
+            "likris588-ux",
+            "bianshilong0604",
+            "PetalEcho",
+            "xinGeeks",
+            "miaomiao636",
+            "c4002159",
+            "qingmuy",
+            "fenghuangyuan1412",
+            "solplum",
+            "txz990",
+            "lau0708",
+            "Henry369-0",
+            "1115yt",
+            "tlbk1",
+            "lujie-cmd",
+            "CaoJun1015",
+            "cangyuyi",
+            "heroims",
+            "Changxin-YR",
+            "Jinxuans",
+            "ok-dqt",
+            "AcNHong",
+            "HanmmJade",
+            "kgleonc",
+            "Colin-Cai0318"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            4,
+            6,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "pikachuprogrammer01",
+            "zepengfan145-netizen",
+            "haohao-fly",
+            "AvaliableEndless",
+            "hdfhssg",
+            "Hr18798895295",
+            "Rainmemery",
+            "meixiaoxie",
+            "EricKingWhy",
+            "wanliii428-ui",
+            "CHNERUI",
+            "Nourishman",
+            "Spades6",
+            "Alessmorelab",
+            "Pototoooo",
+            "Hebuyu688",
+            "zeroTwo0617",
+            "zh-hanlabs",
+            "kai04072911-sudo",
+            "atticus-zhou",
+            "1028huli",
+            "gaogao34",
+            "likris588-ux",
+            "bianshilong0604",
+            "miaomiao636",
+            "PetalEcho",
+            "xinGeeks",
+            "c4002159",
+            "qingmuy",
+            "fenghuangyuan1412",
+            "solplum",
+            "txz990",
+            "1115yt",
+            "Henry369-0",
+            "lau0708",
+            "lujie-cmd",
+            "tlbk1",
+            "CaoJun1015",
+            "cangyuyi",
+            "heroims",
+            "Changxin-YR",
+            "Jinxuans",
+            "ok-dqt",
+            "AcNHong",
+            "Colin-Cai0318",
+            "HanmmJade",
+            "kgleonc"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            4,
+            6,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "pikachuprogrammer01",
+            "zepengfan145-netizen",
+            "AvaliableEndless",
+            "haohao-fly",
+            "hdfhssg",
+            "Hr18798895295",
+            "Rainmemery",
+            "meixiaoxie",
+            "EricKingWhy",
+            "wanliii428-ui",
+            "CHNERUI",
+            "Nourishman",
+            "Spades6",
+            "Alessmorelab",
+            "Pototoooo",
+            "Hebuyu688",
+            "zh-hanlabs",
+            "kai04072911-sudo",
+            "zeroTwo0617",
+            "atticus-zhou",
+            "1028huli",
+            "gaogao34",
+            "bianshilong0604",
+            "likris588-ux",
+            "miaomiao636",
+            "PetalEcho",
+            "xinGeeks",
+            "c4002159",
+            "qingmuy",
+            "fenghuangyuan1412",
+            "solplum",
+            "txz990",
+            "1115yt",
+            "Henry369-0",
+            "lau0708",
+            "lujie-cmd",
+            "tlbk1",
+            "CaoJun1015",
+            "cangyuyi",
+            "heroims",
+            "Changxin-YR",
+            "Jinxuans",
+            "ok-dqt",
+            "AcNHong",
+            "Colin-Cai0318",
+            "HanmmJade",
+            "kgleonc"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            6,
+            4,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "zepengfan145-netizen",
+            "pikachuprogrammer01",
+            "AvaliableEndless",
+            "haohao-fly",
+            "hdfhssg",
+            "Hr18798895295",
+            "Rainmemery",
+            "EricKingWhy",
+            "meixiaoxie",
+            "wanliii428-ui",
+            "CHNERUI",
+            "Spades6",
+            "Nourishman",
+            "Alessmorelab",
+            "Hebuyu688",
+            "Pototoooo",
+            "zeroTwo0617",
+            "kai04072911-sudo",
+            "zh-hanlabs",
+            "gaogao34",
+            "atticus-zhou",
+            "likris588-ux",
+            "1028huli",
+            "xinGeeks",
+            "bianshilong0604",
+            "PetalEcho",
+            "miaomiao636",
+            "fenghuangyuan1412",
+            "c4002159",
+            "qingmuy",
+            "solplum",
+            "txz990",
+            "lau0708",
+            "Henry369-0",
+            "1115yt",
+            "tlbk1",
+            "cangyuyi",
+            "CaoJun1015",
+            "lujie-cmd",
+            "heroims",
+            "Changxin-YR",
+            "Jinxuans",
+            "ok-dqt",
+            "AcNHong",
+            "HanmmJade",
+            "kgleonc",
+            "Colin-Cai0318"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            6,
+            4,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "zepengfan145-netizen",
+            "pikachuprogrammer01",
+            "AvaliableEndless",
+            "haohao-fly",
+            "hdfhssg",
+            "Rainmemery",
+            "Hr18798895295",
+            "EricKingWhy",
+            "wanliii428-ui",
+            "meixiaoxie",
+            "CHNERUI",
+            "Spades6",
+            "Nourishman",
+            "Alessmorelab",
+            "Hebuyu688",
+            "Pototoooo",
+            "kai04072911-sudo",
+            "zeroTwo0617",
+            "zh-hanlabs",
+            "atticus-zhou",
+            "gaogao34",
+            "likris588-ux",
+            "1028huli",
+            "xinGeeks",
+            "bianshilong0604",
+            "PetalEcho",
+            "miaomiao636",
+            "c4002159",
+            "fenghuangyuan1412",
+            "qingmuy",
+            "solplum",
+            "txz990",
+            "lau0708",
+            "Henry369-0",
+            "1115yt",
+            "tlbk1",
+            "CaoJun1015",
+            "cangyuyi",
+            "lujie-cmd",
+            "heroims",
+            "Changxin-YR",
+            "Jinxuans",
+            "ok-dqt",
+            "AcNHong",
+            "HanmmJade",
+            "kgleonc",
+            "Colin-Cai0318"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            6,
+            6,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "zepengfan145-netizen",
+            "pikachuprogrammer01",
+            "haohao-fly",
+            "AvaliableEndless",
+            "hdfhssg",
+            "Hr18798895295",
+            "Rainmemery",
+            "meixiaoxie",
+            "EricKingWhy",
+            "wanliii428-ui",
+            "CHNERUI",
+            "Nourishman",
+            "Spades6",
+            "Alessmorelab",
+            "Pototoooo",
+            "Hebuyu688",
+            "zeroTwo0617",
+            "kai04072911-sudo",
+            "zh-hanlabs",
+            "atticus-zhou",
+            "gaogao34",
+            "likris588-ux",
+            "1028huli",
+            "xinGeeks",
+            "bianshilong0604",
+            "miaomiao636",
+            "PetalEcho",
+            "fenghuangyuan1412",
+            "c4002159",
+            "qingmuy",
+            "solplum",
+            "txz990",
+            "1115yt",
+            "Henry369-0",
+            "lau0708",
+            "tlbk1",
+            "lujie-cmd",
+            "CaoJun1015",
+            "cangyuyi",
+            "heroims",
+            "Changxin-YR",
+            "Jinxuans",
+            "ok-dqt",
+            "AcNHong",
+            "HanmmJade",
+            "kgleonc",
+            "Colin-Cai0318"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            6,
+            6,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "fengziliang43-cmyk",
+            "yukinoshi",
+            "shuaigechz-cloud",
+            "D1822787566",
+            "zhenian-666",
+            "yuj-029",
+            "GioiaZheng",
+            "QC514227",
+            "Lvan826199",
+            "modifiMou",
+            "pikachuprogrammer01",
+            "zepengfan145-netizen",
+            "AvaliableEndless",
+            "haohao-fly",
+            "hdfhssg",
+            "Hr18798895295",
+            "Rainmemery",
+            "meixiaoxie",
+            "EricKingWhy",
+            "wanliii428-ui",
+            "CHNERUI",
+            "Nourishman",
+            "Spades6",
+            "Alessmorelab",
+            "Hebuyu688",
+            "Pototoooo",
+            "kai04072911-sudo",
+            "zeroTwo0617",
+            "zh-hanlabs",
+            "atticus-zhou",
+            "gaogao34",
+            "1028huli",
+            "likris588-ux",
+            "bianshilong0604",
+            "miaomiao636",
+            "PetalEcho",
+            "xinGeeks",
+            "c4002159",
+            "fenghuangyuan1412",
+            "qingmuy",
+            "solplum",
+            "txz990",
+            "1115yt",
+            "Henry369-0",
+            "lau0708",
+            "tlbk1",
+            "lujie-cmd",
+            "CaoJun1015",
+            "cangyuyi",
+            "heroims",
+            "Changxin-YR",
+            "Jinxuans",
+            "ok-dqt",
+            "AcNHong",
+            "HanmmJade",
+            "kgleonc",
+            "Colin-Cai0318"
+          ]
+        }
+      ],
+      "rank_ranges": {
+        "yuppiez99999": [
+          1,
+          1
+        ],
+        "fengziliang43-cmyk": [
+          2,
+          2
+        ],
+        "yukinoshi": [
+          3,
+          3
+        ],
+        "shuaigechz-cloud": [
+          4,
+          4
+        ],
+        "D1822787566": [
+          5,
+          5
+        ],
+        "zhenian-666": [
+          6,
+          6
+        ],
+        "yuj-029": [
+          7,
+          8
+        ],
+        "GioiaZheng": [
+          7,
+          8
+        ],
+        "QC514227": [
+          9,
+          9
+        ],
+        "Lvan826199": [
+          10,
+          10
+        ],
+        "modifiMou": [
+          11,
+          11
+        ],
+        "pikachuprogrammer01": [
+          12,
+          13
+        ],
+        "zepengfan145-netizen": [
+          12,
+          13
+        ],
+        "AvaliableEndless": [
+          14,
+          15
+        ],
+        "haohao-fly": [
+          14,
+          15
+        ],
+        "hdfhssg": [
+          16,
+          18
+        ],
+        "Hr18798895295": [
+          16,
+          18
+        ],
+        "Rainmemery": [
+          16,
+          18
+        ],
+        "meixiaoxie": [
+          17,
+          21
+        ],
+        "EricKingWhy": [
+          19,
+          20
+        ],
+        "wanliii428-ui": [
+          19,
+          20
+        ],
+        "CHNERUI": [
+          22,
+          22
+        ],
+        "Nourishman": [
+          23,
+          24
+        ],
+        "Spades6": [
+          23,
+          24
+        ],
+        "Alessmorelab": [
+          25,
+          25
+        ],
+        "Hebuyu688": [
+          26,
+          27
+        ],
+        "Pototoooo": [
+          25,
+          27
+        ],
+        "kai04072911-sudo": [
+          28,
+          30
+        ],
+        "zeroTwo0617": [
+          28,
+          30
+        ],
+        "zh-hanlabs": [
+          28,
+          30
+        ],
+        "atticus-zhou": [
+          31,
+          32
+        ],
+        "gaogao34": [
+          31,
+          33
+        ],
+        "1028huli": [
+          32,
+          34
+        ],
+        "likris588-ux": [
+          33,
+          35
+        ],
+        "bianshilong0604": [
+          34,
+          37
+        ],
+        "miaomiao636": [
+          34,
+          38
+        ],
+        "PetalEcho": [
+          34,
+          37
+        ],
+        "xinGeeks": [
+          35,
+          38
+        ],
+        "c4002159": [
+          39,
+          40
+        ],
+        "fenghuangyuan1412": [
+          39,
+          41
+        ],
+        "qingmuy": [
+          39,
+          40
+        ],
+        "solplum": [
+          41,
+          42
+        ],
+        "txz990": [
+          41,
+          42
+        ],
+        "1115yt": [
+          44,
+          46
+        ],
+        "Henry369-0": [
+          44,
+          47
+        ],
+        "lau0708": [
+          44,
+          48
+        ],
+        "tlbk1": [
+          44,
+          46
+        ],
+        "lujie-cmd": [
+          44,
+          50
+        ],
+        "CaoJun1015": [
+          48,
+          49
+        ],
+        "cangyuyi": [
+          48,
+          53
+        ],
+        "heroims": [
+          50,
+          51
+        ],
+        "Changxin-YR": [
+          51,
+          52
+        ],
+        "Jinxuans": [
+          51,
+          52
+        ],
+        "ok-dqt": [
+          54,
+          54
+        ],
+        "AcNHong": [
+          55,
+          55
+        ],
+        "HanmmJade": [
+          55,
+          55
+        ],
+        "kgleonc": [
+          55,
+          55
+        ],
+        "Colin-Cai0318": [
+          55,
+          58
+        ]
+      }
+    },
+    "maintenance": {
+      "scenarios": [
+        {
+          "weight_factors_fifths": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            4,
+            4,
+            4,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            4,
+            4,
+            6,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            4,
+            4,
+            6,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            4,
+            6,
+            4,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            4,
+            6,
+            4,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            4,
+            6,
+            6,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            4,
+            6,
+            6,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            4,
+            4,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            4,
+            4,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            4,
+            6,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            4,
+            6,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            6,
+            4,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            6,
+            4,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            6,
+            6,
+            4
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        },
+        {
+          "weight_factors_fifths": [
+            6,
+            6,
+            6,
+            6
+          ],
+          "order": [
+            "yuppiez99999",
+            "bianshilong0604",
+            "fengziliang43-cmyk",
+            "yukinoshi"
+          ]
+        }
+      ],
+      "rank_ranges": {
+        "yuppiez99999": [
+          1,
+          1
+        ],
+        "bianshilong0604": [
+          2,
+          2
+        ],
+        "fengziliang43-cmyk": [
+          3,
+          3
+        ],
+        "yukinoshi": [
+          4,
+          4
+        ]
+      }
+    }
+  },
+  "ledger_sha256": "bbf02cb6bb7c738459ff4b55163733220ee1825b9a1275a112a04770a543096a"
+}

@@ -80,6 +80,25 @@ class PlatformDeliveryGuardTests(TestCase):
                 self.assertTrue(resume_status.startswith("403"), resume_payload)
                 start.assert_not_called()
 
+    def test_yupao_blocks_mixed_delivery_before_queueing_any_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            server.set_base_dir(base_dir)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                for platform in ("zhilian", "yupao"):
+                    insert_job(db, {"id": platform + ":1", "title": "测试岗位", "company": "测试公司", "source_platform": platform})
+                db.execute("UPDATE jobs SET status='ready', score=90")
+                db.commit()
+                with mock.patch.object(server.task_runner, "start") as start:
+                    status, payload = self._request("/api/workbench/deliver", {"job_ids": ["zhilian:1", "yupao:1"]})
+                self.assertTrue(status.startswith("403"), payload)
+                self.assertEqual(payload["invalid_ids"], ["yupao:1"])
+                start.assert_not_called()
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs WHERE status='ready'").fetchone()[0], 2)
+            finally:
+                db.close()
+
     def test_confirmed_native_delivery_does_not_require_a_greeting_or_ai(self):
         for platform in ("zhilian", "51job", "liepin"):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as tmp:

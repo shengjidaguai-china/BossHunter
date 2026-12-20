@@ -18,7 +18,7 @@ import type { ActivityData, TopCompany } from '@/hooks/useDashboard'
 import { JobFilterBar } from '@/components/jobs/JobFilterBar'
 import { InterviewPreparation } from '@/components/jobs/InterviewPreparation'
 import { parseHistoryDetail } from '@/lib/historyDetail'
-import { PLATFORM_LABELS, PLATFORM_DELIVERY_NOTICE, PLATFORM_SAFETY_NOTICE, deliveryConfirmation, platformDeliveryPauseLabel } from '@/lib/platforms'
+import { isExternalPlatform, PLATFORM_LABELS, safeJobUrl, PLATFORM_DELIVERY_NOTICE, PLATFORM_SAFETY_NOTICE, deliveryConfirmation, platformDeliveryPauseLabel } from '@/lib/platforms'
 import {
   EMPTY_JOB_FILTERS,
   filterJobs,
@@ -247,22 +247,7 @@ function jobSubtitle(job: Job) {
 }
 
 function safeExternalUrl(value: string | undefined, platform: string) {
-	if (!value) return ''
-	try {
-		const url = new URL(value)
-		if (url.protocol !== 'https:') return ''
-		const allowedDomain = platform === 'zhilian'
-			? 'zhaopin.com'
-			: platform === '51job'
-				? '51job.com'
-				: platform === 'liepin'
-					? 'liepin.com'
-					: ''
-		if (!allowedDomain) return ''
-		return url.hostname === allowedDomain || url.hostname.endsWith(`.${allowedDomain}`) ? url.href : ''
-	} catch {
-		return ''
-	}
+  return isExternalPlatform(platform) ? safeJobUrl(value, platform) : ''
 }
 
 function monitorChatUrl(item: HistoryItem) {
@@ -1679,7 +1664,7 @@ function JobDetailModal({ job, onClose, onChanged }: { job: Job; onClose: () => 
           <InfoBlock label="HR" value={[job.hr_name, job.hr_title].filter(Boolean).join(' · ') || '-'} />
           <InfoBlock label="招聘者活跃" value={job.hr_active || '活跃度未知'} />
           <InfoBlock label="公司" value={[job.company_size, job.company_industry].filter(Boolean).join(' · ') || '-'} />
-          <InfoBlock label="来源平台" value={job.source_platform && job.source_platform !== 'boss' && PLATFORM_LABELS[job.source_platform] ? `${PLATFORM_LABELS[job.source_platform]}｜支持投递，不支持监测或自动聊天` : 'BOSS 直聘'} />
+          <InfoBlock label="来源平台" value={job.source_platform === 'yupao' ? '鱼泡直聘｜请在原平台手动投递，可回填已发送' : isExternalPlatform(job.source_platform) ? `${PLATFORM_LABELS[job.source_platform]}｜支持投递，不支持监测或自动聊天` : 'BOSS 直聘'} />
           <InfoBlock label="匹配分" value={String(job.score || '-')} />
           <InfoBlock label="定制简历" value={job.resume_path || '未生成'} />
         </div>
@@ -1929,7 +1914,7 @@ function JobsPoolView({ updateJobStatus }: { updateJobStatus: (jobId: string, st
   }
 
   const markManuallySent = async (job: Job) => {
-    if (job.source_platform !== 'zhilian' && job.source_platform !== '51job' && job.source_platform !== 'liepin') return
+    if (!isExternalPlatform(job.source_platform)) return
     const platformLabel = PLATFORM_LABELS[job.source_platform]
     if (!window.confirm(`请确认：你已经在${platformLabel}完成了这个岗位的投递。此操作只更新 BossHunter 本地记录，不会向平台发送任何内容。`)) return
     try {

@@ -1,20 +1,47 @@
+export const PLATFORM_IDS = ['boss', 'zhilian', '51job', 'liepin', 'yupao'] as const
+export type PlatformId = typeof PLATFORM_IDS[number]
+
+export function isPlatformId(value: unknown): value is PlatformId {
+  return PLATFORM_IDS.some(id => id === value)
+}
+
+export const YUPAO_PAGE_LIMIT_HINT = '每组城市和关键词仅采集公开首屏。'
+
+export const EXTERNAL_PLATFORMS = PLATFORM_IDS.filter(id => id !== 'boss')
+
 export const PLATFORM_LABELS: Record<string, string> = {
-  boss: 'BOSS 直聘',
-  zhilian: '智联招聘',
-  '51job': '前程无忧',
-  liepin: '猎聘',
+  boss: 'BOSS 直聘', zhilian: '智联招聘', '51job': '前程无忧',
+  liepin: '猎聘', yupao: '鱼泡直聘',
 }
 
 export const PLATFORM_SHORT_LABELS: Record<string, string> = {
-  boss: 'BOSS',
-  zhilian: '智联',
-  '51job': '51job',
-  liepin: '猎聘',
+  ...PLATFORM_LABELS, boss: 'BOSS', zhilian: '智联', '51job': '51job', yupao: '鱼泡',
+}
+
+const domains: Record<PlatformId, string> = {
+  boss: 'zhipin.com', zhilian: 'zhaopin.com', '51job': '51job.com',
+  liepin: 'liepin.com', yupao: 'yupao.com',
+}
+
+export function isExternalPlatform(value: unknown): value is Exclude<PlatformId, 'boss'> {
+  return isPlatformId(value) && value !== 'boss'
+}
+
+export function safeJobUrl(value: string | undefined | null, platform: string): string {
+  if (!value || !isPlatformId(platform)) return ''
+  try {
+    const url = platform === 'boss' ? new URL(value, 'https://www.zhipin.com') : new URL(value)
+    const domain = domains[platform]
+    if (url.protocol !== 'https:' || url.username || url.password) return ''
+    return url.hostname === domain || url.hostname.endsWith(`.${domain}`) ? url.href : ''
+  } catch {
+    return ''
+  }
 }
 
 export const DELIVERY_ONLY_PLATFORMS = ['zhilian', '51job', 'liepin'] as const
 
-export const PLATFORM_DELIVERY_NOTICE = '智联按指定的 PDF 自动选择简历并投递；51job、猎聘使用网站默认简历。未指定简历、文件不匹配、问卷、验证码或无法核实结果时停止，需人工处理。不支持监测、自动聊天或额外简历发送；全流程仍仅支持 BOSS。'
+export const PLATFORM_DELIVERY_NOTICE = '智联按指定的 PDF 自动选择简历并投递；51job、猎聘使用网站默认简历。鱼泡只支持采集和手动回填，请在原平台投递。未指定简历、文件不匹配、问卷、验证码或无法核实结果时停止，需人工处理。不支持监测、自动聊天或额外简历发送；全流程仍仅支持 BOSS。'
 export const PLATFORM_SAFETY_NOTICE = '复用全局发送时间窗口、发送间隔和每日总额度，共享风控冷却与持久暂停；不自动绕过验证码，不能保证防封号。'
 
 export function deliveryConfirmation(count: number) {

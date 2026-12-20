@@ -1530,6 +1530,12 @@ class WebApiRouteTests(unittest.TestCase):
                         "UPDATE jobs SET created_at = ? WHERE id = ?",
                         (created_at.strftime("%Y-%m-%d %H:%M:%S"), job_id),
                     )
+                    if job_status == "sent":
+                        # Since #331 the daily count comes from delivery events.
+                        db.execute(
+                            "INSERT INTO history (job_id, action, created_at) VALUES (?, 'sent', ?)",
+                            (job_id, created_at.strftime("%Y-%m-%d %H:%M:%S")),
+                        )
                 db.commit()
             finally:
                 db.close()

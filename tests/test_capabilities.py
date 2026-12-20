@@ -19,6 +19,12 @@ class PlatformCapabilitiesTests(unittest.TestCase):
             self.assertTrue(platform_supports(platform, "deliver"))
             self.assertFalse(platform_supports(platform, "monitor"))
 
+    def test_yupao_remains_read_only(self):
+        for action in ("collect", "score", "greet"):
+            self.assertTrue(platform_supports("yupao", action))
+        for action in ("deliver", "monitor"):
+            self.assertFalse(platform_supports("yupao", action))
+
     def test_unknown_platform_supports_nothing(self):
         self.assertFalse(platform_supports("unknown", "collect"))
         self.assertFalse(platform_supports("nonexistent", "score"))
@@ -29,7 +35,7 @@ class PlatformCapabilitiesTests(unittest.TestCase):
     def test_capability_map_keys(self):
         self.assertEqual(
             set(PLATFORM_CAPABILITIES),
-            {"boss", "zhilian", "51job", "liepin"},
+            {"boss", "zhilian", "51job", "liepin", "yupao"},
         )
 
 
