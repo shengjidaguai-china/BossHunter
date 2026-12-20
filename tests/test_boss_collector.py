@@ -53,7 +53,7 @@ class BossCollectorUnitTests(TestCase):
         self.assertIsNone(BossCollector.resolve_city_code("未知城市", request))
 
     def test_search_url_format(self):
-        self.assertIn("zhipin.com", SEARCH_URL)
+        self.assertIn("zhipin.com/web/geek/jobs?", SEARCH_URL)
         self.assertIn("{keyword}", SEARCH_URL)
         self.assertIn("{city_code}", SEARCH_URL)
 
@@ -222,6 +222,66 @@ class BossCollectorCollectionTests(TestCase):
         self.assertEqual(result.status, "completed_with_shortage")
         self.assertEqual(result.reason_code, "no_jobs_for_search")
         self.assertNotIn("已采集完毕", result.message)
+
+    def test_confirmed_empty_keyword_continues_searching_the_same_city(self):
+        browser = self._make_browser(
+            list_jobs=[{"title": "算法工程师", "url": "/job_detail/match.html"}],
+            detail={"title": "算法工程师", "company": "测试公司", "jd": "负责开发"},
+        )
+        original_evaluate = browser.evaluate
+        url = ""
+        searches = []
+
+        def navigate(_target, next_url):
+            nonlocal url
+            url = next_url.replace("/web/geek/job?", "/web/geek/jobs?")
+            if "/web/geek/jobs?" in url:
+                searches.append(parse_qs(urlparse(url).query)["query"][0])
+            return True
+
+        def evaluate(target, script):
+            if searches == ["empty search"]:
+                if script == JS_EXTRACT_LIST:
+                    return "[]"
+                if script == JS_VERIFY_SEARCH_PAGE:
+                    return {"ready": True, "reason": "confirmed_empty_search", "url": url}
+            return original_evaluate(target, script)
+
+        browser.new_tab = lambda first_url, **_kw: navigate("tab-1", first_url) and "tab-1"
+        browser.navigate = navigate
+        browser.evaluate = evaluate
+        checkpoint = MagicMock()
+        hooks, collected = self._make_hooks()
+        hooks.on_page_complete = checkpoint
+        result = BossCollector(
+            browser=browser, sleep=lambda _: None,
+            throttle_factory=lambda **_: self._make_throttle(),
+        ).collect(
+            PlatformCollectionRequest("boss", ["empty search", "算法"], ["北京"], {"北京": "101010100"}, max_pages=1),
+            hooks,
+        )
+
+        self.assertEqual(result.status, "completed", result.message)
+        self.assertEqual(searches, ["empty search", "算法"])
+        self.assertEqual([job.source_job_id for job in collected], ["match"])
+        self.assertEqual([call.args for call in checkpoint.call_args_list], [("北京", "empty search", 1), ("北京", "算法", 1)])
+
+    def test_empty_marker_for_different_search_does_not_complete_keyword(self):
+        browser = self._make_browser()
+        original_evaluate = browser.evaluate
+        browser.evaluate = lambda target, script: (
+            {"ready": True, "reason": "confirmed_empty_search",
+             "url": SEARCH_URL.format(keyword="other", city_code="101010100")}
+            if script == JS_VERIFY_SEARCH_PAGE else original_evaluate(target, script)
+        )
+        hooks, _ = self._make_hooks()
+        hooks.on_page_complete = MagicMock()
+        result = BossCollector(browser=browser, sleep=lambda _: None).collect(
+            PlatformCollectionRequest("boss", ["AI"], ["北京"], {"北京": "101010100"}, max_pages=1),
+            hooks,
+        )
+        self.assertEqual(result.reason_code, "list_load_unconfirmed")
+        hooks.on_page_complete.assert_not_called()
 
     def test_cdp_empty_shell_page_reports_distinct_reason(self):
         risk_raw = json.dumps({"risk": None})
@@ -402,7 +462,7 @@ class BossFreshSearchTests(TestCase):
 
         def navigate(_target, url):
             current["url"] = url
-            if "/web/geek/job?" in url:
+            if "/web/geek/jobs?" in url:
                 query = parse_qs(urlparse(url).query)
                 current["search"] = (query["query"][0], int(query.get("page", [1])[0]))
                 searches.append(current["search"])
@@ -477,7 +537,7 @@ class BossFreshSearchTests(TestCase):
                 browser = self._make_browser(list_jobs=[self._job()])
                 current_page = {"value": 1}
                 def remember_page(url):
-                    if "/web/geek/job?" in url:
+                    if "/web/geek/jobs?" in url:
                         current_page["value"] = int(parse_qs(urlparse(url).query).get("page", [1])[0])
                 original_evaluate = browser.evaluate
                 browser.evaluate = lambda target, script: (
@@ -546,7 +606,7 @@ class BossFreshSearchTests(TestCase):
             self.assertEqual(second["platforms"]["boss"]["duplicate"], 3)
             self.assertEqual(conn.execute("SELECT count(*) FROM jobs").fetchone()[0], 2)
             urls = [call.args[0] for call in browser.new_tab.call_args_list]
-            urls += [call.args[1] for call in browser.navigate.call_args_list if "/web/geek/job?" in call.args[1]]
+            urls += [call.args[1] for call in browser.navigate.call_args_list if "/web/geek/jobs?" in call.args[1]]
             searches = [parse_qs(urlparse(url).query) for url in urls]
             for keyword in ("AI", "产品"):
                 for page in ("1",):
