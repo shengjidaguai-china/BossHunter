@@ -53,7 +53,7 @@ class BossCollectorUnitTests(TestCase):
         self.assertIsNone(BossCollector.resolve_city_code("未知城市", request))
 
     def test_search_url_format(self):
-        self.assertIn("zhipin.com", SEARCH_URL)
+        self.assertIn("zhipin.com/web/geek/jobs?", SEARCH_URL)
         self.assertIn("{keyword}", SEARCH_URL)
         self.assertIn("{city_code}", SEARCH_URL)
 
@@ -462,7 +462,7 @@ class BossFreshSearchTests(TestCase):
 
         def navigate(_target, url):
             current["url"] = url
-            if "/web/geek/job?" in url:
+            if "/web/geek/jobs?" in url:
                 query = parse_qs(urlparse(url).query)
                 current["search"] = (query["query"][0], int(query.get("page", [1])[0]))
                 searches.append(current["search"])
@@ -537,7 +537,7 @@ class BossFreshSearchTests(TestCase):
                 browser = self._make_browser(list_jobs=[self._job()])
                 current_page = {"value": 1}
                 def remember_page(url):
-                    if "/web/geek/job?" in url:
+                    if "/web/geek/jobs?" in url:
                         current_page["value"] = int(parse_qs(urlparse(url).query).get("page", [1])[0])
                 original_evaluate = browser.evaluate
                 browser.evaluate = lambda target, script: (
@@ -606,7 +606,7 @@ class BossFreshSearchTests(TestCase):
             self.assertEqual(second["platforms"]["boss"]["duplicate"], 3)
             self.assertEqual(conn.execute("SELECT count(*) FROM jobs").fetchone()[0], 2)
             urls = [call.args[0] for call in browser.new_tab.call_args_list]
-            urls += [call.args[1] for call in browser.navigate.call_args_list if "/web/geek/job?" in call.args[1]]
+            urls += [call.args[1] for call in browser.navigate.call_args_list if "/web/geek/jobs?" in call.args[1]]
             searches = [parse_qs(urlparse(url).query) for url in urls]
             for keyword in ("AI", "产品"):
                 for page in ("1",):
@@ -736,6 +736,13 @@ class BossEdgeCaseTests(TestCase):
         result = _wait_or_stop(None, 0.5, sleep=slept.append)
         self.assertFalse(result)
         self.assertEqual(slept, [0.5])
+
+    def test_wait_or_stop_clamps_negative_seconds(self):
+        from bosshunter.collection.platforms.boss import _wait_or_stop
+        slept = []
+        result = _wait_or_stop(None, -0.5, sleep=slept.append)
+        self.assertFalse(result)
+        self.assertEqual(slept, [0.0])
 
     def test_positive_int_invalid_returns_default(self):
         from bosshunter.collection.platforms.boss import _positive_int
