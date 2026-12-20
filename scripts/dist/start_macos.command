@@ -5,7 +5,40 @@
 # pip, npm, or system Python is required.
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SKIP_CHROME=0
+PORT=8686
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --skip-chrome)
+            SKIP_CHROME=1
+            ;;
+        --port)
+            PORT="${2:-}"
+            shift
+            ;;
+        --port=*)
+            PORT="${1#--port=}"
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            echo "Usage: start_macos.command [--skip-chrome] [--port PORT]" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+case "$PORT" in
+    ''|*[!0-9]*)
+        echo "Invalid port: $PORT" >&2
+        exit 2
+        ;;
+esac
+if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+    echo "Invalid port: $PORT" >&2
+    exit 2
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 DIST_ROOT="$(dirname "$SCRIPT_DIR")"
 
 PYTHON_EXE="$DIST_ROOT/python/bin/python3"
@@ -38,8 +71,7 @@ for candidate in "${CHROME_CANDIDATES[@]}"; do
     fi
 done
 
-SKIP_CHROME=0
-if [ -z "$CHROME" ]; then
+if [ "$SKIP_CHROME" -eq 0 ] && [ -z "$CHROME" ]; then
     echo "Warning: Google Chrome was not found. BossHunter needs Chrome with remote debugging to collect jobs." >&2
     echo "Install Chrome from https://www.google.com/chrome/ and start this launcher again." >&2
     SKIP_CHROME=1
@@ -68,33 +100,22 @@ if [ "$SKIP_CHROME" -eq 0 ]; then
     fi
 fi
 
-check_workbench_ready() {
-    local response
-    response=$(curl -sf --max-time 2 "http://127.0.0.1:8686/api/health" 2>/dev/null) || return 1
-    echo "$response" | grep -q '"status": *"ok"' || return 1
-    return 0
-}
-
-if ! check_workbench_ready; then
-    echo "Starting the local workbench..."
-    nohup "$PYTHON_EXE" -m bosshunter.main web --no-open >/dev/null 2>&1 &
-    WEB_READY=0
-    for _ in $(seq 1 30); do
-        sleep 0.5
-        if check_workbench_ready; then
-            WEB_READY=1
-            break
-        fi
-    done
-    if [ "$WEB_READY" -eq 0 ]; then
-        echo "Warning: The workbench did not become ready within 15 seconds. Check whether port 8686 is occupied by another program." >&2
-    fi
-else
-    echo "The workbench is already running at http://127.0.0.1:8686 — reusing it."
+# Start or verify the workbench. The helper only reuses an instance that
+# reports this exact directory and exits non-zero otherwise, so we never
+# report success for another program on the port.
+LOG_FILE="$DIST_ROOT/workbench.log"
+if ! "$PYTHON_EXE" -m bosshunter.portable_launcher \
+    --dist-root "$DIST_ROOT" \
+    --port "$PORT" \
+    --python "$PYTHON_EXE" \
+    --log "$LOG_FILE"; then
+    echo "The local workbench could not be started or verified. See $LOG_FILE for details." >&2
+    exit 1
 fi
 
+WORKBENCH_URL="http://127.0.0.1:$PORT"
 if [ "$SKIP_CHROME" -eq 0 ]; then
-    "$CHROME" --remote-debugging-port=9222 --user-data-dir="$CHROME_PROFILE" "http://127.0.0.1:8686" >/dev/null 2>&1 &
+    "$CHROME" --remote-debugging-port=9222 --user-data-dir="$CHROME_PROFILE" "$WORKBENCH_URL" >/dev/null 2>&1 &
 fi
 
-echo "BossHunter is ready. Log in manually in the dedicated Chrome window if needed."
+echo "BossHunter is ready at $WORKBENCH_URL. Log in manually in the dedicated Chrome window if needed."

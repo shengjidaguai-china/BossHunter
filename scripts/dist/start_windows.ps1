@@ -4,12 +4,16 @@
 # pip, npm, or system Python is required.
 [CmdletBinding()]
 param(
-	[switch]$SkipChrome
+	[switch]$SkipChrome,
+	[int]$Port = 8686
 )
 
 $ErrorActionPreference = "Stop"
-$DistRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+if ($Port -lt 1 -or $Port -gt 65535) {
+	throw "Invalid port: $Port"
+}
 
+$DistRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $PythonExe = Join-Path $DistRoot "python\python.exe"
 if (-not (Test-Path -LiteralPath $PythonExe)) {
 	throw "Bundled Python was not found: $PythonExe. The distribution package may be incomplete."
@@ -39,8 +43,10 @@ if ($env:LOCALAPPDATA) {
 $ChromeCandidates = $ChromeCandidates | Where-Object { Test-Path -LiteralPath $_ }
 
 if (-not $ChromeCandidates) {
-	Write-Warning "Google Chrome was not found. BossHunter needs Chrome with remote debugging to collect jobs. Install Chrome from https://www.google.com/chrome/ and start this launcher again."
-	Write-Host "Opening the workbench without Chrome setup. You can retry after installing Chrome."
+	if (-not $SkipChrome) {
+		Write-Warning "Google Chrome was not found. BossHunter needs Chrome with remote debugging to collect jobs. Install Chrome from https://www.google.com/chrome/ and start this launcher again."
+		Write-Host "Opening the workbench without Chrome setup. You can retry after installing Chrome."
+	}
 	$SkipChrome = $true
 } else {
 	$Chrome = $ChromeCandidates | Select-Object -First 1
@@ -58,7 +64,7 @@ if (-not $SkipChrome) {
 	}
 	if (-not $ChromeRunning) {
 		Write-Host "Starting the BossHunter Chrome profile..."
-		$ChromeArgs = "--remote-debugging-port=9222 --user-data-dir=`"$ChromeProfile`" https://www.zhipin.com"
+		$ChromeArgs = @("--remote-debugging-port=9222", "--user-data-dir=`"$ChromeProfile`"", "https://www.zhipin.com")
 		Start-Process -FilePath $Chrome -ArgumentList $ChromeArgs
 		$ChromeReady = $false
 		for ($i = 0; $i -lt 20; $i++) {
@@ -77,38 +83,20 @@ if (-not $SkipChrome) {
 	}
 }
 
-function Test-WorkbenchReady {
-	try {
-		$response = Invoke-RestMethod -Uri "http://127.0.0.1:8686/api/health" -TimeoutSec 2 -ErrorAction Stop
-		return ($response.status -eq "ok")
-	} catch {
-		return $false
-	}
+# Start or verify the workbench. The helper only reuses an instance that
+# reports this exact directory and exits non-zero otherwise, so we never
+# report success for another program on the port.
+$LogFile = Join-Path $DistRoot "workbench.log"
+& $PythonExe -m bosshunter.portable_launcher --dist-root $DistRoot --port $Port --python $PythonExe --log $LogFile
+if ($LASTEXITCODE -ne 0) {
+	[Console]::Error.WriteLine("The local workbench could not be started or verified. See $LogFile for details.")
+	exit 1
 }
 
-if (-not (Test-WorkbenchReady)) {
-	Write-Host "Starting the local workbench..."
-	$WebArguments = @("-m", "bosshunter.main", "web", "--no-open")
-	Start-Process -FilePath $PythonExe -ArgumentList $WebArguments -WorkingDirectory $DistRoot -WindowStyle Hidden
-
-	$WebReady = $false
-	for ($i = 0; $i -lt 30; $i++) {
-		Start-Sleep -Milliseconds 500
-		if (Test-WorkbenchReady) {
-			$WebReady = $true
-			break
-		}
-	}
-	if (-not $WebReady) {
-		Write-Warning "The workbench did not become ready within 15 seconds. Check whether port 8686 is occupied by another program."
-	}
-} else {
-	Write-Host "The workbench is already running at http://127.0.0.1:8686 — reusing it."
-}
-
+$WorkbenchUrl = "http://127.0.0.1:$Port"
 if (-not $SkipChrome) {
-	$ChromeArgs = "--remote-debugging-port=9222 --user-data-dir=`"$ChromeProfile`" http://127.0.0.1:8686"
+	$ChromeArgs = @("--remote-debugging-port=9222", "--user-data-dir=`"$ChromeProfile`"", $WorkbenchUrl)
 	Start-Process -FilePath $Chrome -ArgumentList $ChromeArgs
 }
 
-Write-Host "BossHunter is ready. Log in manually in the dedicated Chrome window if needed."
+Write-Host "BossHunter is ready at $WorkbenchUrl. Log in manually in the dedicated Chrome window if needed."

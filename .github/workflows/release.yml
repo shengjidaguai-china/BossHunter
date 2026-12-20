@@ -7,16 +7,21 @@ on:
     paths:
       - ".github/workflows/release.yml"
       - "scripts/dist/**"
+      - "src/bosshunter/portable_launcher.py"
       - "pyproject.toml"
       - "src/bosshunter/web/frontend/**"
 
+# PR builds and package smoke tests are read-only. Only the publish job on a
+# tag gets contents: write.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows:
     name: Windows x64 portable package
     runs-on: windows-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -80,6 +85,10 @@ jobs:
           if (-not $Ready) { throw "portable package web server did not start or health check failed" }
           Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" | Where-Object { $_.CommandLine -like '*8799*' -or ($_.CommandLine -like '*bosshunter.main*web*' -and $_.ExecutablePath -like '*pkg*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 
+      - name: Smoke test portable launcher
+        shell: pwsh
+        run: python scripts/dist/verify_portable_launcher.py --platform windows --dist-root pkg --port 8798
+
       - name: Package zip
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
@@ -87,15 +96,19 @@ jobs:
           $Version = "${{ github.ref_name }}"
           Compress-Archive -Path pkg/* -DestinationPath "BossHunter-$Version-windows-x64.zip"
 
-      - name: Upload release asset
+      - name: Upload package artifact
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: actions/upload-artifact@v4
         with:
-          files: BossHunter-*-windows-x64.zip
+          name: package-windows-x64
+          path: BossHunter-*-windows-x64.zip
+          retention-days: 7
 
   build-macos:
     name: macOS ${{ matrix.arch }} portable package
     runs-on: macos-latest
+    permissions:
+      contents: read
     strategy:
       matrix:
         arch: [aarch64, x86_64]
@@ -159,14 +172,39 @@ jobs:
           kill $WEB_PID 2>/dev/null || true
           if [ "$READY" -eq 0 ]; then echo "portable package web server did not start or health check failed"; exit 1; fi
 
+      - name: Smoke test portable launcher
+        run: python3 scripts/dist/verify_portable_launcher.py --platform macos --dist-root pkg --port 8798
+
       - name: Package tar.gz
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           VERSION="${{ github.ref_name }}"
           tar -czf "BossHunter-$VERSION-macos-${{ matrix.arch }}.tar.gz" -C pkg .
 
-      - name: Upload release asset
+      - name: Upload package artifact
         if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-macos-${{ matrix.arch }}
+          path: BossHunter-*-macos-${{ matrix.arch }}.tar.gz
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
-          files: BossHunter-*-macos-*.tar.gz
+          files: release-assets/*
