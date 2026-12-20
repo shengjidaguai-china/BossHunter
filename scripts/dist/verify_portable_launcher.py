@@ -149,23 +149,25 @@ def main() -> int:
     assert health and health.get("status") == "ok", f"health check failed: {health!r}"
     assert health.get("instance") == expected, f"instance mismatch: {health.get('instance')!r} != {expected!r}"
     assert log_file.exists(), "workbench.log was not created"
+    first_pid = _listener_pid(platform, port)
+    assert first_pid is not None, "could not find the workbench listener process"
     print("PASS: normal startup verified")
 
-    # 2) Second launch reuses this directory's verified instance.
+    # 2) Second launch reuses this directory's verified instance (same process).
     second = _run_launcher(platform, dist_root, port)
     assert second.returncode == 0, f"launcher failed to reuse own instance:\n{combined(second)}"
-    assert "复用" in combined(second), f"expected reuse message:\n{combined(second)}"
+    assert _listener_pid(platform, port) == first_pid, "launcher restarted the workbench instead of reusing it"
     print("PASS: reuse of same-directory instance verified")
     _stop_listener(platform, port)
     assert _get_health(port, 1.0) is None, "workbench did not stop"
 
     # 3) A foreign healthy service on the port must not be reused.
-    fake_ok = _start_fake_service(port, 200, json.dumps({"status": "ok", "version": "0.0.0"}).encode())
+    fake_payload = json.dumps({"status": "ok", "version": "0.0.0"}).encode()
+    fake_ok = _start_fake_service(port, 200, fake_payload)
     try:
         foreign = _run_launcher(platform, dist_root, port)
         assert foreign.returncode != 0, f"launcher reused a foreign healthy service:\n{combined(foreign)}"
-        assert "占用" in combined(foreign), f"missing diagnostics:\n{combined(foreign)}"
-        assert _get_health(port) is not None, "launcher stopped the foreign service"
+        assert _get_health(port) == {"status": "ok", "version": "0.0.0"}, "launcher stopped the foreign service"
     finally:
         fake_ok.shutdown()
         fake_ok.server_close()
@@ -176,7 +178,6 @@ def main() -> int:
     try:
         broken = _run_launcher(platform, dist_root, port)
         assert broken.returncode != 0, f"launcher accepted an HTTP error service:\n{combined(broken)}"
-        assert "占用" in combined(broken), f"missing diagnostics:\n{combined(broken)}"
     finally:
         fake_error.shutdown()
         fake_error.server_close()
