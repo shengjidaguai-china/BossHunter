@@ -20,11 +20,6 @@ _THINKING_REJECTED_CACHE_MAX = 256
 _THINKING_MODES = {"auto", "disabled", "enabled", "off"}
 
 
-def _ambient_proxy_vars() -> bool:
-    """Return true when process-level proxy settings could affect AI calls."""
-    return any(os.environ.get(name) for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"))
-
-
 class AIRequestError(RuntimeError):
     """Normalized AI request failure without exposing credentials or raw payloads."""
 
@@ -504,8 +499,12 @@ def build_anthropic_client_kwargs(config: dict) -> dict:
     if base_url:
         kwargs["base_url"] = base_url
 
-    if _ambient_proxy_vars():
-        kwargs["http_client"] = httpx.Client(trust_env=False)
+    # Always supply our own client: the SDK default follows redirects, and
+    # httpx only strips Authorization on a cross-origin redirect, so the
+    # x-api-key header (and, on 307/308, the prompt body) would be forwarded
+    # to the redirect target. trust_env=False also keeps ambient proxy
+    # settings from rerouting credentialed calls.
+    kwargs["http_client"] = httpx.Client(trust_env=False, follow_redirects=False)
 
     return kwargs
 
