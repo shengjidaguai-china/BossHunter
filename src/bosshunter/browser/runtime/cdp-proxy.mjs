@@ -326,6 +326,11 @@ async function enablePortGuard(sessionId) {
       patterns: [
         { urlPattern: `http://127.0.0.1:${chromePort}/*`, requestStage: 'Request' },
         { urlPattern: `http://localhost:${chromePort}/*`, requestStage: 'Request' },
+        // The proxy itself is just as powerful as the debugging port
+        // (/eval runs JS in the logged-in page), so pages must not reach
+        // it either.
+        { urlPattern: `http://127.0.0.1:${PORT}/*`, requestStage: 'Request' },
+        { urlPattern: `http://localhost:${PORT}/*`, requestStage: 'Request' },
       ],
     }, sessionId);
     portGuardedSessions.add(sessionId);
@@ -391,7 +396,43 @@ function sendJson(res, data, statusCode = 200) {
   res.end(JSON.stringify(data));
 }
 
+// The proxy has no authentication and can run arbitrary JS in the user's
+// logged-in Chrome (/eval), read every tab and write files to caller-chosen
+// paths. Binding to loopback alone does not stop a malicious website: DNS
+// rebinding makes requests look same-origin, and plain cross-origin GETs
+// need no preflight. Require a loopback Host, a same-origin (or absent)
+// Origin, and reject browser-labelled cross-site requests. The Python
+// client sends no Origin/Sec-Fetch-Site and a loopback Host, so it is
+// unaffected.
+function isLocalRequest(req) {
+  const host = req.headers.host || '';
+  let authority;
+  try {
+    authority = new URL(`http://${host}`);
+  } catch {
+    return false;
+  }
+  const hostname = authority.hostname.replace(/^\[|\]$/g, '');
+  const loopbackHost = hostname === 'localhost' || hostname === '::1'
+    || /^127(?:\.\d{1,3}){3}$/.test(hostname);
+  if (!loopbackHost || authority.username || authority.password
+    || authority.pathname !== '/' || authority.search || authority.hash) {
+    return false;
+  }
+  const origin = req.headers.origin;
+  if (origin !== undefined && origin !== `http://${host}`) return false;
+  const secFetchSite = req.headers['sec-fetch-site'];
+  if (secFetchSite !== undefined && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    return false;
+  }
+  return true;
+}
+
 const server = http.createServer(async (req, res) => {
+  if (!isLocalRequest(req)) {
+    sendJson(res, { error: 'Browser runtime proxy only accepts local same-origin requests', code: 'proxy_local_only' }, 403);
+    return;
+  }
   const parsed = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const pathname = parsed.pathname;
   const q = Object.fromEntries(parsed.searchParams);
