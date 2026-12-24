@@ -1961,7 +1961,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
     Respects config: follow_up.enabled, follow_up.interval_hours, follow_up.max_times, follow_up.skip_weekends.
     Returns count of follow-ups sent.
     """
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     stop_event = get_stop_event(config)
     if stop_event and stop_event.is_set():
@@ -1985,7 +1985,9 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
         db.close()
         return 0
 
-    cutoff = datetime.now() - timedelta(hours=interval_hours)
+    # jobs.updated_at is stored in UTC (CURRENT_TIMESTAMP); compare in
+    # UTC so the interval is not shortened by the local UTC offset.
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=interval_hours)
     stale_jobs = []
     for job in sent_jobs:
         # Skip any job that already had an HR reply this cycle
@@ -1999,6 +2001,8 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
             job_time = datetime.fromisoformat(updated.replace("Z", "+00:00")) if "T" in updated else datetime.strptime(updated, "%Y-%m-%d %H:%M:%S")
         except (ValueError, TypeError):
             continue
+        if job_time.tzinfo is None:
+            job_time = job_time.replace(tzinfo=timezone.utc)
         if job_time < cutoff:
             stale_jobs.append(job)
 

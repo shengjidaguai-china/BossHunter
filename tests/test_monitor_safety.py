@@ -643,5 +643,57 @@ class FullFlowMonitorCooldownTests(unittest.TestCase):
         self.assertIn("首次监测冷却已取消", task.logs)
 
 
+class FollowUpCutoffTests(unittest.TestCase):
+    def test_follow_up_cutoff_compares_utc_updated_at_in_utc(self):
+        from datetime import datetime, timedelta, timezone
+
+        from bosshunter.executor import monitor
+
+        now_utc = datetime.now(timezone.utc)
+        fresh = now_utc - timedelta(hours=47)
+        stale = now_utc - timedelta(hours=49)
+
+        def job(job_id, updated_at):
+            return {
+                "id": job_id,
+                "company": f"公司-{job_id}",
+                "title": "岗位",
+                "updated_at": updated_at,
+            }
+
+        # jobs.updated_at is UTC (CURRENT_TIMESTAMP). At 47h none of the
+        # stored formats may be treated as stale for a 48h interval --
+        # comparing against a local-time cutoff fires 8h early in UTC+8,
+        # and the Z-suffixed format used to crash on aware/naive mixing.
+        jobs = [
+            job("fresh-naive", fresh.strftime("%Y-%m-%d %H:%M:%S")),
+            job("fresh-iso-naive", fresh.strftime("%Y-%m-%dT%H:%M:%S")),
+            job("fresh-z", fresh.strftime("%Y-%m-%dT%H:%M:%SZ")),
+            job("stale-naive", stale.strftime("%Y-%m-%d %H:%M:%S")),
+            job("stale-z", stale.strftime("%Y-%m-%dT%H:%M:%SZ")),
+        ]
+        attempted = []
+
+        def fake_generate(job_row, config):
+            attempted.append(job_row["id"])
+            return ""
+
+        config = {
+            "follow_up": {
+                "enabled": True,
+                "interval_hours": 48,
+                "skip_weekends": False,
+            }
+        }
+        with patch.object(monitor, "get_db", return_value=MagicMock()), \
+             patch.object(monitor, "get_jobs_by_status", return_value=jobs), \
+             patch.object(monitor, "_has_follow_up_history", return_value=False), \
+             patch.object(monitor, "_generate_follow_up", side_effect=fake_generate):
+            count = monitor._check_follow_ups(config, MagicMock())
+
+        self.assertEqual(count, 0)
+        self.assertEqual(attempted, ["stale-naive", "stale-z"])
+
+
 if __name__ == "__main__":
     unittest.main()
