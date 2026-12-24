@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from threading import Event
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from bosshunter.collection.base import CollectionBlockedError, CollectionError, CollectorHooks
 from bosshunter.collection.models import PlatformCollectionRequest
@@ -997,6 +997,52 @@ class ZhilianItemToCandidateTests(TestCase):
     def test_non_dict_returns_none(self):
         self.assertIsNone(ZhilianCollector._item_to_candidate("not_a_dict", "北京", "530", "AI"))
         self.assertIsNone(ZhilianCollector._item_to_candidate(None, "北京", "530", "AI"))
+
+
+class ZhilianEnsureHostTabTests(TestCase):
+    """_ensure_host_tab 只复用 https + zhaopin.com 点边界域名的标签页。"""
+
+    def _request(self):
+        return PlatformCollectionRequest(
+            "zhilian", ["AI"], ["北京"], {"北京": "530"}, max_pages=1,
+        )
+
+    def test_spoofed_host_tabs_are_never_evaluated(self):
+        evaluate_mock = Mock(return_value=json.dumps({"http_status": 200, "body": "{}"}))
+        browser = ZhilianBrowser(
+            get_page_targets=Mock(return_value=[
+                {"url": "https://evil.example/?next=zhaopin.com", "targetId": "evil-1"},
+                {"url": "https://fakezhaopin.com/sou/", "targetId": "evil-2"},
+                {"url": "https://www.zhaopin.com.evil.example/sou/", "targetId": "evil-3"},
+                {"url": "http://www.zhaopin.com/sou/", "targetId": "evil-4"},
+                {"url": "https://user:pass@www.zhaopin.com/sou/", "targetId": "evil-5"},
+            ]),
+            evaluate=evaluate_mock,
+            new_tab=Mock(return_value="new-tab"),
+        )
+        collector = ZhilianCollector(browser=browser, sleep=Mock())
+        target, owned = collector._ensure_host_tab(self._request())
+        self.assertEqual(target, "new-tab")
+        self.assertTrue(owned)
+        evaluate_mock.assert_not_called()
+
+    def test_real_host_tab_after_spoofed_tab_is_reused(self):
+        evaluate_mock = Mock(return_value=json.dumps({"http_status": 200, "body": "{}"}))
+        browser = ZhilianBrowser(
+            get_page_targets=Mock(return_value=[
+                {"url": "https://evil.example/?next=zhaopin.com", "targetId": "evil"},
+                {"url": "https://www.zhaopin.com/sou/jl530/", "targetId": "tab-1"},
+            ]),
+            evaluate=evaluate_mock,
+            new_tab=Mock(return_value="new-tab"),
+        )
+        collector = ZhilianCollector(browser=browser, sleep=Mock())
+        target, owned = collector._ensure_host_tab(self._request())
+        self.assertEqual(target, "tab-1")
+        self.assertFalse(owned)
+        self.assertEqual(
+            [call.args[0] for call in evaluate_mock.call_args_list], ["tab-1"],
+        )
 
 
 class ZhilianApiFetchEnabledTests(TestCase):

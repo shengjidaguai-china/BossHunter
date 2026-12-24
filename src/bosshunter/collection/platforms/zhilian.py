@@ -1009,22 +1009,37 @@ class ZhilianCollector:
             code = str(request.city_codes.get(request.cities[0]) or "").strip()
 
         for t in self.browser.get_page_targets():
-            if "zhaopin.com" in str(t.get("url", "")):
-                candidate_target = t.get("targetId")
-                if not candidate_target:
-                    continue
-                try:
-                    alive_js = (
-                        JS_FETCH_API_PAGE
-                        .replace("__KW__", quote(keyword))
-                        .replace("__CITY_ID__", code or "530")
-                        .replace("__START__", "0")
-                    )
-                    alive = self._evaluate_with_timeout(candidate_target, alive_js, 8)
-                    if alive and "error" not in str(alive):
-                        return str(candidate_target), False
-                except Exception:
-                    continue
+            # 宿主页会在其上下文执行 fetch 脚本，必须按解析后的 hostname
+            # 做点边界匹配。子串匹配会被
+            # https://evil.example/?next=zhaopin.com 或 fakezhaopin.com
+            # 这类页面冒充，在其上下文执行脚本并回传伪造岗位。
+            try:
+                parsed = urlparse(str(t.get("url", "") or ""))
+                hostname = parsed.hostname or ""
+            except ValueError:
+                continue
+            if not (
+                parsed.scheme == "https"
+                and not parsed.username
+                and not parsed.password
+                and (hostname == "zhaopin.com" or hostname.endswith(".zhaopin.com"))
+            ):
+                continue
+            candidate_target = t.get("targetId")
+            if not candidate_target:
+                continue
+            try:
+                alive_js = (
+                    JS_FETCH_API_PAGE
+                    .replace("__KW__", quote(keyword))
+                    .replace("__CITY_ID__", code or "530")
+                    .replace("__START__", "0")
+                )
+                alive = self._evaluate_with_timeout(candidate_target, alive_js, 8)
+                if alive and "error" not in str(alive):
+                    return str(candidate_target), False
+            except Exception:
+                continue
 
         tmp_url = SEARCH_URL.format(city_code=quote(code or "530"))
         host_target = self.browser.new_tab(tmp_url, background=False)

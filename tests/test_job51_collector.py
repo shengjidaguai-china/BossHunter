@@ -726,6 +726,44 @@ class EnsureHostTabTests(TestCase):
         self.assertEqual(target, "tab-1")
         self.assertFalse(owned)
 
+    def test_spoofed_host_tabs_are_never_evaluated(self):
+        evaluate_mock = Mock(return_value=json.dumps({"http_status": 200, "body": _ok_body([])}))
+        browser = Job51Browser(
+            get_page_targets=Mock(return_value=[
+                {"url": "https://evil.example/?next=we.51job.com", "targetId": "evil-1"},
+                {"url": "https://we.51job.com.evil.example/pc/search", "targetId": "evil-2"},
+                {"url": "https://fakewe.51job.com/pc/search", "targetId": "evil-3"},
+                {"url": "http://we.51job.com/pc/search", "targetId": "evil-4"},
+                {"url": "https://user:pass@we.51job.com/pc/search", "targetId": "evil-5"},
+                {"url": "https://jobs.51job.com/shanghai/job-1.html", "targetId": "other-subdomain"},
+            ]),
+            evaluate=evaluate_mock,
+            new_tab=Mock(return_value="new-tab"),
+        )
+        collector = Job51Collector(browser=browser, sleep=Mock())
+        target, owned = collector._ensure_host_tab(self._make_request())
+        self.assertEqual(target, "new-tab")
+        self.assertTrue(owned)
+        evaluate_mock.assert_not_called()
+
+    def test_real_host_tab_after_spoofed_tab_is_reused(self):
+        evaluate_mock = Mock(return_value=json.dumps({"http_status": 200, "body": _ok_body([])}))
+        browser = Job51Browser(
+            get_page_targets=Mock(return_value=[
+                {"url": "https://evil.example/?next=we.51job.com", "targetId": "evil"},
+                {"url": "https://we.51job.com/pc/search", "targetId": "tab-1"},
+            ]),
+            evaluate=evaluate_mock,
+            new_tab=Mock(return_value="new-tab"),
+        )
+        collector = Job51Collector(browser=browser, sleep=Mock())
+        target, owned = collector._ensure_host_tab(self._make_request())
+        self.assertEqual(target, "tab-1")
+        self.assertFalse(owned)
+        self.assertEqual(
+            [call.args[0] for call in evaluate_mock.call_args_list], ["tab-1"],
+        )
+
     def test_opens_new_tab_when_no_existing(self):
         browser = Job51Browser(
             get_page_targets=Mock(return_value=[]),
