@@ -128,55 +128,56 @@ bosshunter run
 
 ## 🧭 维护贡献榜
 
-按维护贡献分从高到低排列，统计正式维护者任期内的可核实工作。项目负责人 [@powerycy](https://github.com/powerycy) 不参评。
+现任维护者的独立审核、排查、验证和推进工作共 **2328 分**。
 
-| 排名 | 维护者 | 贡献分 | 榜内占比 |
-|:---:|---|---:|---:|
-| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | 1123 | 47.0% |
-| 🥈 | [@bianshilong0604](https://github.com/bianshilong0604) | 574 | 24.0% |
-| 🥉 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 355 | 14.9% |
-| 4 | [@yukinoshi](https://github.com/yukinoshi) | 337 | 14.1% |
+| 排名 | 维护者 | 身份 | 贡献分 | 榜内占比 |
+|:---:|---|---|---:|---:|
+| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | 核心维护者（Maintain） | 1204 | 51.7% |
+| 🥈 | [@bianshilong0604](https://github.com/bianshilong0604) | 正式维护者（Write） | 608 | 26.1% |
+| 🥉 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 正式维护者（Write） | 516 | 22.2% |
 
-截至 **2026-12-04 21:51:52（Asia/Shanghai）**，维护榜按独立事项累计有效工作、已证实影响、验证和推进分，个人不封顶；本榜四人共 **2389 分**。百分比仅为本模型已核实范围内的分数占比，不能当作工时或全部价值占比。实现、自测与自审不重复计入维护榜。@bianshilong0604 的审核团队邀请已接受，见 [#200](https://github.com/shengjidaguai-china/BossHunter/pull/200)。
+[维护明细与工作量](MAINTENANCE_CONTRIBUTIONS.md) · [历史记录](MAINTENANCE_CONTRIBUTIONS.md#历史维护记录)
 
-[查看维护者任期](MAINTAINERS.md) · [查看维护贡献及评分](MAINTENANCE_CONTRIBUTIONS.md) · [查看技术审核规则](GOVERNANCE.md)
-
-技术 PR 的审核、测试验证与合并由包括项目负责人在内的正式维护者完成，项目负责人的有效批准按一人计入；本人提交或参与编写的技术改动不得自审计票，高风险 PR 仍需两名不同的非作者维护者批准。项目负责人负责 PR 项目贡献和维护贡献两类文档，并单方面决定维护贡献评分；本页摘要由维护者按贡献文档同步。
+技术 PR 由在任正式维护者审核和合并。PR 发起人不计票，协助修改他人 PR 的正式维护者复核后可计一票。普通 PR 至少一人批准，高风险 PR 至少两人批准，其中至少一人未参与编写。详见[审核与合并规则](GOVERNANCE.md#pr-推进审核与合并)。项目负责人负责 PR 项目贡献和维护贡献两类文档，并单方面决定维护贡献评分；本页摘要由维护者按贡献文档同步。
 
 ## 🔥 近 30 天项目贡献榜 Top 10
 
-窗口：**2026-11-05 00:00 至 2026-12-04 21:51:52（Asia/Shanghai）**；只计窗口内实际采用的项目成果或增量。沿用 [v2.1 标准](CONTRIBUTION_CRITERIA.md)，同分并列，列出所有排名不超过 10 的贡献者。
+**11 月 25 日至 12 月 24 日**，主线采用的项目贡献共 **530 分**。三人并列第 9，全部列出。
 
 | 排名 | 贡献者 | 贡献分 | 榜内占比 | 主要贡献 |
 |:---:|---|---:|---:|---|
-| 🥇 | [@QC514227](https://github.com/QC514227) | 67 | 21.3% | HR 活跃度在采集与评分共用过滤；BOSS 全国城市编码及缓存刷新保留；今日投递按发送事件自然日计数；配置原子替换短暂占用时有界重试 |
-| 🥈 | [@AvaliableEndless](https://github.com/AvaliableEndless) | 51 | 16.3% | 有期限持续采集与恢复工作台；BOSS 低产城市切换与剩余关键词跳过 |
-| 🥉 | [@wanliii428-ui](https://github.com/wanliii428-ui) | 45 | 14.3% | 独立评分停止恢复与岗位引用锁一致性；招呼语保留用户明确提供的可信网址 |
-| 4 | [@yuppiez99999](https://github.com/yuppiez99999) | 39 | 12.4% | 非月薪报价按未知薪资处理；BOSS 空壳页与真实空结果诊断；评分生命周期测试夹具明确 UTF-8 |
-| 5 | [@Alessmorelab](https://github.com/Alessmorelab) | 37 | 11.8% | 搜索与筛选导出按字面匹配关键词；七日趋势的日期窗口与跨年排序 |
-| 6 | [@modifiMou](https://github.com/modifiMou) | 28 | 8.9% | 实习卡片证据持久化与跨入口保护 |
-| 7 | [@tlbk1](https://github.com/tlbk1) | 21 | 6.7% | 历史岗位迁移回填一次性标记 |
-| 8 | [@ok-dqt](https://github.com/ok-dqt) | 14 | 4.5% | 侧栏折叠与本地偏好记忆 |
-| 9 | [@CHNERUI](https://github.com/CHNERUI) | 12 | 3.8% | macOS 跳过 Chrome 启动时免安装检查 |
+| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | 93 | 17.6% | Windows 与 macOS 便携包构建、启动时核对工作台所属目录、非月薪报价按未知薪资处理、最近活动按本地时区显示等 |
+| 🥈 | [@PetalEcho](https://github.com/PetalEcho) | 86 | 16.2% | 本机 AI 显式授权与撤销、模型服务预设与凭据隔离、Windows 配置读句柄释放与锁错误恢复 |
+| 🥉 | [@QC514227](https://github.com/QC514227) | 67 | 12.6% | HR 活跃度在采集与评分共用过滤、BOSS 全国城市编码及缓存刷新保留、今日投递按发送事件自然日计数、配置原子替换短暂占用时有界重试 |
+| 4 | [@TR2335](https://github.com/TR2335) | 43 | 8.1% | 统一岗位池、导出和预筛的薪资解析、城市空条件与通配符匹配修复 |
+| 5 | [@m4ngod](https://github.com/m4ngod) | 36 | 6.8% | 鱼泡直聘只读采集与手动回填 |
+| 6 | [@D1822787566](https://github.com/D1822787566) | 34 | 6.4% | 浏览器连接状态诊断、预检重试成功反馈 |
+| 7 | [@modifiMou](https://github.com/modifiMou) | 28 | 5.3% | 实习卡片证据持久化与跨入口保护 |
+| 8 | [@EstusFlask](https://github.com/EstusFlask) | 23 | 4.3% | 修复独立监测误报浏览器占用 |
+| 9 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 21 | 4.0% | 手动改状态时保护并发写入和回收站 |
+| 9 | [@Lvan826199](https://github.com/Lvan826199) | 21 | 4.0% | 防止持续采集因负等待中断 |
+| 9 | [@ZhangKanshao](https://github.com/ZhangKanshao) | 21 | 4.0% | 确认空搜索后继续同城采集 |
 
-## 🏆 项目贡献总榜 Top 10
+## 🏆 项目贡献榜 Top 10
 
-截至 **2026-12-04 21:51:52（Asia/Shanghai）**，累计保留 **59 位**署名，**58 位已评分、2828 分**，另 1 位待分项。个人总分不封顶；百分比为本榜分数占比，与维护榜独立。
+本榜共 **64 位**贡献者，累计 **3057 分**。[查看含历史记录的总榜](CONTRIBUTORS.md#贡献总榜)
 
 | 排名 | 贡献者 | 贡献分 | 榜内占比 | 主要贡献 |
 |:---:|---|---:|---:|---|
-| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | 377 | 13.3% | 智联可选 API-fetch 框架；前端产物按需构建与打包交付；智联配置、时间窗及硬过滤接入；三平台城市快照与加载回退等 |
-| 🥈 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 189 | 6.7% | 真实对话轮次同步与安全操作；Agent API 本机访问及确认/任务保护；外包精确匹配、一致性重算及回归；智联普通登录提示与真实登录墙区分等 |
-| 🥉 | [@yukinoshi](https://github.com/yukinoshi) | 159 | 5.6% | AI 错误分类传播与空响应重试；暂停评分自愈与失败落库；配置凭据优先级一致；Windows 保留端口自动回退等 |
-| 4 | [@shuaigechz-cloud](https://github.com/shuaigechz-cloud) | 148 | 5.2% | 可编辑、预览并人工确认的定制简历；原文和优化预览、显式选择；对应会话的发送送达验证；HR、自身与系统消息方向等 |
-| 5 | [@D1822787566](https://github.com/D1822787566) | 115 | 4.1% | 采集统计及有界错误明细持久化；手动岗位状态和历史入口；岗位池多选筛选与导出一致性；首次使用跨页交互引导等 |
-| 6 | [@zhenian-666](https://github.com/zhenian-666) | 109 | 3.9% | 统一采集架构与智联只读采集；独立 AI 评分与恢复流程；岗位回收站和恢复边界；多范围 CSV/XLSX 导出与城市目录 |
-| 7 | [@yuj-029](https://github.com/yuj-029) | 76 | 2.7% | 51job 只读采集核心与页面研究；51job API 采样、分页及断点核心；51job 共享薪资预筛及标题空白兼容 |
-| 8 | [@GioiaZheng](https://github.com/GioiaZheng) | 71 | 2.5% | 凭据脱敏、统一安全读取；限定可发送的 ready 岗位；PDF 依赖可选降级；人工确认与招呼语使用说明等 |
-| 9 | [@QC514227](https://github.com/QC514227) | 67 | 2.4% | HR 活跃度在采集与评分共用过滤；BOSS 全国城市编码及缓存刷新保留；今日投递按发送事件自然日计数；配置原子替换短暂占用时有界重试 |
-| 10 | [@Lvan826199](https://github.com/Lvan826199) | 60 | 2.1% | 岗位自动刷新及迟到响应隔离；reasoning effort 参数拒绝的限定兼容恢复；独立评分进度持续展示 |
+| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | 437 | 14.3% | 智联可选 API-fetch 框架、前端产物按需构建与打包交付、Windows 与 macOS 便携包构建、智联配置、时间窗及硬过滤接入等 |
+| 🥈 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 210 | 6.9% | 真实对话轮次同步与安全操作、Agent API 本机访问及确认/任务保护、外包精确匹配、一致性重算及回归、智联普通登录提示与真实登录墙区分等 |
+| 🥉 | [@D1822787566](https://github.com/D1822787566) | 149 | 4.9% | 采集统计及有界错误明细持久化、手动岗位状态和历史入口、岗位池多选筛选与导出一致性、首次使用跨页交互引导等 |
+| 4 | [@shuaigechz-cloud](https://github.com/shuaigechz-cloud) | 148 | 4.8% | 可编辑、预览并人工确认的定制简历、原文和优化预览、显式选择、对应会话的发送送达验证、HR、自身与系统消息方向等 |
+| 5 | [@PetalEcho](https://github.com/PetalEcho) | 112 | 3.7% | 本机 AI 显式授权与撤销、模型服务预设与凭据隔离、公司屏蔽预览确认及历史隐藏、Windows 配置读句柄释放与锁错误恢复 |
+| 6 | [@zhenian-666](https://github.com/zhenian-666) | 109 | 3.6% | 统一采集架构与智联只读采集、独立 AI 评分与恢复流程、岗位回收站和恢复边界、多范围 CSV/XLSX 导出与城市目录 |
+| 7 | [@Lvan826199](https://github.com/Lvan826199) | 81 | 2.6% | 岗位自动刷新及迟到响应隔离、防止持续采集因负等待中断、reasoning effort 参数拒绝的限定兼容恢复、独立评分进度持续展示 |
+| 8 | [@yuj-029](https://github.com/yuj-029) | 76 | 2.5% | 51job 只读采集核心与页面研究、51job API 采样、分页及断点核心、51job 共享薪资预筛及标题空白兼容 |
+| 9 | [@GioiaZheng](https://github.com/GioiaZheng) | 71 | 2.3% | 凭据脱敏、统一安全读取、限定可发送的 ready 岗位、PDF 依赖可选降级、人工确认与招呼语使用说明等 |
+| 10 | [@QC514227](https://github.com/QC514227) | 67 | 2.2% | HR 活跃度在采集与评分共用过滤、BOSS 全国城市编码及缓存刷新保留、今日投递按发送事件自然日计数、配置原子替换短暂占用时有界重试 |
 
-[查看完整项目榜与历月记录](CONTRIBUTORS.md) · [查看维护贡献与工作量](MAINTENANCE_CONTRIBUTIONS.md) · [评分标准](CONTRIBUTION_CRITERIA.md) · [逐项证据](CONTRIBUTION_AUDIT_2026-12-04.md)
+截至 **2026-12-24 19:25:21（北京时间）**。各榜占比按本榜总分计算，项目负责人和机器人不参评。
+
+[评分标准](CONTRIBUTION_CRITERIA.md) · [逐项证据](CONTRIBUTION_AUDIT_2026-12-24.md)
 
 ## 许可证
 

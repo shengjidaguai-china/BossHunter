@@ -78,12 +78,24 @@ it('saves a custom Anthropic service without forcing it back to OpenAI protocol'
   expect(saved.ai.provider).toBe('anthropic')
 })
 
+it('disables local Codex when the running backend does not advertise it', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const body = String(input) === '/api/config' ? { ai: { service: 'anthropic' } } : {}
+    return new Response(JSON.stringify(body))
+  }))
+  render(<ConfigPage />)
+  fireEvent.click(await screen.findByRole('button', { name: 'AI 设置' }))
+  expect((screen.getByRole('option', { name: '本机 Codex' }) as HTMLOptionElement).disabled).toBe(true)
+  expect(screen.getByText(/请更新并重启 BossHunter 后端/)).toBeTruthy()
+})
+
 it('requires saving before local AI authorization and supports revocation without exposing API fields', async () => {
   let saved: Record<string, any> = { ai: { service: 'anthropic', provider: 'anthropic', model: 'api-model' } }
   let finishAuthorization: () => void = () => {}
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     let body: unknown = {}
+    if (url === '/api/config/schema') body = { ai_services: { codex_cli: { label: '本机 Codex', provider: 'local_cli' } } }
     if (url === '/api/config') {
       if (init?.method === 'POST') {
         saved = JSON.parse(String(init.body))
@@ -101,6 +113,7 @@ it('requires saving before local AI authorization and supports revocation withou
   vi.stubGlobal('fetch', fetchMock)
   render(<ConfigPage />)
   fireEvent.click(await screen.findByRole('button', { name: 'AI 设置' }))
+  expect((screen.getByRole('option', { name: '本机 Codex' }) as HTMLOptionElement).disabled).toBe(false)
   fireEvent.change(screen.getByLabelText('AI 服务商'), { target: { value: 'codex_cli' } })
   expect(screen.getByText(/不继承启动环境中的 API Key、网关地址或代理设置/)).toBeTruthy()
   expect(screen.queryByText('API Key', { selector: 'label' })).toBeNull()
@@ -272,4 +285,23 @@ it('points the guide at the platform switch when no search platform is enabled',
   const bossSwitch = await screen.findByRole('checkbox', { name: 'BOSS 直聘' })
   expect(document.querySelector('[data-tour="search-keywords"]')?.contains(bossSwitch)).toBe(true)
   expect(document.querySelector('[data-tour="search-city"]')?.contains(bossSwitch)).toBe(true)
+})
+
+it('expands anti-monitoring section when navigated with ?section=throttle', async () => {
+  const originalUrl = window.location.href
+  window.history.replaceState({}, '', '/config?section=throttle')
+  try {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      const body = url === '/api/config'
+        ? { throttle: { daily_limit: 25 } }
+        : url.startsWith('/api/cities') ? { cities: [] } : {}
+      return new Response(JSON.stringify(body), { status: 200 })
+    }))
+    render(<ConfigPage />)
+    expect(await screen.findByText('每日发送上限')).toBeTruthy()
+    expect((screen.getByDisplayValue('25') as HTMLInputElement).value).toBe('25')
+  } finally {
+    window.history.replaceState({}, '', originalUrl)
+  }
 })

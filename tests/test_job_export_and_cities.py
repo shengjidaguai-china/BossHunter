@@ -80,6 +80,47 @@ def test_html_city_refresh_does_not_overwrite_cache(tmp_path):
 	assert json.loads(cache_path.read_text(encoding="utf-8"))["schema"] == "bosshunter.cities.v1"
 
 
+def test_city_refresh_and_old_cache_preserve_national_entry(tmp_path):
+	bundled = load_city_snapshot(cache_path=tmp_path / "missing.json")
+	without_national = [city for city in bundled["cities"] if city["name"] != "全国"]
+	assert len(without_national) >= 300
+
+	legacy_cache = tmp_path / "legacy.cache.json"
+	legacy_cache.write_text(
+		json.dumps({**bundled, "cities": without_national}, ensure_ascii=False),
+		encoding="utf-8",
+	)
+	loaded_legacy = load_city_snapshot(cache_path=legacy_cache)
+	assert {"name": "全国", "code": "100010000", "first_char": "Q", "hot": True} in loaded_legacy["cities"]
+
+	refreshed_cache = tmp_path / "refreshed.cache.json"
+	api_payload = {
+		"code": 0,
+		"zpData": {
+			"cityGroup": [
+				{
+					"firstChar": "A",
+					"cityList": [
+						{"name": city["name"], "code": city["code"], "hot": city.get("hot", False)}
+						for city in without_national
+					],
+				}
+			]
+		},
+	}
+	response = SimpleNamespace(
+		status_code=200,
+		headers={"content-type": "application/json"},
+		text=json.dumps(api_payload, ensure_ascii=False),
+		json=lambda: api_payload,
+	)
+	refreshed = refresh_city_cache(refreshed_cache, fetcher=lambda *args, **kwargs: response)
+	persisted = json.loads(refreshed_cache.read_text(encoding="utf-8"))
+	assert sum(1 for city in refreshed["cities"] if city["code"] == "100010000") == 1
+	assert sum(1 for city in persisted["cities"] if city["code"] == "100010000") == 1
+	assert any(city["name"] == "全国" and city["code"] == "100010000" for city in persisted["cities"])
+
+
 def test_export_scopes_use_exact_database_sets(tmp_path):
 	db = get_db(tmp_path / "export.db")
 	try:
@@ -109,6 +150,50 @@ def test_export_scopes_use_exact_database_sets(tmp_path):
 	assert _csv_ids(all_content) == {f"range-{index}" for index in range(8)}
 	assert _csv_ids(filtered_content) == {"range-0", "range-1", "range-2"}
 	assert _csv_ids(selected_content) == {"range-1", "range-7"}
+
+
+def test_filtered_export_supports_multi_platform_salaries_and_safe_city_filters(tmp_path):
+	db = get_db(tmp_path / "salary-city-export.db")
+	try:
+		samples = [
+			("boss-k", "boss", "12-18K", "北京·朝阳区"),
+			("zhilian-yuan", "zhilian", "8000-15000元", "北京·海淀区"),
+			("job51-qian-wan", "51job", "8千-1.2万", "上海·浦东新区"),
+			("job51-annual", "51job", "24-30万/年", "上海"),
+			("yupao-wan", "yupao", "1.5-2万/月", "深圳"),
+			("daily-k", "boss", "1.5k/天", "北京"),
+			("daily-yuan", "zhilian", "200-300元/天", "北京"),
+			("too-low", "zhilian", "5000-7000元", "北京"),
+		]
+		for job_id, platform, salary, city in samples:
+			job = _job(job_id, city=city)
+			job.update({"source_platform": platform, "salary": salary})
+			insert_job(db, job)
+
+		salary_content, _, _ = export_jobs(
+			db,
+			format="csv",
+			scope="filtered",
+			filters={"salary_min": 10, "salary_max": 18},
+		)
+		separator_city_content, _, _ = export_jobs(
+			db,
+			format="csv",
+			scope="filtered",
+			filters={"city": ["·"]},
+		)
+		wildcard_city_content, _, _ = export_jobs(
+			db,
+			format="csv",
+			scope="filtered",
+			filters={"city": ["%"]},
+		)
+	finally:
+		db.close()
+
+	assert _csv_ids(salary_content) == {"boss-k", "zhilian-yuan", "job51-qian-wan", "yupao-wan"}
+	assert _csv_ids(separator_city_content) == set()
+	assert _csv_ids(wildcard_city_content) == set()
 
 
 @pytest.mark.parametrize("format", ["csv", "xlsx"])

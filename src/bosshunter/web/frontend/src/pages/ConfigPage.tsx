@@ -64,10 +64,11 @@ export default function ConfigPage() {
   const { config, schema, loading, saving, dirty, error, message, updateConfig, saveConfig, resetConfig } = useConfig()
   const windowError = config ? sendWindowsError(config.throttle?.send_windows ?? ['09:00-16:00']) : null
   const requestedSection = new URLSearchParams(window.location.search).get('section')
+  const sectionAlias = requestedSection === 'throttle' ? 'collection' : requestedSection
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(() => ({
     profile: true,
     search: true,
-    ...(requestedSection ? { [requestedSection]: true } : {}),
+    ...(sectionAlias ? { [sectionAlias]: true } : {}),
   }))
   const [aiTest, setAiTest] = useState<{ testing: boolean; ok?: boolean; message?: string }>({ testing: false })
   const [localAiBusy, setLocalAiBusy] = useState(false)
@@ -645,10 +646,13 @@ export default function ConfigPage() {
                 </optgroup>
                 <optgroup label="本机 AI 工具（可选）">
                   {Object.entries(aiServices).filter(([, preset]) => preset.provider === 'local_cli').map(([value, preset]) => (
-                    <option key={value} value={value}>{preset.label}</option>
+                    <option key={value} value={value} disabled={schema?.ai_services?.[value]?.provider !== 'local_cli'}>{preset.label}</option>
                   ))}
                 </optgroup>
               </Select>
+              {schema?.ai_services?.codex_cli?.provider !== 'local_cli' && (
+                <p className="mt-1 text-xs text-muted">当前后端未提供本机 Codex。请更新并重启 BossHunter 后端，再刷新本页。</p>
+              )}
               {!localAi && <p className="mt-1 text-xs text-muted">
                 {noAuth ? '当前接口无需认证，不会读取或发送保存的 Key 和环境变量凭据。' : `自动填写服务地址，也可使用环境变量 ${selectedProvider === 'anthropic' ? 'ANTHROPIC_API_KEY' : selectedPreset.keyEnv}。地址和模型均可修改。`}
               </p>}

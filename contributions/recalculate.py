@@ -120,6 +120,9 @@ def validate(data):
             else:
                 name = item["person"]
                 start = instant(data["maintenance_coverage"][name]["start"] + "T00:00:00+08:00")
+                term_end = data["maintenance_coverage"][name].get("end")
+                if term_end:
+                    after_term = instant(term_end + "T00:00:00+08:00") + timedelta(days=1)
                 assert item["points"] > 0 and item["evidence"], item["id"]
                 for number in item["source_prs"]:
                     assert number not in data["known_own_or_coimplemented"][name], item["id"]
@@ -127,6 +130,8 @@ def validate(data):
                 for ev in item["evidence"]:
                     assert ev["author"].casefold() == name.casefold(), (item["id"], ev["id"])
                     assert start <= instant(ev["created_at"]) <= end, (item["id"], ev["id"])
+                    if term_end:
+                        assert instant(ev["created_at"]) < after_term, (item["id"], "outside tenure")
                     assert ev["url"].startswith(data["repository"] + "/")
                     assert ev["text"].strip()
                 # Full records remain available for coverage; only these exact
@@ -155,6 +160,12 @@ def validate(data):
         keys = [(r["person"], r["title"]) for r in data[kind]]
         assert len(keys) == len(set(keys)), kind
     for name, stats in data["maintenance_coverage"].items():
+        if "status" in stats or "end" in stats:
+            assert stats.get("status") in {"current", "former"}, name
+            assert (stats["status"] == "former") == bool(stats.get("end")), name
+            if stats["status"] == "former":
+                local_date = end.astimezone(timezone(timedelta(hours=8))).date().isoformat()
+                assert stats["start"] <= stats["end"] <= local_date, name
         items = [r for r in data["maintenance"] if r["person"] == name]
         prs = {n for r in items for n in r["source_prs"]}
         issues = {n for r in items for n in r["source_issues"]}
@@ -176,7 +187,11 @@ def validate(data):
 def calculate(data):
     validate(data)
     project = aggregate(data["project"], data["project_weights"])
-    maintenance = aggregate(data["maintenance"], data["maintenance_weights"])
+    # Earlier ledgers predate status tracking and retain their original rosters.
+    former = {name for name, stats in data["maintenance_coverage"].items()
+              if stats.get("status") == "former"}
+    active = [item for item in data["maintenance"] if item["person"] not in former]
+    maintenance = aggregate(active, data["maintenance_weights"])
     recent_scores = defaultdict(int)
     recent_counts = defaultdict(int)
     start, end = instant(data["recent_start"]), instant(data["snapshot"])
@@ -191,7 +206,7 @@ def calculate(data):
         row["case_count"] = recent_counts[row["person"]]
     for row in maintenance:
         row["coverage"] = data["maintenance_coverage"][row["person"]]
-    return {
+    result = {
         "snapshot": data["snapshot"], "main_sha": data["main_sha"],
         "project": project, "project_recent": recent, "maintenance": maintenance,
         "project_total": sum(r["points"] for r in project),
@@ -199,13 +214,31 @@ def calculate(data):
         "maintenance_total": sum(r["points"] for r in maintenance),
         "project_pending": [r for r in data["project"] if r["status"] == "pending_allocation"],
         "sensitivity": {"project": sensitivity(data["project"], data["project_weights"]),
-                        "maintenance": sensitivity(data["maintenance"], data["maintenance_weights"])},
+                        "maintenance": sensitivity(active, data["maintenance_weights"])},
     }
+
+    if former:
+        # Archived work has no rank or share in the current maintenance table.
+        result["maintenance_history"] = [
+            {"person": name, "coverage": data["maintenance_coverage"][name],
+             "points": sum(item["points"] for item in data["maintenance"]
+                           if item["person"] == name)}
+            for name in sorted(former, key=str.casefold)
+        ]
+        # README is a display subset. Keep the full project record above.
+        homepage = {}
+        for board in ("project", "project_recent"):
+            scores = {row["person"]: row["points"] for row in result[board]
+                      if row["person"] not in former}
+            homepage[board] = rank_and_share(scores)
+            homepage[board + "_total"] = sum(scores.values())
+        result["homepage"] = homepage
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ledger", type=Path, default=HERE / "2026-12-04.json")
+    parser.add_argument("--ledger", type=Path, default=HERE / "2026-12-24.json")
     parser.add_argument("--check", action="store_true", help="also check the saved calculation matches")
     parser.add_argument("--write", action="store_true", help="save the recalculated result")
     args = parser.parse_args()
