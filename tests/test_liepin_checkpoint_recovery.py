@@ -202,3 +202,65 @@ def test_detail_failure_after_complete_page_preserves_that_page(tmp_path):
         assert ("上海", "AI") not in get_collected_combos(conn, "liepin")
     finally:
         conn.close()
+
+
+def test_search_navigation_failure_closes_tab(tmp_path):
+    conn = get_db(tmp_path / "test.db")
+    try:
+        browser = FakeBrowser({})
+        browser.surface = LiepinBrowser(
+            new_tab=browser.new_tab,
+            close_tab=lambda target: browser.closed.append(target) or True,
+            evaluate=browser.evaluate,
+            scroll=lambda *a, **kw: True,
+            wait_for_load=lambda *a, **kw: True,
+            navigate_action=lambda _target, _url: False,
+        )
+        result, _ = run(conn, browser)
+        assert result.status == "failed"
+        assert result.reason_code == "browser_disconnected"
+        assert browser.closed == ["tab-0"]
+    finally:
+        conn.close()
+
+
+def test_stop_during_search_navigation_retry_returns_stopped_and_closes_tab(tmp_path):
+    conn = get_db(tmp_path / "test.db")
+    stop_event = Event()
+    try:
+        browser = FakeBrowser({})
+
+        def fail_and_stop(_target, _url):
+            stop_event.set()
+            return False
+
+        browser.surface = LiepinBrowser(
+            new_tab=browser.new_tab,
+            close_tab=lambda target: browser.closed.append(target) or True,
+            evaluate=browser.evaluate,
+            scroll=lambda *a, **kw: True,
+            wait_for_load=lambda *a, **kw: True,
+            navigate_action=fail_and_stop,
+        )
+        supplied_hooks = hooks([], stop_event=stop_event)
+        result, _ = run(conn, browser, supplied_hooks=supplied_hooks)
+        assert result.status == "stopped"
+        assert result.reason_code == "user_stopped"
+        assert browser.closed == ["tab-0"]
+    finally:
+        conn.close()
+
+
+def test_resume_from_saved_page_does_not_navigate_twice(tmp_path):
+    conn = get_db(tmp_path / "test.db")
+    try:
+        upsert_page_progress(conn, "liepin", "上海", "AI", 1)
+        browser = FakeBrowser({2: {"status": "ready", "jobs": [JOB]}})
+        result, collected = run(conn, browser)
+        assert result.status == "completed"
+        assert len(collected) == 1
+        search_navs = [url for url in browser.navigations if "/job/" not in url]
+        assert len(search_navs) == 1
+        assert "curPage=1" in search_navs[0]
+    finally:
+        conn.close()
