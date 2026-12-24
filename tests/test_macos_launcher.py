@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -48,7 +49,70 @@ class MacOSLauncherTests(unittest.TestCase):
 		self.assertIn("$HOME/Desktop", text)
 		self.assertIn("BossHunter.command", text)
 		self.assertIn("chmod +x", text)
+		# The launcher path is shell-quoted before it lands in the generated
+		# stub, so a path containing $(...) cannot execute on double-click.
+		self.assertIn("printf '%q'", text)
+		self.assertIn('exec $LAUNCHER_Q "\\$@"', text)
 		self.assertNotIn("/Users/pikachu", text)
+
+	def test_installer_quotes_launcher_path_with_command_substitution(self):
+		"""A repo path containing $(touch ...) must stay literal in the stub.
+
+		Runs only the installer's generation logic against a temporary HOME
+		(the macOS-only xattr calls are already `|| true`, and the trailing
+		"Press Enter" read gets a newline), then executes the generated
+		Desktop stub: the embedded command must not run, the real launcher
+		must, and its arguments must arrive intact.
+		"""
+		with tempfile.TemporaryDirectory() as tmp:
+			marker = Path(tmp) / "pwned"
+			log_path = Path(tmp) / "argv.log"
+			macos_dir = (
+				Path(tmp)
+				/ f"repo $(touch {marker}) \"quoted\" it's"
+				/ "scripts"
+				/ "macos"
+			)
+			macos_dir.mkdir(parents=True)
+			installer = macos_dir / "install_launcher.command"
+			shutil.copy(INSTALLER, installer)
+			launcher = macos_dir / "start_bosshunter.sh"
+			launcher.write_text(
+				"#!/bin/bash\n"
+				f"printf '%s\\n' \"$@\" > '{log_path}'\n",
+				encoding="utf-8",
+			)
+			os.chmod(launcher, 0o755)
+
+			home = Path(tmp) / "home"
+			(home / "Desktop").mkdir(parents=True)
+			env = dict(os.environ, HOME=str(home))
+			proc = subprocess.run(
+				["/bin/bash", str(installer)],
+				input="\n",
+				capture_output=True,
+				text=True,
+				timeout=30,
+				env=env,
+			)
+			self.assertEqual(proc.returncode, 0, proc.stderr)
+
+			command_file = home / "Desktop" / "BossHunter.command"
+			generated = command_file.read_text(encoding="utf-8")
+			# The substitution is escaped in the generated script, not live.
+			self.assertIn("\\$\\(touch", generated)
+			self.assertFalse(marker.exists())
+
+			proc = subprocess.run(
+				["/bin/bash", str(command_file), "a b", "$HOME"],
+				capture_output=True,
+				text=True,
+				timeout=30,
+				env=env,
+			)
+			self.assertEqual(proc.returncode, 0, proc.stderr)
+			self.assertFalse(marker.exists(), "generated stub executed the path's $(...)")
+			self.assertEqual(log_path.read_text(encoding="utf-8").splitlines(), ["a b", "$HOME"])
 
 	def test_launcher_scripts_are_executable(self):
 		for script in (LAUNCHER, INSTALLER):
