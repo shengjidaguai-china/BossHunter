@@ -323,6 +323,8 @@ class WebApiRouteTests(unittest.TestCase):
             "QUERY_STRING": "",
             "CONTENT_LENGTH": str(len(body)),
             "CONTENT_TYPE": f"multipart/form-data; boundary={boundary}",
+            "REMOTE_ADDR": "127.0.0.1",
+            "HTTP_HOST": "127.0.0.1:8686",
             "SERVER_NAME": "127.0.0.1",
             "SERVER_PORT": "8686",
             "wsgi.version": (1, 0),
@@ -658,6 +660,48 @@ class WebApiRouteTests(unittest.TestCase):
             status, _, body = self._request("/api/agent/tools", environ_overrides={
                 "REMOTE_ADDR": peer, "HTTP_HOST": host, "HTTP_ORIGIN": "http://" + host,
             })
+            self.assertTrue(status.startswith("200"), body)
+
+    def test_api_local_guard_covers_non_agent_routes(self):
+        # The dashboard API can read/replace the resume and rewrite AI
+        # settings, so the loopback/Host/Origin guard must cover all of
+        # /api, not just the Agent routes: DNS rebinding makes a malicious
+        # site look same-origin, and a cross-origin multipart form post
+        # needs no preflight.
+        denied = [
+            {"REMOTE_ADDR": "192.168.1.5", "HTTP_HOST": "192.168.1.10:8686"},
+            {"HTTP_HOST": "attacker.example:8686"},
+            {"HTTP_HOST": "attacker.example:8686", "HTTP_ORIGIN": "http://attacker.example:8686"},
+            {"HTTP_HOST": "127.0.0.1:8686", "HTTP_ORIGIN": "https://attacker.example"},
+            {"HTTP_HOST": "127.0.0.1:8686", "HTTP_SEC_FETCH_SITE": "cross-site"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+            resume = Path(tmp) / "resume.md"
+            resume.write_text("# 张三\n电话 13800000000\n", encoding="utf-8")
+            server._write_config({"profile": {"resume_path": str(resume)}})
+            before = server.CONFIG_PATH.read_bytes()
+            for environ in denied:
+                for path, method, payload in [
+                    ("/api/resume", "GET", None),
+                    ("/api/config", "GET", None),
+                    ("/api/config", "POST", {"profile": {"greeting_preference": "pwned"}}),
+                    ("/api/resume/upload", "POST", None),
+                    ("/api/workbench/deliver", "POST", {"job_ids": ["x"]}),
+                ]:
+                    with self.subTest(environ=environ, path=path):
+                        status, _, body = self._request(path, method, payload, environ)
+                        self.assertTrue(status.startswith("403"), body)
+                        self.assertNotIn("13800000000", body)
+            self.assertEqual(server.CONFIG_PATH.read_bytes(), before)
+            # Same-origin dashboard and plain local clients still work.
+            status, _, body = self._request("/api/resume", environ_overrides={
+                "HTTP_HOST": "127.0.0.1:8686", "HTTP_ORIGIN": "http://127.0.0.1:8686",
+                "HTTP_SEC_FETCH_SITE": "same-origin",
+            })
+            self.assertTrue(status.startswith("200"), body)
+            self.assertIn("13800000000", body)
+            status, _, body = self._request("/api/health")
             self.assertTrue(status.startswith("200"), body)
 
     def test_agent_config_apply_rejects_active_task_without_writing(self):
@@ -1819,6 +1863,8 @@ class WebApiRouteTests(unittest.TestCase):
                 "QUERY_STRING": "",
                 "CONTENT_LENGTH": str(len(body)),
                 "CONTENT_TYPE": "application/json",
+                "REMOTE_ADDR": "127.0.0.1",
+                "HTTP_HOST": "127.0.0.1:8686",
                 "SERVER_NAME": "127.0.0.1",
                 "SERVER_PORT": "8686",
                 "wsgi.version": (1, 0),
@@ -2278,6 +2324,8 @@ class WebApiRouteTests(unittest.TestCase):
                 "QUERY_STRING": "",
                 "CONTENT_LENGTH": str(len(body)),
                 "CONTENT_TYPE": "application/json",
+                "REMOTE_ADDR": "127.0.0.1",
+                "HTTP_HOST": "127.0.0.1:8686",
                 "SERVER_NAME": "127.0.0.1",
                 "SERVER_PORT": "8686",
                 "wsgi.version": (1, 0),
@@ -2439,6 +2487,8 @@ class WebApiRouteTests(unittest.TestCase):
                 "QUERY_STRING": "",
                 "CONTENT_LENGTH": str(len(body)),
                 "CONTENT_TYPE": "application/json",
+                "REMOTE_ADDR": "127.0.0.1",
+                "HTTP_HOST": "127.0.0.1:8686",
                 "SERVER_NAME": "127.0.0.1",
                 "SERVER_PORT": "8686",
                 "wsgi.version": (1, 0),
@@ -2738,6 +2788,8 @@ class WebApiRouteTests(unittest.TestCase):
                 "QUERY_STRING": "",
                 "CONTENT_LENGTH": str(len(body)),
                 "CONTENT_TYPE": "application/json",
+                "REMOTE_ADDR": "127.0.0.1",
+                "HTTP_HOST": "127.0.0.1:8686",
                 "SERVER_NAME": "127.0.0.1",
                 "SERVER_PORT": "8686",
                 "wsgi.version": (1, 0),
@@ -3654,6 +3706,8 @@ class WebApiRouteTests(unittest.TestCase):
                 "QUERY_STRING": "",
                 "CONTENT_LENGTH": str(len(body)),
                 "CONTENT_TYPE": "application/json",
+                "REMOTE_ADDR": "127.0.0.1",
+                "HTTP_HOST": "127.0.0.1:8686",
                 "SERVER_NAME": "127.0.0.1",
                 "SERVER_PORT": "8686",
                 "wsgi.version": (1, 0),
@@ -3949,6 +4003,8 @@ class WebApiRouteTests(unittest.TestCase):
                 "QUERY_STRING": "",
                 "CONTENT_LENGTH": str(len(body)),
                 "CONTENT_TYPE": "application/json",
+                "REMOTE_ADDR": "127.0.0.1",
+                "HTTP_HOST": "127.0.0.1:8686",
                 "SERVER_NAME": "127.0.0.1",
                 "SERVER_PORT": "8686",
                 "wsgi.version": (1, 0),
@@ -4019,6 +4075,8 @@ class WebApiRouteTests(unittest.TestCase):
                 "QUERY_STRING": "",
                 "CONTENT_LENGTH": str(len(body)),
                 "CONTENT_TYPE": "application/json",
+                "REMOTE_ADDR": "127.0.0.1",
+                "HTTP_HOST": "127.0.0.1:8686",
                 "SERVER_NAME": "127.0.0.1",
                 "SERVER_PORT": "8686",
                 "wsgi.version": (1, 0),

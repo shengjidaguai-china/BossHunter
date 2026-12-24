@@ -72,6 +72,8 @@ def _request(path: str):
             "REQUEST_METHOD": "GET",
             "PATH_INFO": path,
             "QUERY_STRING": "",
+            "REMOTE_ADDR": "127.0.0.1",
+            "HTTP_HOST": "127.0.0.1:8686",
             "SERVER_NAME": "127.0.0.1",
             "SERVER_PORT": "8686",
             "wsgi.version": (1, 0),

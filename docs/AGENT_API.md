@@ -11,10 +11,13 @@ Start the local server without opening a browser:
 bosshunter web --no-open
 ```
 
-The workbench defaults to `127.0.0.1:8686`. Agent routes additionally require
-a loopback transport peer and a localhost/loopback Host, even if the workbench
-is bound to LAN. Browser requests must use the same Origin. Forwarded peer
-headers do not grant access. Do not expose these routes through a reverse proxy.
+The workbench defaults to `127.0.0.1:8686`. All `/api` routes (Agent and
+dashboard alike) require a loopback transport peer and a localhost/loopback
+Host, even if the workbench is bound to LAN, because the dashboard API can
+read and replace the resume, rewrite AI settings and trigger delivery without
+any other authentication. Browser requests must use the same Origin, and
+browser-labelled cross-site requests are rejected. Forwarded peer headers do
+not grant access. Do not expose these routes through a reverse proxy.
 
 ## Tool boundary
 
