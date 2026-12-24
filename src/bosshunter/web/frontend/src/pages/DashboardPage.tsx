@@ -1129,16 +1129,19 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
             <Button variant="ghost" size="sm" onClick={() => { window.location.href = '/monitor' }}>查看全部</Button>
           </div>
           <div className="divide-y divide-card-border">
-            {workbench.needs_resume.slice(0, 4).map(job => (
+            {workbench.needs_resume.slice(0, 4).map(job => {
+              const jobUrl = safeJobUrl(job.url, job.source_platform || 'boss')
+              return (
               <div key={job.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                 <span className="flex min-w-0 flex-wrap items-center gap-2 break-words text-sm"><span>{job.company}｜{job.title}</span><OutsourcingBadge job={job} /></span>
                 <div className="flex max-w-full flex-wrap items-center gap-1">
-                  <Button variant="ghost" size="sm" disabled={!job.url} onClick={() => window.open(job.url, '_blank', 'noopener,noreferrer')}><ExternalLink className="mr-1 h-3.5 w-3.5" />跳转岗位链接</Button>
+                  <Button variant="ghost" size="sm" disabled={!jobUrl} onClick={() => window.open(jobUrl, '_blank', 'noopener,noreferrer')}><ExternalLink className="mr-1 h-3.5 w-3.5" />跳转岗位链接</Button>
                   <Button variant="ghost" size="sm" onClick={() => downloadResume(job)}><Download className="mr-1 h-3.5 w-3.5" />下载简历</Button>
                   <Button variant="secondary" size="sm" onClick={() => markResumeSent(job)}>标记已发送</Button>
                 </div>
               </div>
-            ))}
+              )
+            })}
           </div>
         </details>
       </section>
@@ -1158,7 +1161,9 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
             </div>
           </div>
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            {workbench.send_errors.map(job => (
+            {workbench.send_errors.map(job => {
+              const jobUrl = safeJobUrl(job.url, job.source_platform || 'boss')
+              return (
               <div key={job.id} className="rounded-2xl border border-danger-border bg-card p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -1174,10 +1179,11 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
                   </Button>
                   <Button variant="secondary" size="sm" onClick={() => rejectSelectedJobs([job.id])}>放弃</Button>
                   <Button variant="secondary" size="sm" onClick={() => openJobDetail(job)}><Eye className="mr-2 h-4 w-4" />查看详情</Button>
-                  <Button variant="secondary" size="sm" disabled={!job.url} onClick={() => window.open(job.url, '_blank', 'noopener,noreferrer')}><ExternalLink className="mr-2 h-4 w-4" />跳转岗位链接</Button>
+                  <Button variant="secondary" size="sm" disabled={!jobUrl} onClick={() => window.open(jobUrl, '_blank', 'noopener,noreferrer')}><ExternalLink className="mr-2 h-4 w-4" />跳转岗位链接</Button>
                 </div>
               </div>
-            ))}
+              )
+            })}
           </div>
         </section>
       )}
@@ -1532,6 +1538,7 @@ function GreetingReviewCard({
 }
 
 function JobActionCard({ job, selected, onToggle, onDetail, onReject }: { job: Job; selected: boolean; onToggle: () => void; onDetail: () => void; onReject: () => void }) {
+  const jobUrl = safeJobUrl(job.url, job.source_platform || 'boss')
   return (
     <div className={`rounded-2xl border p-4 ${selected ? 'border-primary bg-surface' : 'border-card-border bg-surface'}`}>
       <div className="flex items-start justify-between gap-3">
@@ -1544,7 +1551,7 @@ function JobActionCard({ job, selected, onToggle, onDetail, onReject }: { job: J
       <p className="mt-3 line-clamp-2 text-sm leading-6 text-muted">{job.score_reason || job.greeting || '等待继续推进。'}</p>
       <div className="mt-3 flex flex-wrap gap-2">
         <Button variant="secondary" size="sm" onClick={onDetail}><Eye className="mr-2 h-4 w-4" />查看详情</Button>
-        <Button variant="secondary" size="sm" disabled={!job.url} onClick={() => window.open(job.url, '_blank', 'noopener,noreferrer')}><ExternalLink className="mr-2 h-4 w-4" />跳转岗位链接</Button>
+        <Button variant="secondary" size="sm" disabled={!jobUrl} onClick={() => window.open(jobUrl, '_blank', 'noopener,noreferrer')}><ExternalLink className="mr-2 h-4 w-4" />跳转岗位链接</Button>
         <Button variant="secondary" size="sm" onClick={onReject}><XCircle className="mr-2 h-4 w-4" />放弃岗位</Button>
       </div>
     </div>

@@ -330,3 +330,22 @@ it('saves independent platform safety limits and defaults, blocking invalid valu
   fireEvent.click(await screen.findByRole('button', { name: '安全设置' }))
   expect((screen.getByRole('spinbutton', { name: '猎聘单日投递上限' }) as HTMLInputElement).value).toBe('26')
 })
+
+it('expands anti-monitoring section when navigated with ?section=throttle', async () => {
+  const originalUrl = window.location.href
+  window.history.replaceState({}, '', '/config?section=throttle')
+  try {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      const body = url === '/api/config'
+        ? { throttle: { daily_limit: 25 } }
+        : url.startsWith('/api/cities') ? { cities: [] } : {}
+      return new Response(JSON.stringify(body), { status: 200 })
+    }))
+    render(<ConfigPage />)
+    expect(await screen.findByText('每日发送上限')).toBeTruthy()
+    expect((screen.getByDisplayValue('25') as HTMLInputElement).value).toBe('25')
+  } finally {
+    window.history.replaceState({}, '', originalUrl)
+  }
+})
