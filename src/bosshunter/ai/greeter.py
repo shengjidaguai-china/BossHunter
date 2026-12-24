@@ -98,7 +98,10 @@ def _get_resume_text(config: dict) -> str:
     resume_path = Path(config.get("profile", {}).get("resume_path", "./resume.md"))
     if not resume_path.exists():
         return ""
-    return resume_path.read_text(encoding="utf-8")
+    try:
+        return resume_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return ""
 
 
 def _get_resume_summary(config: dict) -> str:

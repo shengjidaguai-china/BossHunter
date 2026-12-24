@@ -1554,7 +1554,8 @@ def get_active_platform_safety_lock(conn: sqlite3.Connection) -> dict[str, str] 
         if locked_until.tzinfo is None:
             locked_until = locked_until.replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
-        locked_until = datetime.now(timezone.utc)
+        # fail-closed：冷却时间解析异常时保留锁（保守按 1 小时续期），而不是放行
+        locked_until = datetime.now(timezone.utc) + timedelta(hours=1)
     if locked_until <= datetime.now(timezone.utc):
         conn.execute("DELETE FROM platform_safety_state WHERE id = 1")
         conn.commit()

@@ -33,6 +33,10 @@ class TaskAlreadyRunningError(RuntimeError):
     """Raised when a mutually exclusive workbench task is already active."""
 
 
+class MonitorDeliveryNotQueuedError(RuntimeError):
+    """Raised when the monitor loop exited before a queued delivery was accepted."""
+
+
 @dataclass
 class WorkbenchTask:
     id: str
