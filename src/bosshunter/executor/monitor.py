@@ -331,14 +331,8 @@ def _wait_or_stop(config: dict, seconds: float) -> bool:
 
 
 def _wait_for_page_or_stop(target_id: str, config: dict, timeout: float = 10) -> bool:
-    """Wait for page loading without pinning a stopped workbench task."""
-    try:
-        run_cancellable(
-            lambda: wait_for_load(target_id, timeout=timeout),
-            config,
-        )
-    except OperationCancelled:
-        return False
+    """Poll page readiness on the thread that owns the browser lock."""
+    wait_for_load(target_id, timeout=timeout, stop_event=get_stop_event(config))
     return not stop_requested(config)
 
 
