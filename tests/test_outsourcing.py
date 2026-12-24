@@ -13,7 +13,9 @@ from bosshunter.db import (
     serialize_job,
 )
 from bosshunter.outsourcing import (
+    OUTSOURCING_COMPANIES,
     _match_company_strict,
+    classify_reply_text,
     compute_outsourcing_columns,
     load_rules,
     parse_persisted_columns,
@@ -180,3 +182,15 @@ def test_refresh_rolls_back_as_a_batch_when_computation_fails(tmp_path):
         assert all(row[0] == 'clean' for row in conn.execute('SELECT outsourcing_level FROM jobs'))
     finally:
         conn.close()
+
+
+def test_outsourcing_companies_has_no_duplicates():
+    assert len(OUTSOURCING_COMPANIES) == len(set(OUTSOURCING_COMPANIES))
+
+
+def test_classify_reply_text_matches_case_insensitively():
+    rules = load_rules({'outsourcing_rules': {'use_reply_history': True}})
+    hits = classify_reply_text('我们是it人力公司', rules)
+    assert hits == [{'layer': 'L4', 'keyword': 'IT人力', 'field': 'reply'}]
+    keywords = [h['keyword'] for h in classify_reply_text('这是it外包岗位', rules)]
+    assert 'IT外包' in keywords
