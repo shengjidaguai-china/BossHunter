@@ -10,7 +10,7 @@
 | Node.js | 22+ | 本地 Browser Runtime / CDP 代理 |
 | Google Chrome | 最新稳定版 | 连接已登录的招聘平台 |
 | Git | — | 下载和更新源码（源码安装时需要） |
-| AI API Key | — | Anthropic 或 OpenAI 兼容接口 |
+| AI 接入 | — | 模型服务 API Key、无需认证接口（如 Ollama / LM Studio），或可选本机 Codex / Claude Code |
 
 自动化操作招聘平台存在账号限制或封禁风险。请仅用于个人求职，保持低频，并遵守平台规则。
 
@@ -28,11 +28,7 @@ npm --prefix src/bosshunter/web/frontend run build
 pip install -e .
 ```
 
-仅在需要 `xhtml2pdf` 备用渲染时安装 PDF 可选依赖：
-
-```bash
-pip install -e ".[pdf]"
-```
+PDF 简历导出目前通过 Chrome CDP 完成，无需额外安装 `xhtml2pdf` 备用依赖。
 
 ### Windows 首次安装与桌面快捷方式
 
@@ -77,6 +73,8 @@ git clone https://github.com/shengjidaguai-china/BossHunter.git
 cd BossHunter
 python3 -m venv .venv
 source .venv/bin/activate
+npm --prefix src/bosshunter/web/frontend ci
+npm --prefix src/bosshunter/web/frontend run build
 pip install -e .
 bosshunter web
 ```
@@ -119,7 +117,7 @@ bosshunter web
 
 浏览器会打开 `http://127.0.0.1:8686`。Windows 用户通过快捷方式已经打开工作台，无需再启动一个 Web 进程。请在本地面板完成：
 
-1. 上传自己的 Markdown（`.md`）或 Word（`.docx`）简历，不要继续使用示例简历。
+1. 上传自己的 Markdown（`.md`）、Word（`.docx`）或带文字层的 PDF（`.pdf`）简历，不要继续使用示例简历。
 2. 设置搜索关键词、目标城市、评分阈值、发送频率和时间窗口。在「反监测设置」中分别选择开始、结束时间；用「添加时间段」设置多个时段，直接修改时间或删除对应行。
 3. 在“AI 设置”中选择服务商，填写服务商提供的 API Key 和模型名称。
 4. 保存配置。
@@ -159,7 +157,7 @@ bosshunter run
 
 完整流程为：采集岗位 → AI 评分 → 人工确认投递清单 → 生成招呼语 → 低频发送 → 监听回复。
 
-只有 BOSS 直聘支持确认后的低频发送和监听。智联招聘、前程无忧 51job 仅支持只读采集和 AI 处理；请打开原平台链接手动投递，再回到岗位池标记“已发送”。
+只有 BOSS 直聘支持确认后的低频发送和监听。智联招聘、前程无忧 51job、猎聘、鱼泡直聘仅支持只读采集和 AI 处理；请打开原平台链接手动投递，再回到岗位池标记“已发送”。
 
 可在工作台停止任务；命令行模式按 `Ctrl+C` 停止。全部命令见 [CLI 命令](CLI.md)。
 
