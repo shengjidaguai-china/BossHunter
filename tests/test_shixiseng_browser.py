@@ -106,6 +106,27 @@ def test_browser_collection_checks_city_keyword_and_terms(tmp_path):
     db.close()
 
 
+def test_readable_pages_are_collected_when_the_load_event_is_delayed(tmp_path):
+    class DelayedLoad(FixtureRuntime):
+        def wait_for_load(self, tab, timeout):
+            return False
+
+    db = get_db(tmp_path / "jobs.db")
+    emitted = []
+    hooks = CollectorHooks(InstantEvent(), lambda _: True, lambda job: not emitted.append(job), print,
+                           lambda **_: None, last_save_receipt=lambda: {"inserted": True})
+    runtime = DelayedLoad()
+    try:
+        result = BrowserShixisengCollector({}, db, runtime=runtime).collect(
+            PlatformCollectionRequest("shixiseng", ["Python"], ["上海"], {}), hooks,
+        )
+        assert result.status == "completed"
+        assert [job.source_job_id for job in emitted] == ["inn_sample"]
+        assert runtime.closed == ["results", "detail"]
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize(("address", "cities", "facts", "expected_city"), [
     ("上海市浦东新区张江路", ["上海"], "", "上海"),
     ("上海浦东新区张江路", ["上海"], "", "上海"),
@@ -176,6 +197,17 @@ def test_detail_script_retains_description_without_independent_end_markers(trail
     rendered = f"150/天\n职位描述：编写数据工具\n维护接口{trailing_section}"
     job = build_candidate(_read_visible_detail(rendered), ["全国"], "Python")
     assert job.jd == "编写数据工具\n维护接口"
+
+
+@pytest.mark.parametrize("repeated", ["职位描述：", "工作地点：北京市海淀区", "工作地点：[上海/北京]", "投递要求：\n熟悉 SQL", "公司简介：\n行业领先"])
+def test_section_labels_repeated_in_the_description_do_not_truncate_it(repeated):
+    rendered = (
+        f"150/天\n上海\n职位描述：\n{repeated}\n编写数据工具\n投递要求：\n本科\n"
+        "工作地点：\n上海市浦东新区张江路\n公司简介\n示例公司\n职位百科"
+    )
+    job = build_candidate(_read_visible_detail(rendered, posting_header="150/天\n上海"), ["上海"], "Python")
+    assert job.jd == f"{repeated}\n编写数据工具"
+    assert (job.city, job.company) == ("上海", "示例公司")
 
 
 @pytest.mark.parametrize(("salary", "days", "months"), [
@@ -257,7 +289,7 @@ def test_recollection_fills_old_list_record_without_creating_a_duplicate(tmp_pat
 @pytest.mark.parametrize(("failure", "reason"), [
     ("blocked", "restricted_page"),
     ("login_required", "login_required"),
-    ("timeout", "selector_changed"),
+    ("loading", "selector_changed"),
     ("wrong_job", "selector_changed"),
     ("quota", "daily_detail_limit"),
 ])
@@ -270,7 +302,7 @@ def test_detail_failure_retains_safe_list_cards_and_stops_navigation(tmp_path, f
 
     class DetailFailure(FixtureRuntime):
         def wait_for_load(self, tab, timeout):
-            return failure != "timeout" or tab != "detail"
+            return failure != "loading" or tab != "detail"
 
         def evaluate(self, tab, script, timeout):
             if script == READ_RESULTS:

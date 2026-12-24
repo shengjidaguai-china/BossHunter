@@ -78,13 +78,21 @@ if (!/^\/intern\/inn_[A-Za-z0-9]+$/.test(location.pathname)) return {risk:'unexp
 const lines = value => value.split(/\n/).map(x=>x.trim()).filter(Boolean);
 const bodyLines = lines(text(document.body));
 const sections = bodyLines.map(x=>x.match(/^(职位描述|投递要求|工作地点|公司简介|职位百科|产品服务)(?:\s*[:：]\s*(.*))?$/));
-const sectionIndex = label => sections.findIndex(match=>match?.[1] === label);
-const sectionValue = label => {
-  const index = sectionIndex(label);
+const jdStart = sections.findIndex(match=>match?.[1] === '职位描述');
+// Descriptions can repeat these labels. The page's own requirement, address and company sections come last.
+const lastSection = (label, end) => {
+  const index = sections.slice(0, end).findLastIndex(match=>match?.[1] === label);
+  return index > jdStart ? index : -1;
+};
+const orEnd = index => index < 0 ? undefined : index;
+const companyIndex = lastSection('公司简介');
+const addressIndex = lastSection('工作地点', orEnd(companyIndex));
+const requirementIndex = lastSection('投递要求', orEnd(addressIndex) ?? orEnd(companyIndex));
+const sectionValue = index => {
   return index < 0 ? '' : (sections[index][2] || (!sections[index+1] && bodyLines[index+1]) || '');
 };
-const jdStart = sectionIndex('职位描述');
-const jdEnd = sections.findIndex((match,i)=>i>jdStart && match);
+const jdEnd = [requirementIndex, addressIndex, companyIndex].find(index=>index >= 0)
+  ?? sections.findIndex((match,i)=>i>jdStart && match);
 const jobHeader = text(document.querySelector('.intern-detail-page .job-header'));
 const nearby = jdStart >= 0 ? bodyLines.slice(Math.max(0,jdStart-18),jdStart) : bodyLines.slice(0,24);
 const header = jobHeader ? lines(jobHeader) : nearby;
@@ -95,10 +103,10 @@ const titleParts = document.title.split(/实习招聘-|招聘-|-实习僧$/);
 const headingText = text(heading);
 const properTitle = headingText && !/[\uE000-\uF8FF]/.test(headingText) ? headingText : (titleParts.length>=3 ? titleParts[0].trim() : '');
 return {
-  url:location.href, title:properTitle, company:sectionValue('公司简介'), header,
+  url:location.href, title:properTitle, company:sectionValue(companyIndex), header,
   facts: [...new Set([...header, ...nearby])].filter(line => /[/／]\s*(?:天|日|周|小时|时)|实习.*个月|薪资面议/.test(line)
       || /^(?:学历(?:要求)?\s*[:：]\s*)?(?:大专|本科|硕士|博士|不限)$/.test(line)).join(' '),
-  address: sectionValue('工作地点'), jd,
+  address: sectionValue(addressIndex), jd,
 };
 })()"""
 )
@@ -346,8 +354,9 @@ class BrowserShixisengCollector:
         try:
             if not self.runtime.navigate(tab, url):
                 raise CollectionError("selector_changed", "无法加载实习僧页面。")
-            if not self.runtime.wait_for_load(tab, timeout=8):
-                raise CollectionError("selector_changed", "实习僧页面未完成加载。")
+            # The preloaded challenge iframe can hold back the load event long after the jobs are readable.
+            # read_page still stops on an unfinished document, an unexpected page or an access restriction.
+            self.runtime.wait_for_load(tab, timeout=8)
             return read_page(self.runtime, tab, script, self.guard)
         finally:
             self.runtime.close_tab(tab)
