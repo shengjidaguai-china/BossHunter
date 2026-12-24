@@ -282,6 +282,11 @@ def send_recontacts(config: dict, *, db_path: Path | None = None) -> dict:
                 try:
                     result, failed_target_id = sender._send_greeting_once(job, text, sender_config)
                     error = str(result.get("error") or "")
+                    if result.get("already_present"):
+                        # A previous message is not a receipt for this attempt.
+                        report["unverified"] += 1
+                        emit("会话中已有相同消息，本次未再次发送，也未计入成功。")
+                        continue
                     if result.get("success"):
                         with conn:
                             conn.execute(
