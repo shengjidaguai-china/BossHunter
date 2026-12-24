@@ -281,6 +281,21 @@ class ResumeNoticeTests(unittest.TestCase):
              patch.object(monitor, "evaluate", return_value=json.dumps([conv])):
             self.assertEqual(monitor._check_boss_replies({}), [])
 
+    def test_questions_and_quoted_notices_cannot_prove_delivery(self):
+        for sender, text in [
+            ("hr", "附件简历是否已发送给对方"),
+            ("hr", "附件简历还没确认是否已发送给Boss"),
+            ("me", "附件简历已发送给对方"),
+            ("hr", "附件简历已发送给对方"),
+            ("unknown", "附件简历已发送给对方"),
+            ("system", "附件简历是否已发送给对方"),
+        ]:
+            with self.subTest(sender=sender, text=text):
+                outcome = self.handle([{"sender": sender, "text": text, "kind": "message"}], text)
+                self.assertNotEqual(outcome, "recorded_resume_sent")
+                self.assertNotIn("resume_sent", self.state()[1])
+        self.send.assert_not_called()
+
     def test_no_fuzzy_receipt_matches(self):
         for text in ["附件简历发送失败", "如果附件简历已发送给对方，请等待", "附件简历请求已发送", "附件简历请求已发送给Boss", "简历已发送"]:
             self.assertNotEqual(monitor._attachment_resume_notice(text), "sent")
