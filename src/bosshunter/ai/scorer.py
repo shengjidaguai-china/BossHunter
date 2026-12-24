@@ -23,6 +23,7 @@ from bosshunter.db import (
     update_job_score,
     update_job_status,
 )
+from bosshunter.resume_guard import read_allowed_resume_text
 from bosshunter.scoring_selection import select_scoring_jobs, validate_options
 
 console = Console()
@@ -162,9 +163,7 @@ class ScoreOutcome:
 def _load_resume(config: dict) -> str:
     """Load resume from configured path."""
     resume_path = Path(config.get("profile", {}).get("resume_path", "./resume.md"))
-    if not resume_path.exists():
-        return ""
-    return resume_path.read_text(encoding="utf-8")
+    return read_allowed_resume_text(resume_path) or ""
 
 
 def _call_claude(prompt: str, config: dict, max_tokens: int | None = None) -> str | None:

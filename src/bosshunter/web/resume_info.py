@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from bosshunter.config import DEFAULTS
+from bosshunter.resume_guard import ALLOWED_RESUME_SUFFIXES, is_allowed_resume_file
 from bosshunter.web.resume_original import resolve_configured_resume_files
 from bosshunter.web.resume_text import resume_cache_buster, sanitize_resume_text
 
@@ -116,9 +117,9 @@ def ensure_resume_markdown_file(configured_path: Path) -> Path | None:
 	markdown_path, pdf_path = resolve_configured_resume_files(configured)
 
 	if markdown_path.is_file():
-		return markdown_path
+		return markdown_path if is_allowed_resume_file(markdown_path) else None
 
-	if not pdf_path.is_file():
+	if not is_allowed_resume_file(pdf_path):
 		return None
 
 	from bosshunter.web.resume_upload import pdf_to_markdown
@@ -132,6 +133,8 @@ def ensure_resume_markdown_file(configured_path: Path) -> Path | None:
 def load_resume_info(path: Path) -> dict[str, Any] | None:
 	"""Load resume metadata/content and always prefer the Markdown path for AI."""
 	configured = Path(path)
+	if configured.suffix.lower() not in ALLOWED_RESUME_SUFFIXES:
+		return None
 	markdown_path = ensure_resume_markdown_file(configured)
 	if markdown_path is None:
 		return None
