@@ -72,7 +72,7 @@ class HrActiveSearchAndConfigTests(unittest.TestCase):
             try:
                 for job_id, label in (
                     ("j-online", "在线"),
-                    ("j-week", "3日内活跃"),
+                    ("j-week", "3直聘日内活跃"),
                     ("j-month", "2周内活跃"),
                     ("j-old", "半年前活跃"),
                     ("j-unknown", ""),
