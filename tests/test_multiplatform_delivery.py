@@ -471,3 +471,47 @@ def test_final_resume_persistent_chooser_reports_unknown_and_never_retries(setup
     (again, _), browser = run(db, job, ["ready"], config=resume_config(job))
     assert again["error"] == "delivery_attempt_requires_review"
     browser.assert_not_called()
+
+
+@pytest.mark.parametrize('reopen', [False, True])
+def test_withdraw_before_click(setup, reopen):
+    db, _ = setup
+    job = make_job(db, 'zhilian')
+    config = resume_config(job)
+    if reopen:
+        delivery._reserve_attempt(db, job, config, 10)
+        add_history(db, job['id'], 'delivery_paused', 'resume_selection_required')
+        add_history(db, job['id'], 'approved')
+    clicks = []
+
+    def state(tab, job, **kwargs):
+        if kwargs.get('click'):
+            clicks.append(job['id'])
+            return 'clicked'
+        if clicks:
+            return 'success_receipt'
+        update_job_status(db, job['id'], 'skipped')
+        return 'ready'
+
+    with (patch.object(delivery, 'get_page_targets', return_value=[]),
+          patch.object(delivery, 'new_tab', return_value='mock'),
+          patch.object(delivery, '_state', side_effect=state),
+          patch.object(delivery, 'close_tab'), patch.object(delivery.time, 'sleep')):
+        result, _ = delivery.send_platform_delivery(job, config, db, {})
+    assert clicks == []
+    assert result['error'] == 'delivery_confirmation_required'
+
+
+def test_two_pauses_require_two_confirmations(setup):
+    db, _ = setup
+    job = make_job(db, 'zhilian')
+    config = resume_config(job)
+    delivery._reserve_attempt(db, job, config, 10)
+    add_history(db, job['id'], 'delivery_paused', 'resume_selection_required')
+    add_history(db, job['id'], 'approved')
+    delivery._claim_reopen(db, job, config, 'approved-resume.pdf', 10)
+    assert not delivery._chooser_reopen_authorized(db, job, 'approved-resume.pdf')
+    add_history(db, job['id'], 'delivery_paused', 'resume_selection_required')
+    assert not delivery._chooser_reopen_authorized(db, job, 'approved-resume.pdf')
+    add_history(db, job['id'], 'approved')
+    assert delivery._chooser_reopen_authorized(db, job, 'approved-resume.pdf')
