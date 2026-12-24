@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
+from bosshunter.ai.prefilter import salary_filter_result
 from bosshunter.browser import close_tab, evaluate, get_page_targets, new_tab
 from bosshunter.collection.base import CollectionBlockedError, CollectorHooks
 from bosshunter.collection.models import JobCandidate, PlatformCollectionRequest, PlatformCollectionResult
@@ -53,6 +54,9 @@ from bosshunter.throttle import SendWindowChecker, should_take_day_off
 SEARCH_URL = "https://we.51job.com/pc/search?jobArea={area}&keyword={keyword}"
 API_SEARCH_URL = "https://we.51job.com/api/job/search-pc"
 API_PAGE_SIZE = 20        # 每页条数（API 上限 20，实测稳定）
+# 接口调用返回空时的兜底阶梯：(等待秒数, 是否先降频)。前两次只是等一等再问；后两次先把采集节奏放慢一档再问；
+# 全部用完仍为空才按 L3 处理。真正的风控信号（HTML/状态码/风控词）不走这里，仍然直接停。
+EMPTY_RESULT_RECOVERY = ((8, False), (20, False), (60, True), (180, True))
 API_FETCH_TIMEOUT = 25.0  # 单次 fetch 超时（秒）
 
 # ---- 速率四层防护（共享一个 60s 窗口，堵「多阶段独立计数叠加」漏洞）----
@@ -289,7 +293,7 @@ def _is_relevant_to_keyword(title: str, jd: str, kw: str) -> bool:
         if core_l.isascii() and any(c.isalpha() for c in core_l):
             if re.search(rf"(?<![a-z0-9]){re.escape(core_l)}(?![a-z0-9])", t):
                 return True
-        elif core_l in t:
+        elif core_l in re.sub(r"\s+", "", t):
             return True
     return False
 
@@ -300,19 +304,14 @@ def _is_internship(title: str, experience: str) -> bool:
     return any(s in t for s in _INTERNSHIP_TITLE_TERMS)
 
 
-def _salary_within_range(salary: str, salary_min: float, salary_max: float) -> bool:
-    """薪资过滤：仅当薪资能解析出区间才对边界做校验（解析失败放行，不误伤）。"""
-    if salary_min <= 0 and salary_max <= 0:
-        return True
-    rng = _parse_salary_range(salary)
-    if rng is None:
-        return True
-    lo, hi = rng
-    if salary_min > 0 and lo < salary_min:
-        return False
-    if salary_max > 0 and hi > salary_max:
-        return False
-    return True
+def _salary_within_range(
+    salary: str, salary_min: float, salary_max: float, profile: dict | None = None,
+) -> bool:
+    """Use the shared salary gate for probes and the final collection pass."""
+    score, _ = salary_filter_result(salary, {
+        **(profile or {}), "salary_min": salary_min, "salary_max": salary_max,
+    })
+    return score > 0
 
 
 def _analyze_api_response(http_status: int, content_type: str, body: str) -> dict:
@@ -421,6 +420,12 @@ class _ApiRateLimiter:
             self._gap_range = (5.0, 8.0)
             self._break_range = (90.0, 180.0)
             self._per_min_limit = 12
+
+    def slow_down(self) -> None:
+        """Back off after the platform stops answering: double the gaps and breaks, halve the per-minute cap."""
+        self._gap_range = tuple(v * 2 for v in self._gap_range)
+        self._break_range = tuple(v * 2 for v in self._break_range)
+        self._per_min_limit = max(4, self._per_min_limit // 2)
 
     def set_tier(self, total_requests: int) -> None:
         self._set_tier(total_requests)
@@ -552,11 +557,15 @@ class Job51Collector:
         if not _is_relevant_to_keyword(candidate.title, candidate.jd, kw):
             return False
         # collector 增值层：薪资范围
-        if not _salary_within_range(candidate.salary, salary_min, salary_max):
+        if not _salary_within_range(candidate.salary, salary_min, salary_max, self.config.get("profile")):
             return False
         return True
 
-    def _passes_collector_filters(
+    def _passes_collector_filters(self, candidate, kw, *, allow_internship, salary_min, salary_max) -> bool:
+        return not self._collector_filter_reason(candidate, kw, allow_internship=allow_internship,
+                                                 salary_min=salary_min, salary_max=salary_max)
+
+    def _collector_filter_reason(
         self,
         candidate: JobCandidate,
         kw: str,
@@ -564,19 +573,19 @@ class Job51Collector:
         allow_internship: bool,
         salary_min: float,
         salary_max: float,
-    ) -> bool:
+    ) -> str:
         """正式入库阶段 collector 自己做的那部分过滤（官方不重复的增值层）。
 
         deal_breakers / blocked_company / jd_deal_breakers 在正式入库时交给官方
         ``_SharedProcessor`` 的 hooks 回调处理，这里只做官方没有的增值过滤。
         """
         if not allow_internship and _is_internship(candidate.title, candidate.experience):
-            return False
+            return "当前设置不接受实习岗位"
         if not _is_relevant_to_keyword(candidate.title, candidate.jd, kw):
-            return False
-        if not _salary_within_range(candidate.salary, salary_min, salary_max):
-            return False
-        return True
+            return "职位与搜索关键词不相关"
+        if not _salary_within_range(candidate.salary, salary_min, salary_max, self.config.get("profile")):
+            return "薪资不符合设置范围"
+        return ""
 
     @staticmethod
     def _item_to_candidate(
@@ -644,10 +653,27 @@ class Job51Collector:
         self.sleep(5)  # 等宿主页加载出 cookie
         return host_target, True
 
+    def _note_recovery(self, message: str) -> None:
+        hooks = getattr(self, "_hooks", None)
+        if hooks is not None:
+            self._log(hooks, message, phase="procuring")
+
     def _fetch_page(self, host_target: str, kw_encoded: str, area: str, page: int) -> dict:
         """在宿主页上下文发一次 API 请求并分析返回，返回 _analyze_api_response 结果。"""
         js = JS_FETCH_API_PAGE.replace("__KW__", kw_encoded).replace("__AREA__", area).replace("__PAGE__", str(page))
         raw = self.browser.evaluate(host_target, js, timeout=API_FETCH_TIMEOUT)
+        # An empty answer is usually a stalled tab or a dropped CDP call, not risk control. Climb down the ladder
+        # (wait, wait longer, slow the collection rhythm and wait, slow it again) before treating it as an L3 stop
+        # that ends the whole platform.
+        for wait, slow in EMPTY_RESULT_RECOVERY:
+            if raw is not None:
+                break
+            limiter = getattr(self, "_limiter", None)
+            if slow and limiter is not None:
+                limiter.slow_down()
+            self._note_recovery(f"51job 接口无响应，{'已降低采集频率，' if slow else ''}等待 {wait} 秒后重试")
+            self.sleep(wait)
+            raw = self.browser.evaluate(host_target, js, timeout=API_FETCH_TIMEOUT)
         if raw is None:
             return {"ok": False, "level": 3, "signal": "empty_result",
                     "note": "evaluate 返回空（超时/断连）", "jobs": [], "total": 0}
@@ -730,6 +756,7 @@ class Job51Collector:
 
         # ★ 全局限速器：探针/保底针/热区扫描三阶段共享同一个 60s 窗口，统一计数。
         rate_limiter = _ApiRateLimiter(total_requests=API_ADAPTIVE_MEDIUM, no_burst=False)
+        self._limiter, self._hooks = rate_limiter, hooks
 
         try:
             for city in request.cities:
@@ -968,8 +995,10 @@ class Job51Collector:
                 if cand is None:
                     continue
                 # collector 增值层过滤（官方无：实习 / 相关性 / 薪资）
-                if not self._passes_collector_filters(cand, kw, allow_internship=allow_internship,
-                                                      salary_min=salary_min, salary_max=salary_max):
+                filter_reason = self._collector_filter_reason(cand, kw, allow_internship=allow_internship,
+                                                             salary_min=salary_min, salary_max=salary_max)
+                if filter_reason:
+                    hooks.on_event(message=filter_reason, increment_filtered=True, filtered_candidate=cand)
                     continue
                 # 官方统一层：去重 + title deal_breakers + blocked_company
                 if not hooks.on_list_candidate(cand):

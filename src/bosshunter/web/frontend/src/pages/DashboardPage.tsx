@@ -1,23 +1,29 @@
+import { OutsourcingBadge } from '@/components/jobs/OutsourcingBadge'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useDashboard, type CollectionProgress, type HistoryItem, type Job, type WorkbenchTask } from '@/hooks/useDashboard'
 import { useJobSearch, type JobSortKey, type JobSortOrder } from '@/hooks/useJobSearch'
 import { Button } from '@/components/ui/button'
+import { START_ONBOARDING_EVENT } from '@/components/onboarding/OnboardingTour'
 import { JobsTable } from '@/components/dashboard/JobsTable'
 import { RecycleBinPanel } from '@/components/dashboard/RecycleBinPanel'
+import { TaskScoringProgress } from '@/components/dashboard/ScoringProgress'
 import { ScoreJobsDialog } from '@/components/dashboard/ScoreJobsDialog'
 import { CollectJobsDialog } from '@/components/dashboard/CollectJobsDialog'
+import { CollectionSessionsPanel } from '@/components/dashboard/CollectionSessionsPanel'
 import { TrendChart } from '@/components/dashboard/TrendChart'
 import { TopCompanies } from '@/components/dashboard/TopCompanies'
 import { PipelineFlow } from '@/components/dashboard/PipelineFlow'
 import { RecentActivity } from '@/components/dashboard/RecentActivity'
 import type { ActivityData, TopCompany } from '@/hooks/useDashboard'
 import { JobFilterBar } from '@/components/jobs/JobFilterBar'
+import { InterviewPreparation } from '@/components/jobs/InterviewPreparation'
 import { parseHistoryDetail } from '@/lib/historyDetail'
-import { PLATFORM_LABELS } from '@/lib/platforms'
+import { isExternalPlatform, PLATFORM_LABELS, safeJobUrl } from '@/lib/platforms'
 import {
   EMPTY_JOB_FILTERS,
   filterJobs,
   hasInvalidSalaryRange,
+  jobCityBaseName,
   useDebouncedValue,
   type JobFilters,
 } from '@/lib/jobFilters'
@@ -59,6 +65,11 @@ const TASK_STAGE_LABELS = [
 ]
 
 function currentTaskStage(task: WorkbenchTask) {
+  const session = task.progress?.session
+  if (session) {
+    const phase = ({ collecting: '采集中', waiting_round: '轮间休息', waiting_quota: '等待每日额度', waiting_risk: '风险冷却', waiting_retry: '等待技术恢复', waiting_user: '等待人工处理', finished: '会话已结束' } as Record<string, string>)[session.phase] || session.phase
+    return `第 ${session.round} 轮 · ${phase}${session.reason_code ? ` · ${session.reason_code}` : ''}${session.next_wake_at ? ` · 最早恢复 ${new Date(session.next_wake_at).toLocaleString()}` : ''}`
+  }
   if (task.progress?.outcome === 'scoring' && ['running', 'stopping'].includes(task.status)) {
     const completed = task.metrics?.ai_completed
     const total = task.metrics?.ai_total
@@ -197,6 +208,8 @@ const taskMetricItems = [
   { key: 'collect_filtered', label: '过滤' },
   { key: 'collect_parse_failed', label: '解析失败' },
   { key: 'collect_save_failed', label: '保存失败' },
+  { key: 'ai_completed', label: 'AI已完成' },
+  { key: 'ai_total', label: 'AI总数' },
   { key: 'ai_passed', label: 'AI通过' },
   { key: 'ai_filtered', label: 'AI过滤' },
   { key: 'ai_failed', label: 'AI失败' },
@@ -232,22 +245,7 @@ function jobSubtitle(job: Job) {
 }
 
 function safeExternalUrl(value: string | undefined, platform: string) {
-	if (!value) return ''
-	try {
-		const url = new URL(value)
-		if (url.protocol !== 'https:') return ''
-		const allowedDomain = platform === 'zhilian'
-			? 'zhaopin.com'
-			: platform === '51job'
-				? '51job.com'
-				: platform === 'liepin'
-					? 'liepin.com'
-					: ''
-		if (!allowedDomain) return ''
-		return url.hostname === allowedDomain || url.hostname.endsWith(`.${allowedDomain}`) ? url.href : ''
-	} catch {
-		return ''
-	}
+  return isExternalPlatform(platform) ? safeJobUrl(value, platform) : ''
 }
 
 function monitorChatUrl(item: HistoryItem) {
@@ -363,6 +361,49 @@ function PreflightPanel({
   )
 }
 
+function GettingStartedCard({
+  onCheck,
+  checking,
+  notice,
+  checks,
+  onRetry,
+}: {
+  onCheck: () => void
+  checking: boolean
+  notice: string
+  checks: PreflightCheck[]
+  onRetry: () => void
+}) {
+  return (
+    <section aria-label="开始使用" className="rounded-2xl border border-primary/30 bg-card p-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <div className="mb-1 flex items-center gap-2">
+            <span className="rounded-md bg-primary/15 px-2 py-0.5 text-[11px] font-bold text-primary">首次使用</span>
+            <h2 className="text-lg font-black text-foreground">开始使用</h2>
+          </div>
+          <p className="text-sm text-muted">跟着页面提示，完成简历、搜索和 AI 配置，再检查运行环境。</p>
+        </div>
+        <Button size="sm" onClick={() => window.dispatchEvent(new Event(START_ONBOARDING_EVENT))}>开始交互引导</Button>
+      </div>
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-card-border pt-3">
+        <p className="max-w-xl text-xs leading-5 text-muted">单独采集且关闭自动评分时，可先跳过简历和 AI 设置；运行全流程前请完成全部准备。</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <a data-tour="chrome-guide" className="text-xs font-semibold text-primary underline-offset-2 hover:underline" href="https://github.com/shengjidaguai-china/BossHunter/blob/main/docs/QUICKSTART.md#3-开启-chrome-远程调试" target="_blank" rel="noreferrer">连接 Chrome 说明 ↗</a>
+          <Button data-tour="check-preflight" variant="secondary" size="sm" onClick={onCheck} disabled={checking}>
+            <ShieldCheck className="mr-1.5 h-3.5 w-3.5" />
+            {checking ? '检查中' : '检查准备情况'}
+          </Button>
+        </div>
+      </div>
+      {notice && <CompactNotice message={notice} />}
+      {checks.some(check => check.status !== 'pass') && (
+        <PreflightPanel checks={checks} checking={checking} onRetry={onRetry} />
+      )}
+    </section>
+  )
+}
+
 export default function DashboardPage({ view = 'workbench' }: DashboardPageProps) {
   const {
     workbench,
@@ -373,6 +414,7 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
     lastRefreshedAt,
     refresh,
     updateGreetingJob,
+    updateJobStatus,
     startTask,
     stopTask,
   } = useDashboard(view)
@@ -410,8 +452,12 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
     () => workbench.pending_confirmation.filter(job => !confirmedDeliveryIds.has(job.id)),
     [workbench.pending_confirmation, confirmedDeliveryIds]
   )
+  const todayCityOptions = useMemo(
+    () => [...new Set(todayJobs.map(job => jobCityBaseName(job.city)).filter(Boolean))].sort(),
+    [todayJobs]
+  )
   const debouncedTodayQuery = useDebouncedValue(todayFilters.query, 250)
-  const activeTodayFilterCount = Object.values(todayFilters).filter(value => value !== '').length
+  const activeTodayFilterCount = Object.values(todayFilters).filter(value => Array.isArray(value) ? value.length > 0 : value !== '').length
   const effectiveTodayFilters = useMemo(
     () => ({ ...todayFilters, query: debouncedTodayQuery }),
     [todayFilters, debouncedTodayQuery]
@@ -468,6 +514,15 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
   const activeTask = workbench.task
   const visibleTask = activeTask || workbench.last_task
   const visibleTaskError = visibleTask?.error ? taskErrorFeedback(visibleTask.error) : null
+  const fullStage = visibleTask ? currentTaskStage(visibleTask) : ''
+  const hasStageDetails = fullStage.trim().includes('\n')
+  const detailMetrics = taskMetricItems.filter(item => {
+    const metrics = visibleTask?.metrics || {}
+    if (!(item.key in metrics)) return false
+    if (item.key.startsWith('collect_') && visibleTask?.progress?.platforms) return false
+    if (['collect_seen', 'collect_new', 'ai_passed', 'send_success', 'greet_generated'].includes(item.key)) return false
+    return !(item.key.endsWith('_failed') && Number(metrics[item.key]) > 0)
+  })
   const greetTaskRunning = activeTask != null && activeTask.mode === 'greet'
     && (activeTask.status === 'running' || activeTask.status === 'stopping')
 
@@ -556,8 +611,8 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
     try {
       setModePending(preflightMode)
       setNotice('正在重新检查运行环境...')
-      await runPreflight(preflightMode)
-      setNotice('')
+      const ok = await runPreflight(preflightMode)
+      setNotice(ok ? `${preflightMode === 'full' ? '全流程' : '任务'}预检通过，可以开始任务。` : '')
     } catch {
       setNotice('重新检查失败，请确认 BossHunter 后端仍在运行。')
     } finally {
@@ -681,7 +736,7 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
   }
 
   const sendReadyGreetings = async (ids: string[]) => {
-    if (!ids.length || ids.some(id => sendingGreetingIds.has(id) || busyGreetingIds.has(id))) return
+    if (!ids.length || ids.some(id => sendingGreetingIds.has(id) || busyGreetingIds.has(id) || pendingGreetingJobs.find(job => job.id === id)?.greeting_activity)) return
     const count = ids.length
     // 人工确认门控：直接发送前必须显式确认，防止误触批量联系招聘方。
     if (!window.confirm(`确认向所选 ${count} 个岗位发送招呼语？\n发送将立即开始并受每日额度与发送时间窗口限制。`)) return
@@ -769,7 +824,7 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
   }
 
   if (view === 'jobs') {
-    return <JobsPoolView />
+    return <JobsPoolView updateJobStatus={updateJobStatus} />
   }
 
   if (view === 'monitor') {
@@ -783,8 +838,19 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
     )
   }
 
+  const showGettingStarted = !Object.values(workbench.funnel).some(count => count > 0)
+
   return (
     <div className="space-y-4">
+      {showGettingStarted && (
+        <GettingStartedCard
+          onCheck={runStandalonePreflight}
+          checking={preflightRunning || Boolean(modePending)}
+          notice={notice}
+          checks={preflightChecks}
+          onRetry={retryPreflight}
+        />
+      )}
       <section id="today-workbench" className="scroll-mt-6 rounded-2xl border border-card-border bg-card p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <h2 className="text-lg font-bold tracking-tight">今日求职行动</h2>
@@ -849,22 +915,17 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
             )
           })}
         </div>
-        {notice && <CompactNotice message={notice} />}
-        {preflightChecks.some(check => check.status !== 'pass') && (
+        {!showGettingStarted && notice && <CompactNotice message={notice} />}
+        {!showGettingStarted && preflightChecks.some(check => check.status !== 'pass') && (
           <PreflightPanel checks={preflightChecks} checking={Boolean(modePending) || preflightRunning} onRetry={retryPreflight} />
         )}
         {error && <CompactNotice message={error} danger />}
+        <CollectionSessionsPanel />
         {visibleTask && (
-          <div className="mt-3 rounded-3xl border border-card-border bg-surface p-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="text-sm font-black">任务运行状态</div>
-                <p className="mt-1 text-xs leading-5 text-muted">如果点击后浏览器没有反应，请先打开 BOSS 直聘并确认已登录；常见失败原因是 BOSS 未登录或 Chrome 调试连接不可用。</p>
-              </div>
+          <div className="mt-3 border-t border-card-border pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold">{visibleTask.label}</div>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full bg-secondary px-3 py-1 text-xs font-black text-primary">
-                {visibleTask.label}
-              </span>
               {activeTask && (
                 <Button
                   size="sm"
@@ -887,22 +948,40 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
               )}
             </div>
             </div>
-            <div className={`mt-3 rounded-2xl border px-4 py-3 ${taskStatusClass(visibleTask.status)}`}>
-              <div className="text-xs font-black text-primary">{taskStatusTitle(visibleTask.status)}</div>
-              <div className="mt-1 whitespace-pre-line text-lg font-black leading-7 text-foreground">{currentTaskStage(visibleTask)}</div>
-              <div className="mt-1 text-xs font-bold text-muted">任务状态：{taskStatusText(visibleTask.status)}</div>
-              {visibleTask.deadline_at && (
-                <p className="text-muted">自动截止：{new Date(visibleTask.deadline_at).toLocaleString('zh-CN', { hour12: false })}</p>
-              )}
-              {visibleTask.metrics && taskMetricItems.some(item => item.key in visibleTask.metrics!) && (
-                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-                  {taskMetricItems.filter(item => item.key in visibleTask.metrics!).map(item => (
-                    <div key={item.key} className="rounded-lg border border-card-border bg-card px-2 py-1.5">
-                      <div className="text-[10px] font-bold text-muted">{item.label}</div>
-                      <div className="text-sm font-bold text-foreground">{visibleTask.metrics?.[item.key] ?? 0}</div>
-                    </div>
-                  ))}
+            <div className={`mt-3 rounded-xl border px-3 py-2.5 ${taskStatusClass(visibleTask.status)}`}>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs" aria-label="任务状态摘要">
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="font-semibold text-foreground">{taskStatusTitle(visibleTask.status)}</span>
+                  <span className="text-muted">{taskStatusText(visibleTask.status)}</span>
                 </div>
+                <p className="min-w-0 flex-[1_1_12rem] truncate leading-5 text-foreground" title={currentTaskStage(visibleTask)}>{currentTaskStage(visibleTask).split('\n')[0]}</p>
+                {visibleTask.metrics && (
+                  <div className="flex max-w-full flex-wrap items-center gap-x-4 gap-y-1" aria-label="任务关键统计">
+                    {taskMetricItems.filter(item => ['ai_passed', 'send_success', 'greet_generated'].includes(item.key) && item.key in visibleTask.metrics!).map(item => (
+                      <span key={item.key} className="whitespace-nowrap text-muted">{item.label} <strong className="font-semibold tabular-nums text-foreground">{visibleTask.metrics?.[item.key]}</strong></span>
+                    ))}
+                    {taskMetricItems.filter(item => !item.key.startsWith('collect_') && item.key.endsWith('_failed') && Number(visibleTask.metrics?.[item.key]) > 0).map(item => (
+                      <span key={item.key} className="whitespace-nowrap text-danger">{item.label} {visibleTask.metrics?.[item.key]}</span>
+                    ))}
+                  </div>
+                )}
+                {visibleTask.deadline_at && <span className="text-muted">截止 {new Date(visibleTask.deadline_at).toLocaleString('zh-CN', { hour12: false })}</span>}
+              </div>
+              <TaskScoringProgress task={visibleTask} />
+              {(hasStageDetails || detailMetrics.length > 0) && (
+                <details className="group mt-2 border-t border-card-border/60 pt-2 text-xs">
+                  <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-muted hover:text-foreground [&::-webkit-details-marker]:hidden">
+                    <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" />任务详情
+                  </summary>
+                  {hasStageDetails && <p className="mt-2 whitespace-pre-line break-words leading-5 text-muted">{fullStage}</p>}
+                  {detailMetrics.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2" aria-label="任务详细统计">
+                      {detailMetrics.map(item => (
+                        <span key={item.key} className="text-muted">{item.label} <strong className="font-medium tabular-nums text-foreground">{visibleTask.metrics?.[item.key]}</strong></span>
+                      ))}
+                    </div>
+                  )}
+                </details>
               )}
               {Boolean(visibleTask.metrics?.greet_paused) && (
                 <div className="mt-2 rounded-xl border border-warning-border bg-warning-soft px-3 py-2 text-xs font-bold leading-5 text-warning-strong">
@@ -910,6 +989,15 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
                 </div>
               )}
             </div>
+            {visibleTask.progress?.session && <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-card-border pt-3 text-xs text-muted">
+              <span>会话截止 {new Date(visibleTask.progress.session.deadline_at).toLocaleString()}</span>
+              {visibleTask.progress.session.manual_pending_reason && <span className="text-warning">待处理：{visibleTask.progress.session.manual_pending_reason}</span>}
+              {activeTask && visibleTask.progress.session.phase === 'waiting_user' && <Button size="sm" variant="secondary" onClick={() => {
+                void fetch(`/api/collection/sessions/${visibleTask.progress?.session_id}/continue`, { method: 'POST' })
+                  .then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.error); setNotice('已请求继续，将重新检查登录、风控和额度。') })
+                  .catch(error => setNotice(error instanceof Error ? error.message : '继续失败'))
+              }}><RefreshCw className="mr-1 h-3.5 w-3.5" />处理后继续</Button>}
+            </div>}
             {visibleTask.progress?.platforms && <CollectionProgressPanel progress={visibleTask.progress} />}
             {visibleTask.error && visibleTaskError && (
               <div className="mt-3 rounded-2xl border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger">
@@ -1027,31 +1115,29 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
           <PipelineFlow />
         </section>
       )}
-      <section className="rounded-2xl border border-card-border bg-card px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold">HR 简历待办 <span className="ml-1 text-xs font-normal text-muted">{workbench.needs_resume.length ? `${workbench.needs_resume.length} 项待处理` : '暂无待办'}</span></h3>
-            {workbench.needs_resume.length > 0 && <p className="mt-0.5 text-xs text-muted">下载定制简历后，手动发给 HR。</p>}
+      <section className="rounded-xl border border-card-border bg-card px-3 py-2">
+        <details className="group">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 py-1 text-sm [&::-webkit-details-marker]:hidden">
+            <span className="font-semibold">HR 简历待办 <span className="ml-2 text-xs font-normal text-muted">{workbench.needs_resume.length ? `${workbench.needs_resume.length} 项待处理` : '暂无待办'}</span></span>
+            <ChevronDown className="h-4 w-4 shrink-0 text-muted transition-transform group-open:rotate-180" />
+          </summary>
+          <div className="mt-2 flex items-center justify-between gap-2 border-t border-card-border pt-2">
+            <p className="text-xs text-muted">下载后手动发给 HR，再标记已发送。</p>
+            <Button variant="ghost" size="sm" onClick={() => { window.location.href = '/monitor' }}>查看全部</Button>
           </div>
-          <Button variant="ghost" size="sm" onClick={() => { window.location.href = "/monitor" }}>查看全部</Button>
-        </div>
-        {workbench.needs_resume.length ? (
-          <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <div className="divide-y divide-card-border">
             {workbench.needs_resume.slice(0, 4).map(job => (
-              <div key={job.id} className="rounded-2xl border border-card-border bg-surface p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="font-black">{job.company}｜{job.title}</div>
-                  <span className="rounded-full bg-secondary px-2 py-1 text-[11px] font-black text-primary">待发简历</span>
-                </div>
-                <p className="mt-2 text-sm leading-6 text-muted">HR 已请求简历，系统已准备定制化简历下载入口。</p>
-                <div className="mt-3 flex gap-2">
-                  <Button size="sm" onClick={() => downloadResume(job)}><Download className="mr-2 h-4 w-4" />下载定制简历</Button>
+              <div key={job.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <span className="flex min-w-0 flex-wrap items-center gap-2 break-words text-sm"><span>{job.company}｜{job.title}</span><OutsourcingBadge job={job} /></span>
+                <div className="flex max-w-full flex-wrap items-center gap-1">
+                  <Button variant="ghost" size="sm" disabled={!job.url} onClick={() => window.open(job.url, '_blank', 'noopener,noreferrer')}><ExternalLink className="mr-1 h-3.5 w-3.5" />跳转岗位链接</Button>
+                  <Button variant="ghost" size="sm" onClick={() => downloadResume(job)}><Download className="mr-1 h-3.5 w-3.5" />下载简历</Button>
                   <Button variant="secondary" size="sm" onClick={() => markResumeSent(job)}>标记已发送</Button>
                 </div>
               </div>
             ))}
           </div>
-        ) : null}
+        </details>
       </section>
 
       {workbench.send_errors.length > 0 && (
@@ -1073,7 +1159,7 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
               <div key={job.id} className="rounded-2xl border border-danger-border bg-card p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <div className="font-black">{job.company}｜{job.title}</div>
+                    <div className="flex flex-wrap items-center gap-2 font-black"><span>{job.company}｜{job.title}</span><OutsourcingBadge job={job} /></div>
                     <div className="mt-1 text-xs text-danger">最近失败原因：{job.last_error || '发送失败，等待重试'}</div>
                   </div>
                   <span className="rounded-full bg-danger-soft px-2 py-1 text-[11px] font-black text-danger">发送失败</span>
@@ -1094,21 +1180,21 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
       )}
 
       {pendingGreetingJobs.length > 0 && (
-        <section className="rounded-3xl border border-primary/20 bg-secondary p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
+        <section className="rounded-xl border border-card-border bg-card p-3">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-lg font-black">待发送招呼语</h3>
-              <p className="mt-1 text-xs text-muted">先预览原文与优化建议。人工确认后的版本会锁定，不再被后台生成覆盖。</p>
+              <h3 className="text-sm font-semibold">待发送招呼语 <span className="ml-1 text-xs font-normal text-muted">{pendingGreetingJobs.length} 条</span></h3>
+              <p className="mt-1 text-xs text-muted">选择只保存版本，发送需另行确认。</p>
             </div>
             <div className="flex flex-wrap gap-2">
               {pendingGreetingReviewCount > 0 && (
-                <span className="rounded-full bg-warning-soft px-3 py-2 text-xs font-black text-warning">
+                <span className="rounded-full bg-warning-soft px-2 py-1 text-xs font-medium text-warning">
                   {pendingGreetingReviewCount} 个待选择
                 </span>
               )}
               <Button
                 size="sm"
-                disabled={reviewedGreetingJobs.length === 0 || reviewedGreetingJobs.some(job => sendingGreetingIds.has(job.id) || busyGreetingIds.has(job.id))}
+                disabled={reviewedGreetingJobs.length === 0 || reviewedGreetingJobs.some(job => sendingGreetingIds.has(job.id) || busyGreetingIds.has(job.id) || Boolean(job.greeting_activity))}
                 onClick={() => sendReadyGreetings(reviewedGreetingJobs.map(job => job.id))}
               >
                 发送已确认 {reviewedGreetingJobs.length} 个
@@ -1116,12 +1202,12 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
               <Button variant="secondary" size="sm" onClick={() => rejectSelectedJobs(pendingGreetingJobs.map(job => job.id))}>放弃全部</Button>
             </div>
           </div>
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <div className="divide-y divide-card-border border-t border-card-border">
             {pendingGreetingJobs.map(job => (
               <GreetingReviewCard
                 key={job.id}
                 job={job}
-                busy={sendingGreetingIds.has(job.id) || Boolean(activeTask && ['greet', 'deliver', 'full', 'monitor'].includes(activeTask.mode))}
+                busy={sendingGreetingIds.has(job.id) || Boolean(job.greeting_activity)}
                 onBusyChange={onGreetingBusyChange}
                 onSelect={(selection, greeting) => selectGreeting(job, selection, greeting)}
                 onSend={() => sendReadyGreetings([job.id])}
@@ -1169,6 +1255,7 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
               resultCount={filteredTodayJobs.length}
               totalCount={todayJobs.length}
               invalidSalary={hasInvalidSalaryRange(todayFilters)}
+              cityOptions={todayCityOptions}
             />
           </div>
         </details>
@@ -1207,29 +1294,79 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
   )
 }
 
+function collectionReasonLabel(reason = '') {
+  if (reason.includes('daily_detail_page_limit')) return '今日详情页次数已用完'
+  if (reason.includes('daily_platform_page_limit')) return '今日页面访问次数已用完'
+  if (reason.includes('daily_search_page_limit')) return '今日搜索页次数已用完'
+  return ''
+}
+
 function CollectionProgressPanel({ progress }: { progress: CollectionProgress }) {
+  const outcome = ({ running: '采集中', scoring: '正在评分', completed: '已完成', completed_with_shortage: '采集已结束，数量不足', completed_with_errors: '采集结束，有异常', failed: '采集失败', stopped: '已停止', cancelled: '已取消' } as Record<string, string>)[progress.outcome || ''] || '状态待确认'
+  const platforms = Object.entries(progress.platforms || {})
   return (
-    <div className="mt-3 rounded-2xl border border-primary/20 bg-secondary p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-sm font-black text-primary">多平台采集进度</div>
-        <div className="text-xs font-bold text-muted">{progress.outcome === 'running' ? '采集中' : progress.outcome === 'scoring' ? '正在自动评分' : progress.outcome || '已结束'}</div>
-      </div>
-      <div className="mt-3 grid gap-2 md:grid-cols-2">
-        {Object.entries(progress.platforms || {}).map(([platform, state]) => (
-          <div key={platform} className="rounded-xl border border-card-border bg-card p-3">
-            <div className="flex items-center justify-between text-sm font-black">
-              <span>{PLATFORM_LABELS[platform] || platform}</span>
-              <span>新增 {state.new}</span>
+    <details className="group mt-2 rounded-xl border border-card-border bg-card px-3 py-2 text-xs">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 [&::-webkit-details-marker]:hidden">
+        <span className="flex items-center gap-1.5 font-semibold"><ChevronDown className="h-3.5 w-3.5 text-muted transition-transform group-open:rotate-180" />采集详情</span>
+        <span className="text-muted">{outcome}</span>
+        {platforms.map(([platform, state]) => (
+          <span key={platform} className="text-muted">{PLATFORM_LABELS[platform] || platform} · 新增 {state.new || 0} 条
+            {collectionReasonLabel(`${state.reason_code || ''} ${state.message || ''}`) && <span className="ml-2 text-warning">{collectionReasonLabel(`${state.reason_code || ''} ${state.message || ''}`)}</span>}
+          </span>
+        ))}
+      </summary>
+      <div className="mt-2 divide-y divide-card-border border-t border-card-border">
+        {platforms.map(([platform, state]) => (
+          <div key={platform} className="py-2 leading-5">
+            <div className="flex flex-wrap justify-between gap-x-3">
+              <span className="font-medium">{PLATFORM_LABELS[platform] || platform}</span>
+              <span className="text-muted">{state.status === 'queued' ? '等待前序平台完成' : `${state.city || '城市未开始'} · ${state.keyword || '关键词未开始'} · 第 ${state.page || 0}/${state.max_pages || 0} 页`}</span>
             </div>
-            <div className="mt-1 text-xs text-muted">
-              {state.status === 'queued' ? '等待前序平台完成' : `${state.city || '城市未开始'} · ${state.keyword || '关键词未开始'} · 第 ${state.page || 0}/${state.max_pages || 0} 页`}
-            </div>
-            <div className="mt-1 text-xs text-muted">扫描 {state.seen || 0} · 重复 {state.duplicate || 0} · 过滤 {state.filtered || 0} · 解析失败 {state.parse_failed || 0} · 保存失败 {state.save_failed || 0}</div>
-            {(state.message || state.reason_code) && <div className="mt-1 text-xs font-bold text-primary">{state.message || state.reason_code}</div>}
+            <p className="text-muted">扫描 {state.seen || 0} · 新增 {state.new} · 重复 {state.duplicate || 0} · 过滤 {state.filtered || 0} · 解析失败 {state.parse_failed || 0} · 保存失败 {state.save_failed || 0}</p>
+            {platform === 'boss' && state.next_check_ms !== undefined && <p className="text-muted">本城新增 {state.city_new_total || 0} · 最近判定窗口 {state.last_window_new ?? '待检查'} · 下次检查剩余 {Math.max(0, Math.ceil(((state.next_check_ms || 0) - (state.city_elapsed_ms || 0)) / 1000))} 秒</p>}
+            {state.city_results && <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-muted">{Object.entries(state.city_results).map(([city, result]) => <span key={city}>{city}：新增 {result.new_total || 0} · {({ running: '采集中', completed_scope: '范围完成', low_yield: '低产切换', yielded_no_ids: '无新 ID 切换', partial: '部分完成', interrupted: '中断' } as Record<string, string>)[result.status] || result.status}</span>)}</div>}
+            {Number(state.filtered) > 0 && (
+              <details className="mt-2 rounded-lg border border-card-border bg-secondary/40 p-2" open>
+                <summary className="cursor-pointer font-medium">过滤记录 · {state.filtered} 条</summary>
+                <p className="mt-1 text-xs text-muted">每个平台保留本次采集最近 200 条记录；过滤岗位未进入岗位池。</p>
+                {state.filter_records?.length ? (
+                  <>
+                    <p className="text-xs text-muted">已保留 {state.filter_records.length} 条{state.filter_records.length < Number(state.filtered) ? '，其余记录未保留或来自旧版采集' : ''}</p>
+                    <ol tabIndex={0} aria-label={`${PLATFORM_LABELS[platform] || platform}过滤记录`} className="mt-2 max-h-60 space-y-2 overflow-y-auto overscroll-contain pr-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+                      {state.filter_records.map((record, index) => (
+                        <li key={`${record.source_job_id}-${index}`} className="rounded-md bg-card p-2">
+                          <p className="break-words font-medium">{record.title || '职位名称未提供'} · {record.company || '公司名称未提供'}</p>
+                          <p className="break-words text-muted">{record.reason}</p>
+                        </li>
+                      ))}
+                    </ol>
+                  </>
+                ) : <p className="mt-2 text-muted">本次采集未保存过滤明细，旧记录无法补回；新版本启动的采集会记录原因。</p>}
+              </details>
+            )}
+            {(Number(state.parse_failed || 0) + Number(state.save_failed || 0)) > 0 && (
+              <details open className="mt-2 rounded-lg border border-danger-border bg-danger-soft p-2">
+                <summary className="cursor-pointer font-medium text-danger">采集异常记录 · {(state.parse_failed || 0) + (state.save_failed || 0)} 次</summary>
+                <p className="mt-1 text-xs text-muted">每个平台保留本次采集最近 200 条异常；已保留 {state.error_records?.length || 0} 条。</p>
+                {state.error_records?.length ? (
+                  <ol tabIndex={0} aria-label={`${PLATFORM_LABELS[platform] || platform}采集异常记录`} className="mt-2 max-h-60 space-y-2 overflow-y-auto overscroll-contain pr-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+                    {state.error_records.map((record, index) => (
+                      <li key={index} className="rounded-md bg-card p-2">
+                        <p className="font-medium text-danger">{record.kind === 'save' ? '保存失败' : '解析失败'}</p>
+                        {record.title && <p className="break-words">{record.title}{record.company ? ` · ${record.company}` : ''}</p>}
+                        <p className="break-words text-muted">{[record.city, record.keyword, record.page ? `第 ${record.page} 页` : ''].filter(Boolean).join(' · ') || '未取得页面上下文'}</p>
+                        <p className="break-words">{record.reason}</p>
+                      </li>
+                    ))}
+                  </ol>
+                ) : <p className="mt-2 text-muted">本次采集未保存异常明细，旧记录无法补回。</p>}
+              </details>
+            )}
+            {(state.message || state.reason_code) && !state.filter_records?.some(record => record.reason === state.message) && !state.error_records?.some(record => record.reason === state.message) && <p className="mt-1 break-words text-muted">{state.message?.replace(/；本轮新增 \d+ 条，读取 \d+ 条，重复 \d+ 条，过滤 \d+ 条，解析失败 \d+ 条，保存失败 \d+ 条$/, '') || state.reason_code}</p>}
           </div>
         ))}
       </div>
-    </div>
+    </details>
   )
 }
 
@@ -1250,6 +1387,7 @@ function GreetingReviewCard({
   onReject: () => void
   onDetail: () => void
 }) {
+  const [expanded, setExpanded] = useState(false)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(job.greeting || '')
   const [saving, setSaving] = useState(false)
@@ -1285,90 +1423,107 @@ function GreetingReviewCard({
   }
 
   return (
-    <div className={`rounded-2xl border bg-card p-4 ${needsSelection ? 'border-warning-border' : 'border-primary/20'}`}>
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <div className="font-black">{job.company}｜{job.title}</div>
-          <div className="mt-1 text-xs text-muted">发送前确认最终使用的表达</div>
-        </div>
-        <span className={`rounded-full px-2 py-1 text-[11px] font-black ${needsSelection ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success'}`}>
-          {selectionLabel}
+    <div className="py-2.5">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={`greeting-review-${job.id}`}
+        aria-label={`${expanded ? '收起' : '展开'}招呼语：${job.company}｜${job.title}`}
+        disabled={editing || saving}
+        onClick={() => setExpanded(value => !value)}
+        className="w-full rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-default"
+      >
+        <span className="flex items-center gap-2">
+          <span className={`min-w-0 flex-1 text-sm font-medium ${expanded ? 'break-words' : 'truncate'}`}>{job.company}｜{job.title}</span>
+          <OutsourcingBadge job={job} />
+          <span className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${needsSelection ? 'bg-warning-soft text-warning' : 'text-muted'}`}>{selectionLabel}</span>
+          <ChevronDown className={`h-4 w-4 shrink-0 text-muted transition-transform ${expanded ? 'rotate-180' : ''}`} />
         </span>
-      </div>
-
-      {issues.length > 0 && (
-        <div className="mt-3 flex flex-wrap gap-1.5" aria-label="招呼语优化原因">
-          {issues.map(issue => (
-            <span key={issue} className="rounded-full bg-warning-soft px-2.5 py-1 text-[11px] font-bold text-warning">
-              {issue}
-            </span>
-          ))}
-        </div>
+        {!expanded && <span className="mt-1 block truncate text-xs leading-5 text-muted">{job.greeting || original || '展开查看招呼语'}</span>}
+      </button>
+      {job.greeting_activity && (
+        <p className="mt-1 text-xs text-muted" role="status">
+          {job.greeting_activity === 'sending' ? '这条正在发送，暂不可修改。'
+            : job.greeting_activity === 'generating' ? '这条正在生成，完成后即可选择。'
+              : '这条正在保存，请稍后。'}
+        </p>
       )}
+      {expanded && <div id={`greeting-review-${job.id}`}>
 
-      {hasPreview ? (
-        <div className="mt-3 grid gap-3 xl:grid-cols-2">
-          <div className={`rounded-xl border p-3 ${job.greeting_selection === 'original' || needsSelection ? 'border-card-border bg-surface' : 'border-card-border/70 bg-card'}`}>
-            <div className="text-[11px] font-black tracking-[0.12em] text-muted">原始版本</div>
-            <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">{original}</p>
-            <Button className="mt-3" variant="secondary" size="sm" disabled={saving || busy} onClick={() => void saveSelection('original')}>
-              保留原文
-            </Button>
+        {issues.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted" aria-label="招呼语优化原因">
+            {issues.map(issue => (
+              <span key={issue} className="leading-5">
+                {issue}
+              </span>
+            ))}
           </div>
-          <div className={`rounded-xl border p-3 ${job.greeting_selection === 'optimized' || job.greeting_selection === 'auto_optimized' ? 'border-primary/30 bg-surface-muted' : 'border-primary/20 bg-card'}`}>
-            <div className="flex items-center gap-1.5 text-[11px] font-black tracking-[0.12em] text-primary">
-              <Sparkles className="h-3.5 w-3.5" />优化预览
+        )}
+
+        {hasPreview ? (
+          <div className="mt-2 grid gap-2 md:grid-cols-2">
+            <div className={`rounded-xl border p-3 ${job.greeting_selection === 'original' || needsSelection ? 'border-card-border bg-surface' : 'border-card-border/70 bg-card'}`}>
+              <div className="text-[11px] font-semibold text-muted">原始版本</div>
+              <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-foreground">{original}</p>
+              <Button className="mt-3" variant="secondary" size="sm" disabled={saving || busy} onClick={() => void saveSelection('original')}>
+                保留原文
+              </Button>
             </div>
-            <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">{optimized}</p>
-            <Button className="mt-3" size="sm" disabled={saving || busy} onClick={() => void saveSelection('optimized')}>
-              采用优化版
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <div className="mt-3 rounded-xl border border-card-border bg-surface p-3">
-          <div className="text-[11px] font-black tracking-[0.12em] text-muted">当前版本</div>
-          <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">{job.greeting || '招呼语已生成，等待发送。'}</p>
-        </div>
-      )}
-
-      {hasPreview && !needsSelection && (
-        <div className="mt-3 rounded-xl border border-primary/30 bg-surface-muted p-3" aria-label="最终发送版本">
-          <div className="text-[11px] font-black tracking-[0.12em] text-primary">最终发送版本</div>
-          <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">{job.greeting}</p>
-        </div>
-      )}
-
-      {editing && (
-        <div className="mt-3 rounded-xl border border-card-border bg-surface p-3">
-          <label className="text-xs font-black text-foreground" htmlFor={`greeting-edit-${job.id}`}>手动编辑最终版本</label>
-          <textarea
-            id={`greeting-edit-${job.id}`}
-            value={draft}
-            maxLength={300}
-            onChange={event => setDraft(event.target.value)}
-            className="mt-2 min-h-28 w-full resize-y rounded-xl border border-card-border bg-card p-3 text-sm leading-6 outline-none focus:border-primary"
-          />
-          <div className="mt-2 flex items-center justify-between gap-3">
-            <span className="text-xs text-muted">{draft.length}/300</span>
-            <div className="flex gap-2">
-              <Button variant="secondary" size="sm" disabled={saving} onClick={() => setEditing(false)}>取消</Button>
-              <Button size="sm" disabled={saving || busy || !draft.trim()} onClick={() => void saveSelection('edited', draft)}>保存编辑版</Button>
+            <div className={`rounded-xl border p-3 ${job.greeting_selection === 'optimized' || job.greeting_selection === 'auto_optimized' ? 'border-primary/30 bg-surface-muted' : 'border-primary/20 bg-card'}`}>
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-primary">
+                <Sparkles className="h-3.5 w-3.5" />优化预览
+              </div>
+              <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-foreground">{optimized}</p>
+              <Button className="mt-3" size="sm" disabled={saving || busy} onClick={() => void saveSelection('optimized')}>
+                采用优化版
+              </Button>
             </div>
           </div>
+        ) : (
+          <div className="mt-3 rounded-xl border border-card-border bg-surface p-3">
+            <div className="text-[11px] font-semibold text-muted">当前版本</div>
+            <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-foreground">{job.greeting || '招呼语已生成，等待发送。'}</p>
+          </div>
+        )}
+
+        {hasPreview && !needsSelection && (
+          <div className="mt-3 rounded-xl border border-primary/30 bg-surface-muted p-3" aria-label="最终发送版本">
+            <div className="text-[11px] font-semibold text-primary">最终发送版本</div>
+            <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-foreground">{job.greeting}</p>
+          </div>
+        )}
+
+        {editing && (
+          <div className="mt-3 rounded-xl border border-card-border bg-surface p-3">
+            <label className="text-xs font-black text-foreground" htmlFor={`greeting-edit-${job.id}`}>手动编辑最终版本</label>
+            <textarea
+              id={`greeting-edit-${job.id}`}
+              value={draft}
+              maxLength={300}
+              onChange={event => setDraft(event.target.value)}
+              className="mt-2 min-h-28 w-full resize-y rounded-xl border border-card-border bg-card p-3 text-sm leading-6 outline-none focus:border-primary"
+            />
+            <div className="mt-2 flex items-center justify-between gap-3">
+              <span className="text-xs text-muted">{draft.length}/300</span>
+              <div className="flex gap-2">
+                <Button variant="secondary" size="sm" disabled={saving} onClick={() => setEditing(false)}>取消</Button>
+                <Button size="sm" disabled={saving || busy || !draft.trim()} onClick={() => void saveSelection('edited', draft)}>保存编辑版</Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {error && <p className="mt-3 rounded-lg bg-danger-soft px-3 py-2 text-xs font-bold text-danger">{error}</p>}
+
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button size="sm" disabled={needsSelection || editing || saving || busy} onClick={onSend}>发送招呼语</Button>
+          <Button variant="secondary" size="sm" disabled={saving || busy} onClick={() => { setDraft(job.greeting || original); setEditing(true) }}>
+            <Pencil className="mr-2 h-4 w-4" />手动编辑
+          </Button>
+          <Button variant="ghost" size="sm" onClick={onDetail}><Eye className="mr-2 h-4 w-4" />查看详情</Button>
+          <Button variant="ghost" size="sm" disabled={saving || busy} onClick={onReject}>放弃</Button>
         </div>
-      )}
-
-      {error && <p className="mt-3 rounded-lg bg-danger-soft px-3 py-2 text-xs font-bold text-danger">{error}</p>}
-
-      <div className="mt-3 flex flex-wrap gap-2">
-        <Button size="sm" disabled={needsSelection || editing || saving || busy} onClick={onSend}>发送招呼语</Button>
-        <Button variant="secondary" size="sm" disabled={saving || busy} onClick={() => { setDraft(job.greeting || original); setEditing(true) }}>
-          <Pencil className="mr-2 h-4 w-4" />手动编辑
-        </Button>
-        <Button variant="secondary" size="sm" onClick={onDetail}><Eye className="mr-2 h-4 w-4" />查看详情</Button>
-        <Button variant="secondary" size="sm" disabled={saving || busy} onClick={onReject}>放弃</Button>
-      </div>
+      </div>}
     </div>
   )
 }
@@ -1378,7 +1533,7 @@ function JobActionCard({ job, selected, onToggle, onDetail, onReject }: { job: J
     <div className={`rounded-2xl border p-4 ${selected ? 'border-primary bg-surface' : 'border-card-border bg-surface'}`}>
       <div className="flex items-start justify-between gap-3">
         <div>
-          <div className="font-black">{job.company}｜{job.title}</div>
+          <div className="flex flex-wrap items-center gap-2 font-black"><span>{job.company}｜{job.title}</span><OutsourcingBadge job={job} /></div>
           <div className="mt-1 text-xs text-muted">{jobSubtitle(job)}</div>
         </div>
         <input type="checkbox" checked={selected} onChange={onToggle} className="mt-1 h-4 w-4 accent-primary" />
@@ -1496,11 +1651,12 @@ function JobDetailModal({ job, onClose, onChanged }: { job: Job; onClose: () => 
         <div className="mb-4 flex items-start justify-between gap-4">
           <div>
             <div className="text-xs font-black tracking-[0.18em] text-primary">岗位详情</div>
-            <h3 className="mt-1 text-2xl font-black">{job.company}｜{job.title}</h3>
+            <h3 className="mt-1 flex flex-wrap items-center gap-2 text-2xl font-black"><span>{job.company}｜{job.title}</span><OutsourcingBadge job={job} /></h3>
             <p className="mt-1 text-sm text-muted">{job.salary || '薪资未填'} · {job.city || '城市未填'} · {getStatusLabel(job.status)}</p>
           </div>
           <Button variant="secondary" size="sm" onClick={onClose}>关闭</Button>
         </div>
+        <InterviewPreparation key={job.id} job={job} />
         <div className="grid gap-3 text-sm lg:grid-cols-2">
           <InfoBlock label="HR" value={[job.hr_name, job.hr_title].filter(Boolean).join(' · ') || '-'} />
           <InfoBlock label="招聘者活跃" value={job.hr_active || '活跃度未知'} />
@@ -1565,12 +1721,15 @@ function InfoBlock({ label, value }: { label: string; value: string }) {
   )
 }
 
-function JobsPoolView() {
+function JobsPoolView({ updateJobStatus }: { updateJobStatus: (jobId: string, status: string) => Promise<void> }) {
   const pageSize = 15
   const [page, setPage] = useState(0)
   const [filters, setFilters] = useState<JobFilters>({ ...EMPTY_JOB_FILTERS })
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [notice, setNotice] = useState('')
+  const [blockedCompanies, setBlockedCompanies] = useState<string[]>([])
+  const [blockingJobId, setBlockingJobId] = useState<string | null>(null)
+  const blockingCompanyRef = useRef(false)
   const [showRecycleBin, setShowRecycleBin] = useState(false)
   const [showScoreDialog, setShowScoreDialog] = useState(false)
   const [quickScoring, setQuickScoring] = useState(false)
@@ -1581,15 +1740,42 @@ function JobsPoolView() {
   const [recycleLoading, setRecycleLoading] = useState(false)
   const [permanentDeleteIds, setPermanentDeleteIds] = useState<string[]>([])
   const [permanentDeleteAcknowledged, setPermanentDeleteAcknowledged] = useState(false)
-  const { items, total, allTotal, loading, error, refresh: refreshJobs } = useJobSearch(filters, page, pageSize, sortBy, sortOrder)
-  const { workbench: deliveryWorkbench } = useDashboard('workbench')
+  const { items, total, allTotal, cityOptions, loading, error, lastRefreshedAt: jobsRefreshedAt, refresh: refreshJobs } = useJobSearch(filters, page, pageSize, sortBy, sortOrder)
+  const { workbench: deliveryWorkbench, error: progressError, refresh: refreshWorkbench } = useDashboard('workbench')
   const deliveryTask = deliveryWorkbench.task?.mode === 'deliver'
     ? deliveryWorkbench.task
     : deliveryWorkbench.last_task?.mode === 'deliver' ? deliveryWorkbench.last_task : null
 
   useEffect(() => {
+    const controller = new AbortController()
+    const loadBlockedCompanies = () => {
+      fetch('/api/agent/state', { cache: 'no-store', signal: controller.signal })
+        .then(async res => {
+          if (!res.ok) return
+          const data = await res.json()
+          if (!controller.signal.aborted && Array.isArray(data.preferences?.blocked_companies)) {
+            setBlockedCompanies(data.preferences.blocked_companies)
+          }
+        })
+        .catch(() => { /* 点击屏蔽时会重新读取，并显示读取错误。 */ })
+    }
+    loadBlockedCompanies()
+    const handleConfigSaved = () => {
+      loadBlockedCompanies()
+      setSelectedIds([])
+      setPage(0)
+      refreshJobs()
+    }
+    window.addEventListener('bosshunter-config-saved', handleConfigSaved)
+    return () => {
+      controller.abort()
+      window.removeEventListener('bosshunter-config-saved', handleConfigSaved)
+    }
+  }, [refreshJobs])
+
+  useEffect(() => {
     setPage(0)
-  }, [filters.query, filters.minScore, filters.salaryMin, filters.salaryMax, filters.status, filters.createdWithin, filters.hrActiveWithin, filters.sourcePlatform, filters.education, filters.recruitmentType])
+  }, [filters.query, filters.minScore, filters.salaryMin, filters.salaryMax, filters.status, filters.createdWithin, filters.hrActiveWithin, filters.sourcePlatform, filters.city, filters.education, filters.recruitmentType])
 
   const toggleSelected = (jobId: string) => {
     setSelectedIds(previous => previous.includes(jobId) ? previous.filter(id => id !== jobId) : [...previous, jobId])
@@ -1672,8 +1858,58 @@ function JobsPoolView() {
     }
   }
 
+  const blockCompany = async (job: Job) => {
+    const company = (job.company || '').trim()
+    if (!company || blockingCompanyRef.current) return
+    blockingCompanyRef.current = true
+    setBlockingJobId(job.id)
+    setNotice('正在读取屏蔽名单并准备配置预览…')
+    try {
+      const readRules = async (): Promise<string[]> => {
+        const res = await fetch('/api/agent/state', { cache: 'no-store' })
+        const data = await res.json()
+        const rules = data.preferences?.blocked_companies
+        if (!res.ok || !Array.isArray(rules) || !rules.every(rule => typeof rule === 'string')) {
+          throw new Error(data.error || '读取屏蔽名单失败，请重试。')
+        }
+        return rules
+      }
+      const current = await readRules()
+      setBlockedCompanies(current)
+      const existing = current.find(rule => rule.trim() && company.toLowerCase().includes(rule.trim().toLowerCase()))
+      if (existing) {
+        setSelectedIds([])
+        setPage(0)
+        refreshJobs()
+        setNotice(`“${company}”已被“${existing}”屏蔽。可在配置 → 个人信息 → 屏蔽公司中解除。`)
+        return
+      }
+      const preferences = { blocked_companies: [...current, company] }
+      await postJobAction('/api/agent/config/preview', { preferences })
+      if (!window.confirm(`配置预览\n新增屏蔽公司：${company}\n已有屏蔽规则：${current.join('、') || '无'}\n\n保存后，公司名包含“${company}”的岗位将从列表隐藏，并跳过后续采集和评分。岗位记录和投递状态保留。\n可在“配置 → 个人信息 → 屏蔽公司”中解除，解除后恢复显示。\n\n确认保存？`)) {
+        setNotice('已取消屏蔽，配置未修改。')
+        return
+      }
+      // 确认期间可能在其他页面修改了名单，避免用旧预览覆盖新规则。
+      const latest = await readRules()
+      if (JSON.stringify(latest) !== JSON.stringify(current)) {
+        setBlockedCompanies(latest)
+        throw new Error('屏蔽名单已变化，请重新点击“屏蔽公司”查看最新预览。')
+      }
+      const result = await postJobAction('/api/agent/config/apply', { preferences, confirm: true })
+      setBlockedCompanies(result.preferences.blocked_companies)
+      window.dispatchEvent(new Event('bosshunter-config-saved'))
+      setNotice(`已屏蔽“${company}”，匹配岗位已从列表隐藏，记录保留；解除屏蔽后恢复显示。`)
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : '屏蔽公司失败，请重试。')
+    } finally {
+      blockingCompanyRef.current = false
+      setBlockingJobId(null)
+    }
+  }
+
   const markManuallySent = async (job: Job) => {
-    if (job.source_platform !== 'zhilian' && job.source_platform !== '51job' && job.source_platform !== 'liepin') return
+    if (!isExternalPlatform(job.source_platform)) return
     const platformLabel = PLATFORM_LABELS[job.source_platform]
     if (!window.confirm(`请确认：你已经在${platformLabel}完成了这个岗位的投递。此操作只更新 BossHunter 本地记录，不会向平台发送任何内容。`)) return
     try {
@@ -1689,6 +1925,17 @@ function JobsPoolView() {
       )
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : '标记已发送失败')
+    }
+  }
+
+  const changeJobStatus = async (job: Job, status: string) => {
+    if (!window.confirm(`确认将“${job.company} ${job.title}”状态改为“${getStatusLabel(status)}”吗？`)) return
+    try {
+      await updateJobStatus(job.id, status)
+      refreshJobs()
+      setNotice('岗位状态已更新。')
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : '修改岗位状态失败')
     }
   }
 
@@ -1767,6 +2014,9 @@ function JobsPoolView() {
             created_within: filters.createdWithin,
             hr_active_within: filters.hrActiveWithin,
             source_platform: filters.sourcePlatform,
+            city: filters.city,
+            education: filters.education,
+            recruitment_type: filters.recruitmentType,
           } : {},
         }),
       })
@@ -1816,6 +2066,7 @@ function JobsPoolView() {
       return { ok: false, error: [data.error || '启动评分失败', checks].filter(Boolean).join('：') }
     }
     setNotice(`独立评分已启动，共 ${data.run?.remaining_job_ids?.length || 0} 个岗位。`)
+    await refreshWorkbench()
     return { ok: true }
   }
 
@@ -1883,6 +2134,7 @@ function JobsPoolView() {
         invalidSalary={hasInvalidSalaryRange(filters)}
         showStatus
         showSource
+        cityOptions={cityOptions}
       />
       <div className="mb-4 flex flex-wrap items-center gap-2 text-xs">
         <Button variant="secondary" size="sm" disabled={!items.length} onClick={toggleCurrentPage}>
@@ -1901,6 +2153,14 @@ function JobsPoolView() {
         <ExportMenu onExport={exportJobs} hasSelection={selectedIds.length > 0} hasFiltered={total > 0} />
       </div>
       {notice && <div className="mb-4 rounded-xl bg-secondary px-4 py-3 text-sm text-primary">{notice}</div>}
+      <div className="mb-4">
+        <TaskScoringProgress task={deliveryWorkbench.task || deliveryWorkbench.last_task} />
+        <p className="mt-2 text-xs text-muted">
+          岗位与评分进度每 5 秒自动刷新；每完成一个岗位后更新评分计数。
+          {jobsRefreshedAt && ` 岗位更新于 ${jobsRefreshedAt.toLocaleTimeString('zh-CN', { hour12: false })}`}
+        </p>
+        {progressError && <p role="alert" className="mt-2 text-xs text-danger">{progressError}</p>}
+      </div>
       {deliveryTask && (
         <div className="mb-4 rounded-2xl border border-card-border bg-surface p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1929,6 +2189,10 @@ function JobsPoolView() {
         onToggleSelected={toggleSelected}
         onSoftDelete={job => void softDelete([job.id])}
         onMarkManuallySent={job => void markManuallySent(job)}
+        onStatusChange={changeJobStatus}
+        onBlockCompany={job => void blockCompany(job)}
+        blockedCompanies={blockedCompanies}
+        blockingJobId={blockingJobId}
         loading={loading}
         sortBy={sortBy}
         sortOrder={sortOrder}

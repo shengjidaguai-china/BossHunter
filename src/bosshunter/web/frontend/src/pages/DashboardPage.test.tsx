@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import DashboardPage from './DashboardPage'
 import type { WorkbenchTask } from '@/hooks/useDashboard'
 
 let workbenchPayload: Record<string, unknown> = {}
 let stopResponse: () => Response = () => jsonResponse({})
+let preflightResponse: () => Response = () => jsonResponse({})
 
 function jsonResponse(body: unknown, ok = true) {
   return new Response(JSON.stringify(body), {
@@ -48,13 +49,134 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
   if (url.includes('/stop') && init?.method === 'POST') {
     return stopResponse()
   }
+  if (url.startsWith('/api/workbench/preflight')) {
+    return preflightResponse()
+  }
   return jsonResponse({})
 })
 
 describe('DashboardPage workbench task panel', () => {
+  it('shows scoring progress for standalone scoring even before the first job completes', async () => {
+    workbenchPayload = baseWorkbench({ task: buildTask({ mode: 'score', metrics: { ai_completed: 0, ai_total: 12 } }) })
+    render(<DashboardPage view="workbench" />)
+    expect((await screen.findByRole('progressbar', { name: 'AI 评分进度' })).getAttribute('aria-valuenow')).toBe('0')
+    expect(screen.getByText('已处理 0 / 12 · 0%')).toBeTruthy()
+  })
+
+  it('groups all collection counters with separate parsing and saving failure records', async () => {
+    workbenchPayload = baseWorkbench({ task: buildTask({ mode: 'full',
+      metrics: { collect_seen: 8, collect_new: 2, collect_parse_failed: 1, collect_save_failed: 1 },
+      progress: { outcome: 'running', platforms: { boss: {
+        status: 'running', new: 2, target: null, seen: 8, duplicate: 2, filtered: 2, parse_failed: 1, save_failed: 1,
+        message: '保存岗位失败：RuntimeError', error_records: [
+          { kind: 'parse', title: '', company: '', city: '深圳', keyword: 'AI', page: 2, reason: '列表缺少有效链接' },
+          { kind: 'save', title: '测试岗位', company: '测试公司', city: '深圳', keyword: 'AI', page: 2, reason: '保存岗位失败：RuntimeError' },
+        ],
+      } } },
+    }) })
+    render(<DashboardPage view="workbench" />)
+    fireEvent.click(await screen.findByText('采集详情'))
+    expect(within(screen.getByLabelText('任务状态摘要')).queryByText(/本轮扫描|本轮新增|保存失败/)).toBeNull()
+    expect(screen.getByText('扫描 8 · 新增 2 · 重复 2 · 过滤 2 · 解析失败 1 · 保存失败 1')).toBeTruthy()
+    const records = screen.getByRole('list', { name: 'BOSS 直聘采集异常记录' })
+    expect(records.classList.contains('max-h-60')).toBe(true)
+    expect(within(records).getByText('解析失败')).toBeTruthy()
+    expect(within(records).getByText('保存失败')).toBeTruthy()
+    expect(within(records).getByText('测试岗位 · 测试公司')).toBeTruthy()
+    expect(within(records).getAllByText('深圳 · AI · 第 2 页')).toHaveLength(2)
+    expect(screen.getAllByText('保存岗位失败：RuntimeError')).toHaveLength(1)
+  })
+
+  it('keeps scoring details and a collection warning that differs from filtering records', async () => {
+    workbenchPayload = baseWorkbench({ task: buildTask({ mode: 'full',
+      metrics: { ai_completed: 2, ai_total: 3, ai_passed: 1, ai_filtered: 1 },
+      progress: { outcome: 'scoring', platforms: { boss: {
+        status: 'completed_with_shortage', new: 3, target: null, filtered: 1,
+        message: '翻页未生效，已停止采集',
+        filter_records: [{ title: '岗位', company: '公司', source_job_id: '1', reason: '薪资低于要求' }],
+      } } },
+    }) })
+    render(<DashboardPage view="workbench" />)
+    fireEvent.click(await screen.findByText('任务详情'))
+    const metrics = screen.getByLabelText('任务详细统计')
+    expect(within(metrics).getByText('AI已完成')).toBeTruthy()
+    expect(within(metrics).getByText('AI总数')).toBeTruthy()
+    expect(within(metrics).getByText('AI过滤')).toBeTruthy()
+    expect(within(metrics).queryByText('AI通过')).toBeNull()
+    fireEvent.click(screen.getByText('采集详情'))
+    expect(screen.getByText('翻页未生效，已停止采集')).toBeTruthy()
+    expect(screen.getByText('薪资低于要求')).toBeTruthy()
+  })
+
+  it('shows bounded filtering details for a finished task without exposing job descriptions', async () => {
+    workbenchPayload = baseWorkbench({ last_task: buildTask({ mode: 'full', status: 'completed',
+      progress: { outcome: 'completed_with_shortage', platforms: { boss: {
+        status: 'completed', new: 0, target: null, filtered: 201, message: '薪资低于硬性要求: 10K < 12K',
+        filter_records: [{ title: '测试岗位', company: '测试公司', source_job_id: 'filtered-1', reason: '薪资低于硬性要求: 10K < 12K' }],
+      } } },
+    }) })
+    render(<DashboardPage view="workbench" />)
+    fireEvent.click(await screen.findByText('采集详情'))
+    const records = screen.getByRole('list', { name: 'BOSS 直聘过滤记录' })
+    expect(records.classList.contains('max-h-60')).toBe(true)
+    expect(records.classList.contains('overflow-y-auto')).toBe(true)
+    expect(records.tabIndex).toBe(0)
+    expect(within(records).getByText('测试岗位 · 测试公司')).toBeTruthy()
+    expect(screen.getAllByText('薪资低于硬性要求: 10K < 12K')).toHaveLength(1)
+    expect(screen.getByText('已保留 1 条，其余记录未保留或来自旧版采集')).toBeTruthy()
+    expect(screen.getByText('过滤记录 · 201 条')).toBeTruthy()
+    fireEvent.click(screen.getByText('过滤记录 · 201 条'))
+    expect(records.closest('details')?.open).toBe(false)
+  })
+
+  it.each([false, true])('keeps collection statistics in their proper scope (multiple platforms: %s)', async multiple => {
+    const state = { status: 'running', new: 32, seen: 42, target: null, filtered: 9,
+      city: '深圳', keyword: 'AI', page: 3, max_pages: 6,
+      message: 'BOSS 本轮搜索已结束；本轮新增 32 条，读取 42 条，重复 0 条，过滤 9 条，解析失败 0 条，保存失败 0 条' }
+    workbenchPayload = baseWorkbench({ task: buildTask({ mode: 'full', logs: ['开始采集岗位'],
+      metrics: { collect_seen: 42, collect_new: 32, collect_filtered: 9 },
+      progress: { outcome: 'running', platforms: multiple ? { boss: state, zhilian: state } : { boss: state } },
+    }) })
+    render(<DashboardPage view="workbench" />)
+    await screen.findByLabelText('任务状态摘要')
+    expect(screen.queryByText('任务详情')).toBeNull()
+    expect(screen.queryByText('浏览器无反应时，请检查 BOSS 登录状态和 Chrome 连接。')).toBeNull()
+    const details = screen.getByText('采集详情').closest('details')!
+    expect(details.open).toBe(false)
+    expect(within(details.querySelector('summary')!).getAllByText(/新增 32 条/)).toHaveLength(multiple ? 2 : 1)
+    fireEvent.click(screen.getByText('采集详情'))
+    expect(details.open).toBe(true)
+    expect(within(details).getAllByText('BOSS 本轮搜索已结束')).toHaveLength(multiple ? 2 : 1)
+    expect(within(details).queryAllByText(/扫描 42 · 新增 32/)).toHaveLength(multiple ? 2 : 1)
+    expect(within(details).getAllByText(/过滤 9/)).toHaveLength(multiple ? 2 : 1)
+  })
+
+  it('keeps failed checks visible and reports success after retry without starting a task', async () => {
+    preflightResponse = () => jsonResponse({
+      ok: false,
+      checks: [{ id: 'chrome_connection', title: 'Chrome 远程调试', status: 'error', message: 'Chrome 未连接', detail: '' }],
+    })
+    render(<DashboardPage view="workbench" />)
+    fireEvent.click(await screen.findByRole('button', { name: '全流程预检' }))
+    const panel = await screen.findByRole('region', { name: '启动检查结果' })
+    fireEvent.click(within(panel).getByRole('button', { name: '重新检查' }))
+    await waitFor(() => expect(screen.queryByText('正在重新检查运行环境...')).toBeNull())
+    expect(screen.getByRole('region', { name: '启动检查结果' })).toBeTruthy()
+    expect(screen.queryByText('全流程预检通过，可以开始任务。')).toBeNull()
+
+    preflightResponse = () => jsonResponse({ ok: true, checks: [
+      { id: 'chrome_connection', title: 'Chrome 远程调试', status: 'pass', message: 'Chrome 已连接', detail: '' },
+    ] })
+    fireEvent.click(within(panel).getByRole('button', { name: '重新检查' }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('全流程预检通过，可以开始任务。'))
+    expect(screen.queryByRole('region', { name: '启动检查结果' })).toBeNull()
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/start'))).toBe(false)
+  })
+
   beforeEach(() => {
     workbenchPayload = baseWorkbench()
     stopResponse = () => jsonResponse({})
+    preflightResponse = () => jsonResponse({})
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockClear()
   })
@@ -62,6 +184,45 @@ describe('DashboardPage workbench task panel', () => {
   afterEach(() => {
     cleanup()
     vi.unstubAllGlobals()
+  })
+
+  it('starts an interactive guide from an empty workbench and reuses preflight', async () => {
+    render(<DashboardPage view="workbench" />)
+
+    const guide = await screen.findByRole('region', { name: '开始使用' })
+    expect(within(guide).getByRole('link', { name: /连接 Chrome/ }).getAttribute('href')).toContain('QUICKSTART.md')
+    expect(within(guide).getByText(/单独采集且关闭自动评分时/)).toBeTruthy()
+    const started = vi.fn()
+    window.addEventListener('bosshunter:start-onboarding', started, { once: true })
+    fireEvent.click(within(guide).getByRole('button', { name: '开始交互引导' }))
+    expect(started).toHaveBeenCalledOnce()
+
+    fireEvent.click(within(guide).getByRole('button', { name: '检查准备情况' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/workbench/preflight?mode=full'))
+  })
+
+  it('does not keep the getting started card above the workbench after jobs have been collected', async () => {
+    workbenchPayload = baseWorkbench({ funnel: { collected: 2 } })
+    render(<DashboardPage view="workbench" />)
+
+    expect(await screen.findByRole('heading', { name: '今日求职行动' })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: '开始使用' })).toBeNull()
+  })
+
+  it('shows setup check failures next to the getting started steps', async () => {
+    preflightResponse = () => jsonResponse({
+      ok: false,
+      checks: [{
+        id: 'resume', title: '简历文件', status: 'error', message: '尚未配置有效简历',
+        detail: '打开“配置 → 个人信息”，上传简历。', action: 'config',
+      }],
+    })
+    render(<DashboardPage view="workbench" />)
+
+    const guide = await screen.findByRole('region', { name: '开始使用' })
+    fireEvent.click(within(guide).getByRole('button', { name: '检查准备情况' }))
+    const results = await within(guide).findByRole('region', { name: '启动检查结果' })
+    expect(within(results).getByRole('status').textContent).toContain('尚未配置有效简历')
   })
 
   it('shows per-job greet progress from task logs', async () => {
@@ -72,10 +233,27 @@ describe('DashboardPage workbench task panel', () => {
       }),
     })
     render(<DashboardPage view="workbench" />)
-    expect(await screen.findByText('生成招呼语 (2/3)：字节跳动｜后端工程师')).toBeTruthy()
+    expect(within(await screen.findByLabelText('任务状态摘要')).getByText('生成招呼语 (2/3)：字节跳动｜后端工程师')).toBeTruthy()
   })
 
-  it('shows the latest greeting queue progress directly and preserves line breaks', async () => {
+  it('keeps outsourcing evidence visible before greeting review and sending', async () => {
+    workbenchPayload = baseWorkbench({ pending_greetings: [{
+      id: 'outsourcing-preview', company: '合成供应商', title: '测试岗位', status: 'ready',
+      greeting: '原始招呼语', greeting_original: '原始招呼语', greeting_optimized: '优化招呼语',
+      greeting_selection: 'pending', greeting_style_issues: ['表达可以更简洁'],
+      outsourcing_level: 'confirmed', outsourcing_matches: ['合成供应商'],
+    }] })
+    render(<DashboardPage view="workbench" />)
+    const toggle = await screen.findByRole('button', { name: '展开招呼语：合成供应商｜测试岗位' })
+    expect(within(toggle).getByLabelText('外包；命中：合成供应商')).toBeTruthy()
+    fireEvent.click(toggle)
+    expect(screen.getByLabelText('外包；命中：合成供应商')).toBeTruthy()
+    expect(screen.getByText('表达可以更简洁')).toBeTruthy()
+    expect((screen.getByRole('button', { name: '发送招呼语' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: '采用优化版' })).toBeTruthy()
+  })
+
+  it('shows the latest queue summary and preserves full progress in expandable details', async () => {
     const latestProgress = '招呼语进度：2/3\n成功 1，失败 1，待处理 1'
     workbenchPayload = baseWorkbench({
       task: buildTask({
@@ -85,8 +263,10 @@ describe('DashboardPage workbench task panel', () => {
       }),
     })
     render(<DashboardPage view="workbench" />)
-    const progress = await screen.findByText(latestProgress, { normalizer: text => text })
-    expect(screen.getByText('任务运行状态')).toBeTruthy()
+    const summary = await screen.findByLabelText('任务状态摘要')
+    expect(within(summary).getByText('招呼语进度：2/3')).toBeTruthy()
+    fireEvent.click(screen.getByText('任务详情'))
+    const progress = screen.getByText(latestProgress, { normalizer: text => text })
     expect(progress.textContent).toBe(latestProgress)
     expect(progress.classList.contains('whitespace-pre-line')).toBe(true)
     expect(progress.closest('details:not([open]), [hidden], [aria-hidden="true"]')).toBeNull()
@@ -161,6 +341,7 @@ describe('DashboardPage workbench task panel', () => {
       greeting_reviewed_at: '2026-09-09 12:00:00',
     }] })
     render(<DashboardPage view="workbench" />)
+    fireEvent.click(await screen.findByRole('button', { name: '展开招呼语：测试公司｜测试岗位' }))
     const finalVersion = await screen.findByLabelText('最终发送版本')
     expect(within(finalVersion).getByText('手动修改后最终发送的文字')).toBeTruthy()
     expect(screen.getByText('AI 原始候选')).toBeTruthy()
@@ -175,6 +356,7 @@ describe('DashboardPage workbench task panel', () => {
     }
     workbenchPayload = baseWorkbench({ pending_greetings: [job] })
     render(<DashboardPage view="workbench" />)
+    fireEvent.click(await screen.findByRole('button', { name: '展开招呼语：测试公司｜测试岗位' }))
     fireEvent.click(await screen.findByRole('button', { name: '手动编辑' }))
     const send = screen.getByRole('button', { name: '发送招呼语' }) as HTMLButtonElement
     const batchSend = screen.getByRole('button', { name: '发送已确认 1 个' }) as HTMLButtonElement
@@ -192,6 +374,84 @@ describe('DashboardPage workbench task panel', () => {
     await waitFor(() => expect(send.disabled).toBe(false))
     expect(batchSend.disabled).toBe(false)
     expect(within(screen.getByLabelText('最终发送版本')).getByText(saved.greeting)).toBeTruthy()
+  })
+
+  it('keeps candidates collapsed and prevents sending before a version is chosen', async () => {
+    workbenchPayload = baseWorkbench({ pending_greetings: [{
+      id: 'pending-preview', company: '测试公司', title: '测试岗位', status: 'ready',
+      greeting: '待确认原文', greeting_original: '待确认原文',
+      greeting_optimized: '优化候选', greeting_selection: 'pending',
+    }] })
+    render(<DashboardPage view="workbench" />)
+    const toggle = await screen.findByRole('button', { name: '展开招呼语：测试公司｜测试岗位' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('优化候选')).toBeNull()
+    expect(screen.queryByRole('button', { name: '发送招呼语' })).toBeNull()
+    expect((screen.getByRole('button', { name: '发送已确认 0 个' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(toggle)
+    expect(screen.getByText('优化候选')).toBeTruthy()
+    expect((screen.getByRole('button', { name: '发送招呼语' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: '保留原文' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '收起招呼语：测试公司｜测试岗位' }))
+    expect(screen.queryByText('优化候选')).toBeNull()
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+  })
+
+  it.each(['full', 'monitor', 'greet', 'deliver'] as const)('allows version selection during an unrelated %s task without stopping or sending', async (mode) => {
+    const job = {
+      id: 'editable-preview', company: '测试公司', title: '测试岗位', status: 'ready',
+      greeting: '待确认原文', greeting_original: '待确认原文',
+      greeting_optimized: '优化候选', greeting_selection: 'pending',
+    }
+    workbenchPayload = baseWorkbench({ task: buildTask({ mode }), pending_greetings: [job] })
+    render(<DashboardPage view="workbench" />)
+    fireEvent.click(await screen.findByRole('button', { name: '展开招呼语：测试公司｜测试岗位' }))
+    expect((screen.getByRole('button', { name: '保留原文' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: '手动编辑' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: '发送招呼语' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '采用优化版' }))
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST').length).toBe(1))
+    const posts = fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')
+    expect(String(posts[0][0])).toBe('/api/jobs/editable-preview/greeting-selection')
+    expect(JSON.parse(String(posts[0][1]?.body))).toEqual({ selection: 'optimized', greeting: '', confirmed: true })
+    expect(screen.queryByRole('button', { name: '停止任务后选择' })).toBeNull()
+  })
+
+  it.each(['sending', 'generating'] as const)('locks only the greeting currently %s and explains why', async (activity) => {
+    const job = {
+      id: 'busy-preview', company: '当前公司', title: '测试岗位', status: 'ready',
+      greeting: '原文', greeting_original: '原文', greeting_optimized: '候选', greeting_selection: 'pending',
+    }
+    workbenchPayload = baseWorkbench({ task: buildTask({ mode: 'full' }), pending_greetings: [
+      { ...job, greeting_activity: activity }, { ...job, id: 'free-preview', company: '其他公司' },
+    ] })
+    render(<DashboardPage view="workbench" />)
+    fireEvent.click(await screen.findByRole('button', { name: '展开招呼语：当前公司｜测试岗位' }))
+    expect((screen.getByRole('button', { name: '保留原文' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText(activity === 'sending' ? '这条正在发送，暂不可修改。' : '这条正在生成，完成后即可选择。')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '收起招呼语：当前公司｜测试岗位' }))
+    fireEvent.click(screen.getByRole('button', { name: '展开招呼语：其他公司｜测试岗位' }))
+    expect((screen.getByRole('button', { name: '保留原文' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: '手动编辑' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('summarizes collection limits while keeping full diagnostics in closed details', async () => {
+    workbenchPayload = baseWorkbench({ task: buildTask({
+      mode: 'full', metrics: { collect_seen: 327, collect_new: 150, collect_parse_failed: 0, collect_save_failed: 2 },
+      progress: { outcome: 'completed_with_shortage', platforms: { boss: {
+        status: 'completed', new: 150, target: null, seen: 327,
+        reason_code: 'safety_limit', message: 'BOSS 采集已达安全上限：daily_detail_page_limit；读取 327 条',
+      } } },
+    }) })
+    render(<DashboardPage view="workbench" />)
+    const reason = await screen.findByText('今日详情页次数已用完')
+    expect(reason.closest('details')?.open).toBe(false)
+    expect(screen.getByText('采集已结束，数量不足')).toBeTruthy()
+    expect(screen.queryByText('completed_with_shortage')).toBeNull()
+    const metrics = screen.getByLabelText('任务关键统计')
+    expect(within(metrics).queryByText('保存失败 2')).toBeNull()
+    expect(within(metrics).queryByText('解析失败')).toBeNull()
+    expect(screen.queryByText('任务详情')).toBeNull()
   })
 
 })
@@ -250,6 +510,58 @@ describe('DashboardPage scoring dialog confirm behaviour', () => {
     fireEvent.click(screen.getByText('确认开始评分'))
     expect((await screen.findAllByText('独立评分已启动，共 3 个岗位。')).length).toBeGreaterThan(0)
     await waitFor(() => expect(screen.queryByText('确认开始评分')).toBeNull())
+  })
+
+  it('keeps the progress visible in the jobs pool after the scoring dialog closes', async () => {
+    stubDashboardFetch({
+      '/api/scoring/start': () => {
+        workbenchPayload = baseWorkbench({ task: buildTask({ mode: 'score', metrics: { ai_total: 3, ai_completed: 0 } }) })
+        return jsonResponse({ run: { remaining_job_ids: ['a', 'b', 'c'] } })
+      },
+    })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await openScoringDialog()
+    fireEvent.click(screen.getByText('确认开始评分'))
+    await waitFor(() => expect(screen.queryByText('确认开始评分')).toBeNull())
+    expect((await screen.findByRole('progressbar', { name: 'AI 评分进度' })).getAttribute('aria-valuenow')).toBe('0')
+  })
+
+  it('refreshes progress, job scores and counts without losing the selection or requiring a page reload', async () => {
+    vi.useFakeTimers()
+    try {
+      let completed = 0
+      const job = { id: 'live-job', company: '测试公司', title: '测试岗位', city: '上海', score: 0, status: 'pending', salary: '20-30K', created_at: '' }
+      const normalFetch = stubDashboardFetch()
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.startsWith('/api/jobs/search')) return jsonResponse({
+          items: [{ ...job, score: completed ? 88 : 0, status: completed ? 'scored' : 'pending' }],
+          total: completed ? 1 : 2, all_total: 2,
+        })
+        if (url === '/api/workbench') return jsonResponse(baseWorkbench({
+          task: completed === 2 ? null : buildTask({ mode: 'score', metrics: { ai_completed: completed, ai_total: 2 } }),
+          last_task: completed === 2 ? buildTask({ mode: 'score', status: 'completed', metrics: { ai_completed: 2, ai_total: 2 } }) : null,
+        }))
+        return normalFetch(input, init)
+      }))
+      await act(async () => { render(<DashboardPage view="jobs" />) })
+      fireEvent.click(screen.getByRole('checkbox', { name: '选择 测试公司 测试岗位' }))
+      expect(screen.getByText('筛选结果 2 / 总数 2')).toBeTruthy()
+      completed = 1
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      expect(screen.getByRole('progressbar', { name: 'AI 评分进度' }).getAttribute('aria-valuenow')).toBe('50')
+      expect(screen.getByText('88')).toBeTruthy()
+      expect(screen.getByText('筛选结果 1 / 总数 2')).toBeTruthy()
+      expect((screen.getByRole('checkbox', { name: '选择 测试公司 测试岗位' }) as HTMLInputElement).checked).toBe(true)
+      expect(screen.queryByText('加载中…')).toBeNull()
+      completed = 2
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      expect(screen.getByRole('progressbar', { name: 'AI 评分进度' }).getAttribute('aria-valuenow')).toBe('100')
+      expect(screen.getByText('本轮 AI 评分 · 本轮处理完毕')).toBeTruthy()
+    } finally {
+      cleanup()
+      vi.useRealTimers()
+    }
   })
 
   it('keeps the scoring dialog open and shows the failure inside it when the scoring start fails', async () => {

@@ -29,6 +29,27 @@ def _job(job_id: str, hr_name: str | None = None) -> dict:
 
 
 class MonitorThrottleTests(unittest.TestCase):
+    def test_workbench_monitor_checks_page_under_its_own_browser_lock(self):
+        from bosshunter.executor import monitor
+        from bosshunter.web.tasks import WorkbenchTaskRunner
+
+        def check_page(task, config):
+            config["_workbench_stop_event"] = task.stop_requested
+            self.assertTrue(monitor._wait_for_page_or_stop("chat-target", config))
+
+        runner = WorkbenchTaskRunner({"monitor": check_page})
+        with tempfile.TemporaryDirectory() as lock_key, \
+             patch("bosshunter.browser.ownership.get_runtime_url", return_value=lock_key), \
+             patch("bosshunter.browser.ensure_runtime", return_value=True), \
+             patch("bosshunter.browser.RuntimeClient") as client:
+            client.return_value.info.return_value = {"ready": "complete"}
+            runner.start("monitor", {"throttle": {"send_windows": []}})
+            runner.wait(timeout=5)
+
+        task = runner.status()["last_task"]
+        self.assertEqual(task["status"], "completed", task["error"])
+        client.return_value.info.assert_called_once_with("chat-target")
+
     def test_boss_operation_multiplier_applies_to_monitor_cycle_wait(self):
         from bosshunter.executor import monitor
 
@@ -388,7 +409,7 @@ class MonitorIdempotencyAndLimitTests(unittest.TestCase):
         self.assertEqual(later_action, "auto_replied")
         self.assertEqual(auto_reply_count, 2)
         generate_reply.assert_called_once()
-        send_message.assert_called_once_with("later-target", "第二轮自动回复")
+        send_message.assert_called_once_with("later-target", "第二轮自动回复", config)
 
     def test_chat_list_skips_same_pending_before_opening_and_caps_new_items(self):
         from bosshunter.executor import monitor

@@ -1,5 +1,6 @@
 import json
 import tempfile
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from unittest import TestCase
@@ -14,6 +15,8 @@ from bosshunter.collection.platforms.boss import (
     JS_DETECT_COLLECTION_RISK,
     JS_EXTRACT_DETAIL,
     JS_EXTRACT_LIST,
+    JS_SEARCH_READY,
+    JS_VERIFY_SEARCH_PAGE,
     SEARCH_URL,
     BossBrowser,
     BossCollector,
@@ -50,7 +53,7 @@ class BossCollectorUnitTests(TestCase):
         self.assertIsNone(BossCollector.resolve_city_code("未知城市", request))
 
     def test_search_url_format(self):
-        self.assertIn("zhipin.com", SEARCH_URL)
+        self.assertIn("zhipin.com/web/geek/jobs?", SEARCH_URL)
         self.assertIn("{keyword}", SEARCH_URL)
         self.assertIn("{city_code}", SEARCH_URL)
 
@@ -64,12 +67,18 @@ class BossCollectorUnitTests(TestCase):
             "industry": ["100001", "100002"],
         }))
 
-        self.assertEqual(query["jobType"], ["0"])
+        self.assertEqual(query["jobType"], ["1901"])
         self.assertEqual(query["experience"], ["102,104"])
         self.assertEqual(query["degree"], ["203"])
         self.assertEqual(query["scale"], ["303"])
         self.assertEqual(query["salary"], ["405"])
         self.assertEqual(query["industry"], ["100001,100002"])
+
+    def test_job_types_use_boss_search_codes(self):
+        for label, code in (("全职", "1901"), ("兼职", "1903"), ("实习", "1902")):
+            with self.subTest(label=label):
+                query = parse_qs(build_boss_filter_query({"job_type": [label]}))
+                self.assertEqual(query, {"jobType": [code]})
 
     def test_boss_filters_reject_unknown_labels_and_query_injection(self):
         normalized = normalize_boss_search_filters({
@@ -113,8 +122,12 @@ class BossCollectorCollectionTests(TestCase):
                 return risk_raw
             if script == JS_EXTRACT_LIST:
                 return json.dumps(list_jobs)
+            if script == JS_SEARCH_READY:
+                return True
             if script == JS_EXTRACT_DETAIL:
                 return json.dumps(detail)
+            if script == JS_VERIFY_SEARCH_PAGE:
+                return json.dumps({"ready": True, "reason": "structure_present"})
             return "{}"
 
         return BossBrowser(
@@ -168,6 +181,20 @@ class BossCollectorCollectionTests(TestCase):
         self.assertEqual(result.status, "blocked")
         self.assertEqual(result.reason_code, "captcha")
 
+    def test_blocked_risk_stops_collection(self):
+        browser = self._make_browser(risk="blocked")
+        hooks, _ = self._make_hooks()
+        result = BossCollector(
+            browser=browser,
+            throttle_factory=lambda **_kw: self._make_throttle(),
+            randint=lambda _a, _b: 5,
+        ).collect(
+            PlatformCollectionRequest("boss", ["AI"], ["北京"], {"北京": "101010100"}, max_pages=1),
+            hooks,
+        )
+        self.assertEqual(result.status, "blocked")
+        self.assertEqual(result.reason_code, "blocked")
+
     def test_rate_limit_risk_stops_collection(self):
         browser = self._make_browser(risk="rate_limit")
         hooks, _ = self._make_hooks()
@@ -193,8 +220,98 @@ class BossCollectorCollectionTests(TestCase):
             hooks,
         )
         self.assertEqual(result.status, "completed_with_shortage")
-        self.assertEqual(result.reason_code, "no_jobs_extracted")
+        self.assertEqual(result.reason_code, "no_jobs_for_search")
         self.assertNotIn("已采集完毕", result.message)
+
+    def test_confirmed_empty_keyword_continues_searching_the_same_city(self):
+        browser = self._make_browser(
+            list_jobs=[{"title": "算法工程师", "url": "/job_detail/match.html"}],
+            detail={"title": "算法工程师", "company": "测试公司", "jd": "负责开发"},
+        )
+        original_evaluate = browser.evaluate
+        url = ""
+        searches = []
+
+        def navigate(_target, next_url):
+            nonlocal url
+            url = next_url.replace("/web/geek/job?", "/web/geek/jobs?")
+            if "/web/geek/jobs?" in url:
+                searches.append(parse_qs(urlparse(url).query)["query"][0])
+            return True
+
+        def evaluate(target, script):
+            if searches == ["empty search"]:
+                if script == JS_EXTRACT_LIST:
+                    return "[]"
+                if script == JS_VERIFY_SEARCH_PAGE:
+                    return {"ready": True, "reason": "confirmed_empty_search", "url": url}
+            return original_evaluate(target, script)
+
+        browser.new_tab = lambda first_url, **_kw: navigate("tab-1", first_url) and "tab-1"
+        browser.navigate = navigate
+        browser.evaluate = evaluate
+        checkpoint = MagicMock()
+        hooks, collected = self._make_hooks()
+        hooks.on_page_complete = checkpoint
+        result = BossCollector(
+            browser=browser, sleep=lambda _: None,
+            throttle_factory=lambda **_: self._make_throttle(),
+        ).collect(
+            PlatformCollectionRequest("boss", ["empty search", "算法"], ["北京"], {"北京": "101010100"}, max_pages=1),
+            hooks,
+        )
+
+        self.assertEqual(result.status, "completed", result.message)
+        self.assertEqual(searches, ["empty search", "算法"])
+        self.assertEqual([job.source_job_id for job in collected], ["match"])
+        self.assertEqual([call.args for call in checkpoint.call_args_list], [("北京", "empty search", 1), ("北京", "算法", 1)])
+
+    def test_empty_marker_for_different_search_does_not_complete_keyword(self):
+        browser = self._make_browser()
+        original_evaluate = browser.evaluate
+        browser.evaluate = lambda target, script: (
+            {"ready": True, "reason": "confirmed_empty_search",
+             "url": SEARCH_URL.format(keyword="other", city_code="101010100")}
+            if script == JS_VERIFY_SEARCH_PAGE else original_evaluate(target, script)
+        )
+        hooks, _ = self._make_hooks()
+        hooks.on_page_complete = MagicMock()
+        result = BossCollector(browser=browser, sleep=lambda _: None).collect(
+            PlatformCollectionRequest("boss", ["AI"], ["北京"], {"北京": "101010100"}, max_pages=1),
+            hooks,
+        )
+        self.assertEqual(result.reason_code, "list_load_unconfirmed")
+        hooks.on_page_complete.assert_not_called()
+
+    def test_cdp_empty_shell_page_reports_distinct_reason(self):
+        risk_raw = json.dumps({"risk": None})
+        def evaluate(_target, script):
+            if script == JS_DETECT_COLLECTION_RISK:
+                return risk_raw
+            if script == JS_EXTRACT_LIST:
+                return json.dumps([])
+            if script == JS_VERIFY_SEARCH_PAGE:
+                return json.dumps({"ready": False, "reason": "generic_shell_title"})
+            return "{}"
+        browser = BossBrowser(
+            new_tab=lambda url, **_kw: "tab-1",
+            close_tab=lambda _t: True,
+            evaluate=evaluate,
+            navigate=lambda _t, _u: True,
+            scroll=lambda *_a, **_kw: True,
+            wait_for_load=lambda *_a, **_kw: True,
+        )
+        hooks, _ = self._make_hooks()
+        result = BossCollector(
+            browser=browser,
+            throttle_factory=lambda **_kw: self._make_throttle(),
+        ).collect(
+            PlatformCollectionRequest("boss", ["AI"], ["北京"], {"北京": "101010100"}, max_pages=1),
+            hooks,
+        )
+        self.assertEqual(result.status, "completed_with_shortage")
+        self.assertEqual(result.reason_code, "cdp_empty_shell")
+        self.assertIn("CDP", result.message)
 
     def test_collection_extracts_candidates(self):
         list_jobs = [
@@ -345,7 +462,7 @@ class BossFreshSearchTests(TestCase):
 
         def navigate(_target, url):
             current["url"] = url
-            if "/web/geek/job?" in url:
+            if "/web/geek/jobs?" in url:
                 query = parse_qs(urlparse(url).query)
                 current["search"] = (query["query"][0], int(query.get("page", [1])[0]))
                 searches.append(current["search"])
@@ -420,7 +537,7 @@ class BossFreshSearchTests(TestCase):
                 browser = self._make_browser(list_jobs=[self._job()])
                 current_page = {"value": 1}
                 def remember_page(url):
-                    if "/web/geek/job?" in url:
+                    if "/web/geek/jobs?" in url:
                         current_page["value"] = int(parse_qs(urlparse(url).query).get("page", [1])[0])
                 original_evaluate = browser.evaluate
                 browser.evaluate = lambda target, script: (
@@ -489,7 +606,7 @@ class BossFreshSearchTests(TestCase):
             self.assertEqual(second["platforms"]["boss"]["duplicate"], 3)
             self.assertEqual(conn.execute("SELECT count(*) FROM jobs").fetchone()[0], 2)
             urls = [call.args[0] for call in browser.new_tab.call_args_list]
-            urls += [call.args[1] for call in browser.navigate.call_args_list if "/web/geek/job?" in call.args[1]]
+            urls += [call.args[1] for call in browser.navigate.call_args_list if "/web/geek/jobs?" in call.args[1]]
             searches = [parse_qs(urlparse(url).query) for url in urls]
             for keyword in ("AI", "产品"):
                 for page in ("1",):
@@ -503,9 +620,7 @@ class BossFreshSearchTests(TestCase):
 
     def test_empty_or_failed_search_is_not_checkpointed(self):
         for raw in ("[]", None, "not-json", '[{"title": "missing URL"}]'):
-            with self.subTest(raw=raw), tempfile.TemporaryDirectory() as tmp:
-                conn = get_db(Path(tmp) / "jobs.db")
-                self.addCleanup(conn.close)
+            with self.subTest(raw=raw), tempfile.TemporaryDirectory() as tmp, closing(get_db(Path(tmp) / "jobs.db")) as conn:
                 browser = self._make_browser()
                 original_evaluate = browser.evaluate
                 browser.evaluate = lambda target, script: (
@@ -518,7 +633,9 @@ class BossFreshSearchTests(TestCase):
                 ).collect(
                     PlatformCollectionRequest("boss", ["AI"], ["北京"], {}, max_pages=1), hooks,
                 )
-                self.assertEqual(result.status, "completed_with_shortage")
+                self.assertEqual(result.status, "failed" if raw == "[]" else "completed_with_shortage")
+                if raw == "[]":
+                    self.assertEqual(result.reason_code, "list_load_unconfirmed")
                 self.assertEqual(collected, [])
                 self.assertEqual(get_collected_combos(conn, "boss"), set())
                 self.assertEqual(get_page_progress(conn, "boss", "北京", "AI"), 0)
@@ -557,6 +674,8 @@ class BossFreshSearchTests(TestCase):
                 return json.dumps(list_jobs)
             if script == JS_EXTRACT_DETAIL:
                 return json.dumps(detail)
+            if script == JS_VERIFY_SEARCH_PAGE:
+                return json.dumps({"ready": True, "reason": "structure_present"})
             return "{}"
 
         return BossBrowser(
@@ -617,6 +736,13 @@ class BossEdgeCaseTests(TestCase):
         result = _wait_or_stop(None, 0.5, sleep=slept.append)
         self.assertFalse(result)
         self.assertEqual(slept, [0.5])
+
+    def test_wait_or_stop_clamps_negative_seconds(self):
+        from bosshunter.collection.platforms.boss import _wait_or_stop
+        slept = []
+        result = _wait_or_stop(None, -0.5, sleep=slept.append)
+        self.assertFalse(result)
+        self.assertEqual(slept, [0.0])
 
     def test_positive_int_invalid_returns_default(self):
         from bosshunter.collection.platforms.boss import _positive_int
@@ -737,3 +863,97 @@ class BossEdgeCaseTests(TestCase):
         )
         self.assertEqual(result.status, "stopped")
         self.assertEqual(result.reason_code, "user_stopped")
+
+
+class BossDetailScriptTests(TestCase):
+    def test_detail_script_reads_hr_card_before_company_attr(self):
+        """HR name and status live in .job-boss-info; .boss-info-attr only has company and title."""
+        from bosshunter.collection.platforms.boss import JS_EXTRACT_DETAIL
+
+        self.assertIn(".job-boss-info", JS_EXTRACT_DETAIL)
+        self.assertIn(".boss-online-tag", JS_EXTRACT_DETAIL)
+        self.assertIn("boss-active-time", JS_EXTRACT_DETAIL)
+        self.assertLess(JS_EXTRACT_DETAIL.index("const bossCard"), JS_EXTRACT_DETAIL.index("const bossAttr"))
+
+    def test_activity_pattern_is_shared_by_extraction_and_name_cleanup(self):
+        from bosshunter.collection.platforms.boss import HR_ACTIVE_PATTERN, JS_EXTRACT_DETAIL
+
+        self.assertNotIn("__HR_ACTIVE_PATTERN__", JS_EXTRACT_DETAIL)
+        self.assertEqual(JS_EXTRACT_DETAIL.count(HR_ACTIVE_PATTERN), 2)
+
+    def test_activity_pattern_covers_every_card_label(self):
+        import re
+
+        from bosshunter.collection.platforms.boss import HR_ACTIVE_PATTERN
+
+        labels = [
+            "在线", "刚刚活跃", "今日活跃", "本周活跃", "本月活跃", "半年前活跃",
+            "3日内活跃", "3天内活跃", "两天内活跃", "2周内活跃", "二周内活跃", "2月内活跃", "3个月内活跃", "十天内活跃",
+        ]
+        for label in labels:
+            with self.subTest(label=label):
+                self.assertIsNotNone(re.fullmatch(HR_ACTIVE_PATTERN, label))
+
+    def _run_detail_script(self, *, name_text, name_children="", card_text, active_node="", online_tag=""):
+        """Run JS_EXTRACT_DETAIL in node against a hand-built BOSS HR card (same node shape as the page)."""
+        import json
+        import shutil
+        import subprocess
+
+        from bosshunter.collection.platforms.boss import JS_EXTRACT_DETAIL
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        harness = """
+const [script, cfg] = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const textNode = (t) => ({nodeType: 3, textContent: t});
+const nameNode = {firstChild: textNode(cfg.nameText), textContent: cfg.nameText + cfg.nameChildren};
+const bossCard = {innerText: cfg.cardText, querySelector: (s) => (s === '.name' ? nameNode : null)};
+const bossAttr = {innerText: '某公司 · 招聘者', querySelector: () => null};
+const nodes = {
+  '.job-boss-info': bossCard,
+  '.boss-info-attr': bossAttr,
+  '.boss-active-time': cfg.activeNode ? {textContent: cfg.activeNode} : null,
+  '.boss-online-tag': cfg.onlineTag ? {textContent: cfg.onlineTag} : null,
+};
+const document = {
+  title: 'x_某公司招聘',
+  querySelector: (s) => nodes[s] || null,
+  querySelectorAll: () => [],
+};
+const window = {location: {pathname: '/job_detail/x.html'}};
+console.log(eval(script));
+"""
+        payload = json.dumps([JS_EXTRACT_DETAIL, {
+            "nameText": name_text, "nameChildren": name_children, "cardText": card_text,
+            "activeNode": active_node, "onlineTag": online_tag,
+        }])
+        proc = subprocess.run([node, "-e", harness], input=payload, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_multi_day_activity_labels_reach_hr_active(self):
+        for label in ["3日内活跃", "3天内活跃", "两天内活跃", "2周内活跃", "2月内活跃", "3个月内活跃", "半年前活跃"]:
+            with self.subTest(label=label):
+                info = self._run_detail_script(
+                    name_text="张经理", name_children=label, card_text=f"张经理{label}\n招聘者",
+                )
+                self.assertEqual(info["hr_active"], label)
+                self.assertEqual(info["hr_name"], "张经理")
+                self.assertEqual(info["hr_title"], "招聘者")
+
+    def test_online_tag_and_active_time_node_are_preferred(self):
+        info = self._run_detail_script(
+            name_text="陈雪莉", name_children="在线", card_text="陈雪莉在线\nhrbp", online_tag="在线",
+        )
+        self.assertEqual(info["hr_active"], "在线")
+        info = self._run_detail_script(
+            name_text="李女士", card_text="李女士\nHR", active_node="本周活跃",
+        )
+        self.assertEqual(info["hr_active"], "本周活跃")
+
+    def test_card_without_status_leaves_hr_active_empty(self):
+        info = self._run_detail_script(name_text="冯先生", card_text="冯先生\nHR")
+        self.assertEqual(info["hr_active"], "")
+        self.assertEqual(info["hr_name"], "冯先生")

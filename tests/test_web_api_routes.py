@@ -1,5 +1,7 @@
+import csv
 import io
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -37,6 +39,7 @@ from threading import Event, Lock
 
 from bosshunter.scoring_run_store import create_scoring_run, get_scoring_run, update_scoring_run
 from bosshunter.collection_run_store import create_collection_run, update_collection_run
+from bosshunter.collection_session_store import create_session, get_session
 from bosshunter.web.tasks import TaskAlreadyRunningError, WorkbenchTask, WorkbenchTaskRunner
 
 # datetime.UTC 自 Python 3.11 才提供，而 pyproject.toml 声明支持 >=3.10
@@ -82,6 +85,22 @@ def _agent_score() -> dict:
 
 
 class WebApiRouteTests(unittest.TestCase):
+    def test_send_window_save_reload_and_invalid_update_does_not_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+            windows = ["14:00-16:00", "09:00-12:00"]
+            status, _, body = self._request("/api/config", "POST", {"throttle": {"send_windows": windows}})
+            self.assertTrue(status.startswith("200"), body)
+            status, _, body = self._request("/api/config")
+            self.assertEqual(json.loads(body)["throttle"]["send_windows"], windows)
+            original = server.CONFIG_PATH.read_bytes()
+            for invalid in (None, "09:00-16:00", ["bad"], ["09:00-12:00", "11:00-16:00"]):
+                with self.subTest(invalid=invalid):
+                    status, _, body = self._request("/api/config", "POST", {"throttle": {"send_windows": invalid}})
+                    self.assertTrue(status.startswith("400"), body)
+                    self.assertIn("error", json.loads(body))
+                    self.assertEqual(server.CONFIG_PATH.read_bytes(), original)
+
     def setUp(self):
         # Arrange
         self.original_base_dir = server.BASE_DIR
@@ -89,6 +108,101 @@ class WebApiRouteTests(unittest.TestCase):
     def tearDown(self):
         # Cleanup
         server.set_base_dir(self.original_base_dir)
+
+    def test_outsourcing_rules_refresh_old_jobs_in_every_review_api(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, {**_job("outsourcing-review"), "company": "测试供应商"})
+                update_job_score(db, "outsourcing-review", 85, "synthetic score")
+                update_job_status(db, "outsourcing-review", "ready")
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+            paths = {
+                "/api/jobs": lambda payload: payload[0],
+                "/api/jobs/search": lambda payload: payload["items"][0],
+                "/api/jobs/outsourcing-review": lambda payload: payload,
+                "/api/workbench": lambda payload: payload["pending_confirmation"][0],
+            }
+            versions = []
+            for enabled, expected in ((True, "confirmed"), (False, "clean")):
+                (base_dir / "config.yaml").write_text(yaml.safe_dump({
+                    "outsourcing_rules": {"companies_user": ["测试供应商"], "enabled": enabled},
+                }), encoding="utf-8")
+                for path, get_record in paths.items():
+                    with self.subTest(enabled=enabled, path=path):
+                        status, _, body = self._request(path)
+                        self.assertTrue(status.startswith("200"), body)
+                        record = get_record(json.loads(body))
+                        self.assertEqual(record["outsourcing_level"], expected)
+                        self.assertEqual(record["outsourcing_confirmed"], enabled)
+                        self.assertIsInstance(record["outsourcing_matches"], list)
+                        self.assertEqual(record["status"], "ready")
+                versions.append(record["outsourcing_rules_version"])
+            self.assertNotEqual(*versions)
+
+    def test_bad_outsourcing_json_cannot_break_job_api(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("malformed-outsourcing"))
+                server.set_base_dir(base_dir)
+                for raw in ("1", "null", "{}", '[{"keyword":{}}]'):
+                    db.execute("UPDATE jobs SET outsourcing_matches=?,outsourcing_layers=?", (raw, raw))
+                    db.commit()
+                    status, _, body = self._request("/api/jobs/malformed-outsourcing")
+                    self.assertTrue(status.startswith("200"), body)
+                    record = json.loads(body)
+                    self.assertEqual(record["outsourcing_matches"], [])
+                    self.assertEqual(record["outsourcing_layers"], [])
+            finally:
+                db.close()
+
+    def test_outsourcing_and_greeting_metadata_coexist_across_review_apis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, {**_job("outsourcing-greeting"), "company": "中软国际有限公司"})
+                update_job_status(db, "outsourcing-greeting", "ready")
+                save_generated_greeting_preview(
+                    db, "outsourcing-greeting", original="原始招呼语", optimized="优化招呼语",
+                    style_issues=["表达可以更简洁"], selected_greeting="原始招呼语", selection="pending",
+                )
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+            paths = {
+                "/api/jobs": lambda payload: payload[0],
+                "/api/jobs/search": lambda payload: payload["items"][0],
+                "/api/jobs/outsourcing-greeting": lambda payload: payload,
+                "/api/workbench": lambda payload: payload["pending_greetings"][0],
+            }
+            with server.greeting_activity.claim("outsourcing-greeting", "editing"):
+                for path, get_record in paths.items():
+                    with self.subTest(path=path):
+                        status, _, body = self._request(path)
+                        self.assertTrue(status.startswith("200"), body)
+                        record = get_record(json.loads(body))
+                        self.assertEqual(record["outsourcing_level"], "confirmed")
+                        self.assertIs(record["outsourcing_confirmed"], True)
+                        self.assertIsInstance(record["outsourcing_matches"], list)
+                        self.assertEqual(record["greeting_style_issues"], ["表达可以更简洁"])
+                        self.assertEqual(record["greeting_activity"], "editing")
+                        self.assertEqual(record["greeting_selection"], "pending")
+            status, _, body = self._request(
+                "/api/jobs/outsourcing-greeting/greeting-selection", method="POST",
+                json_body={"selection": "optimized", "confirmed": True},
+            )
+            self.assertTrue(status.startswith("200"), body)
+            record = json.loads(body)
+            self.assertEqual(record["outsourcing_level"], "confirmed")
+            self.assertIsInstance(record["outsourcing_matches"], list)
+            self.assertEqual(record["greeting_selection"], "optimized")
+            self.assertEqual(record["greeting_style_issues"], ["表达可以更简洁"])
 
     def _request(self, path: str, method: str = "GET", json_body: dict | None = None, environ_overrides=None):
         if "?" in path:
@@ -134,6 +248,27 @@ class WebApiRouteTests(unittest.TestCase):
             if close:
                 close()
         return status_headers["status"], status_headers["headers"], body
+
+    def test_fixed_greeting_settings_validate_and_persist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+            server._write_config({"profile": {"greeting_preference": "不要问问题"}})
+            before = server.CONFIG_PATH.read_bytes()
+            for fixed in ("", "   ", "字" * 301, 123):
+                status, _, body = self._request("/api/config", "POST", {
+                    "profile": {"ai_greeting_enabled": False, "fixed_greeting": fixed},
+                })
+                self.assertTrue(status.startswith("400"), body)
+                self.assertEqual(server.CONFIG_PATH.read_bytes(), before)
+            status, _, body = self._request("/api/config", "POST", {
+                "profile": {"ai_greeting_enabled": False, "fixed_greeting": "您好，我想了解这个岗位。", "greeting_preference": "不要问问题"},
+            })
+            self.assertTrue(status.startswith("200"), body)
+            status, _, body = self._request("/api/config")
+            profile = json.loads(body)["profile"]
+            self.assertFalse(profile["ai_greeting_enabled"])
+            self.assertEqual(profile["fixed_greeting"], "您好，我想了解这个岗位。")
+            self.assertEqual(profile["greeting_preference"], "不要问问题")
 
     def test_model_list_uses_draft_settings_and_preserves_saved_config(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {}, clear=True):
@@ -299,6 +434,30 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertEqual(payload["preferences"]["cities"], ["杭州"])
         self.assertNotIn("private-agent-key", apply_body)
 
+    @unittest.skipUnless(os.name == "nt", "Windows sharing semantics")
+    def test_agent_block_company_save_recovers_from_windows_reader(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            config_path = base_dir / "config.yaml"
+            config_path.write_text("profile:\n  blocked_companies: []\n", encoding="utf-8")
+            server.set_base_dir(base_dir)
+            request = {"preferences": {"blocked_companies": ["Test Company"]}}
+            status, _, body = self._request("/api/agent/config/preview", "POST", request)
+            self.assertTrue(status.startswith("200"), body)
+            self.assertEqual(yaml.safe_load(config_path.read_text())["profile"]["blocked_companies"], [])
+
+            with config_path.open(encoding="utf-8") as reader:
+                with patch("bosshunter.config.time.sleep", side_effect=lambda _: reader.close()) as wait:
+                    status, _, body = self._request(
+                        "/api/agent/config/apply", "POST", {**request, "confirm": True}
+                    )
+                wait.assert_called_once()
+
+            self.assertTrue(status.startswith("200"), body)
+            self.assertTrue(json.loads(body)["success"])
+            self.assertEqual(yaml.safe_load(config_path.read_text())["profile"]["blocked_companies"], ["Test Company"])
+            self.assertEqual(list(base_dir.glob("*.tmp")), [])
+
     def test_agent_onboarding_uses_local_preferences_not_platform_history(self):
         with tempfile.TemporaryDirectory() as tmp:
             base_dir = Path(tmp)
@@ -391,7 +550,7 @@ class WebApiRouteTests(unittest.TestCase):
                 yaml.safe_dump({
                     "profile": {"resume_path": str(resume_path)},
                     "search": {"keywords": ["AI engineer"], "cities": ["Shanghai"]},
-                    "platforms": {"boss": {"enabled": True, "search": {"keywords": ["AI engineer"], "cities": ["Shanghai"]}}},
+                    "platforms": {"boss": {"enabled": True, "search": {"keywords": ["AI engineer"], "cities": ["Shanghai"], "city_codes": {"Shanghai": "101020100"}}}},
                     "ai": {"api_key": "private-agent-key"},
                 }, allow_unicode=True),
                 encoding="utf-8",
@@ -412,6 +571,67 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertEqual(start.call_args.args[0], "full")
         self.assertTrue(start.call_args.args[1]["_collection_options"]["auto_score"])
         self.assertTrue(start.call_args.args[1]["_agent_workflow"])
+
+    def test_continuous_collection_rejected_in_full_workflow(self):
+        options = {"platform_order": ["boss"], "platforms": {"boss": {
+            "keywords": ["AI"], "cities": ["北京"]}}, "continuous_collection": {"enabled": True}}
+        with patch.object(server, "load_config", return_value={}), patch.object(server.task_runner, "start") as start:
+            status, _, body = self._request("/api/workbench/task", "POST", {"mode": "full", "options": options})
+        self.assertTrue(status.startswith("400"), body)
+        self.assertIn("持续采集不能用于完整流程", json.loads(body)["error"])
+        start.assert_not_called()
+
+    def test_mixed_valid_cities_and_legacy_region_pass_preflight_and_start(self):
+        config = {"search": {"keywords": ["AI"], "cities": ["深圳", "浙江", "杭州"]}}
+        options = {"platform_order": ["boss"], "platforms": {"boss": config["search"]}, "auto_score": False}
+        with (
+            patch.object(server, "load_config", return_value=config),
+            patch("bosshunter.web.preflight.check_browser_connection", return_value=[]),
+            patch.object(server, "_write_config"),
+            patch.object(server.task_runner, "start", return_value={"id": "local-test", "status": "running"}) as start,
+        ):
+            status, _, body = self._request("/api/workbench/preflight", "POST", {"mode": "collect", "options": options})
+            self.assertTrue(status.startswith("200"), body)
+            preflight = json.loads(body)
+            self.assertTrue(preflight["ok"], body)
+            self.assertTrue(any(check["status"] == "warning" and "浙江" in check["message"] for check in preflight["checks"]))
+            status, _, body = self._request("/api/workbench/task", "POST", {"mode": "collect", "options": options})
+            self.assertTrue(status.startswith("200"), body)
+        boss = start.call_args.args[1]["_collection_options"]["platforms"]["boss"]
+        self.assertEqual(boss["cities"], ["深圳", "浙江", "杭州"])
+        self.assertNotIn("浙江", boss["city_codes"])
+
+    def test_session_stop_and_failure_are_reflected_in_outer_task(self):
+        for status in ("stopped", "failed"):
+            with self.subTest(status=status):
+                result = {"id": "night", "status": status, "state": {"reason_code": "user_stopped" if status == "stopped" else "session_error"}, "collected_job_ids": []}
+                task = WorkbenchTask(id="task", mode="collect", label="采集")
+                with patch("bosshunter.collection.session.CollectionSession") as session:
+                    session.return_value.run.return_value = result
+                    if status == "failed":
+                        with self.assertRaisesRegex(RuntimeError, "session_error"):
+                            server._execute_collect(task, {"_collection_options": {"continuous_collection": {"enabled": True}}})
+                    else:
+                        server._execute_collect(task, {"_collection_options": {"continuous_collection": {"enabled": True}}})
+                        self.assertTrue(task.stop_requested.is_set())
+
+    def test_session_history_and_actions_survive_worker_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+            path = Path(tmp) / "data" / "bosshunter.db"
+            state = {"owner": "worker", "phase": "waiting_user", "status": "running"}
+            create_session(path, "night", {}, state)
+            status, _, body = self._request("/api/collection/sessions")
+            self.assertTrue(status.startswith("200"), body)
+            self.assertEqual(json.loads(body)[0]["id"], "night")
+            for action in ("continue", "stop"):
+                status, _, body = self._request(f"/api/collection/sessions/night/{action}", "POST", {})
+                self.assertTrue(status.startswith("200"), body)
+            saved = get_session(path, "night")["state"]
+            self.assertTrue(saved["stop_requested"])
+            self.assertEqual(saved["continue_version"], 1)
+            status, _, _ = self._request("/api/collection/sessions/night/invalid", "POST", {})
+            self.assertTrue(status.startswith("400"))
 
     def test_agent_local_guard_rejects_remote_rebinding_and_cross_origin(self):
         denied = [
@@ -761,25 +981,69 @@ class WebApiRouteTests(unittest.TestCase):
                 })
                 self.assertTrue(invalid.startswith("400"))
 
+    def test_existing_activity_limits_survive_unrelated_edits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+            for days in (7, 400):
+                server.CONFIG_PATH.write_text(f'profile:\n  hr_active_max_days: "{days}"\n')
+                status, _, body = self._request("/api/config")
+                self.assertTrue(status.startswith("200"), status)
+                profile = json.loads(body)["profile"]
+                self.assertEqual(profile["hr_active_max_days"], days)
+                profile["hr_active_keep_unknown"] = False
+                status, _, _ = self._request("/api/config", "POST", {"profile": profile})
+                self.assertTrue(status.startswith("200"), status)
+                profile["hr_active_max_days"] = 401
+                status, _, _ = self._request("/api/config", "POST", {"profile": profile})
+                self.assertTrue(status.startswith("400"), status)
+
     def test_hr_activity_config_round_trip_and_invalid_values(self):
         with tempfile.TemporaryDirectory() as tmp:
             server.set_base_dir(Path(tmp))
             status, _, _ = self._request("/api/config", "POST", {"profile": {
-                "hr_active_within_days": 7, "hr_active_keep_unknown": False,
+                "hr_active_max_days": 7, "hr_active_keep_unknown": False,
             }})
             self.assertTrue(status.startswith("200"), status)
             status, _, body = self._request("/api/config")
-            self.assertEqual(json.loads(body)["profile"]["hr_active_within_days"], 7)
+            self.assertEqual(json.loads(body)["profile"]["hr_active_max_days"], 7)
             self.assertFalse(json.loads(body)["profile"]["hr_active_keep_unknown"])
             for profile in [
-                {"hr_active_within_days": -1}, {"hr_active_within_days": 3.5},
-                {"hr_active_within_days": True}, {"hr_active_keep_unknown": "false"},
+                {"hr_active_max_days": -1}, {"hr_active_max_days": 3.5},
+                {"hr_active_max_days": True}, {"hr_active_keep_unknown": "false"},
             ]:
                 with self.subTest(profile=profile):
                     status, _, _ = self._request("/api/config", "POST", {"profile": profile})
                     self.assertTrue(status.startswith("400"))
             _, _, body = self._request("/api/config")
-            self.assertEqual(json.loads(body)["profile"]["hr_active_within_days"], 7)
+            self.assertEqual(json.loads(body)["profile"]["hr_active_max_days"], 7)
+
+    def test_activity_window_counts_today_as_one_of_the_requested_days(self):
+        today = datetime.now(UTC).date()
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+            db = get_db(server.DATA_DIR / "bosshunter.db")
+            try:
+                for offset in range(-7, 2):
+                    day = today + timedelta(days=offset)
+                    job_id = day.isoformat()
+                    insert_job(db, _job(job_id))
+                    db.execute(
+                        "INSERT INTO history (job_id, action, created_at) VALUES (?, 'sent', ?)",
+                        (job_id, f"{day} 00:00:00"),
+                    )
+                db.commit()
+            finally:
+                db.close()
+
+            for days, expected_days in ((7, 7), (1, 1), (0, 1), (-1, 0)):
+                with self.subTest(days=days):
+                    status, _, body = self._request(f"/api/activity?days={days}")
+                    self.assertTrue(status.startswith("200"), body)
+                    expected = [
+                        {"day": (today - timedelta(days=i)).isoformat(), "action": "sent", "cnt": 1}
+                        for i in range(expected_days)
+                    ]
+                    self.assertEqual(json.loads(body), expected)
 
     def test_job_search_filters_keyword_score_salary_and_status(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -825,6 +1089,267 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertEqual(payload["all_total"], 4)
         self.assertEqual(payload["limit"], 15)
         self.assertEqual(payload["offset"], 0)
+
+    def test_job_search_handles_multi_platform_salaries_and_safe_city_filters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                samples = [
+                    ("zhilian-yuan", "zhilian", "8000-15000元", "北京·朝阳区"),
+                    ("job51-wan", "51job", "8千-1.2万", "上海·浦东新区"),
+                    ("yupao-wan", "yupao", "1.5-2万/月", "深圳"),
+                    ("annual", "51job", "24-30万/年", "杭州"),
+                    ("daily-k", "boss", "1.5k/天", "北京"),
+                    ("low-yuan", "zhilian", "5000-7000元", "北京"),
+                ]
+                for job_id, platform, salary, city in samples:
+                    job = _job(job_id)
+                    job.update({"source_platform": platform, "salary": salary, "city": city})
+                    insert_job(db, job)
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            status, _, body = self._request("/api/jobs/search?salary_min=10&salary_max=18")
+            self.assertTrue(status.startswith("200"), body)
+            payload = json.loads(body)
+            self.assertEqual(
+                {job["id"] for job in payload["items"]},
+                {"zhilian-yuan", "job51-wan", "yupao-wan"},
+            )
+
+            sep_status, _, sep_body = self._request(f"/api/jobs/search?city={quote('·', safe='')}")
+            self.assertTrue(sep_status.startswith("200"), sep_body)
+            self.assertEqual(json.loads(sep_body)["items"], [])
+
+            wild_status, _, wild_body = self._request(f"/api/jobs/search?city={quote('%', safe='')}")
+            self.assertTrue(wild_status.startswith("200"), wild_body)
+            self.assertEqual(json.loads(wild_body)["items"], [])
+
+    def test_job_search_and_filtered_export_match_literal_keywords(self):
+        cases = [
+            ("%", "100% remote", "1000 remote"),
+            ("_", "data_engineer", "dataXengineer"),
+            ("data_engineer", "DATA_engineer", "dataXengineer"),
+            ("100%", "100% remote", "1000 remote"),
+            ("\\", "path\\segment", "pathsegment"),
+            ("path\\", "path\\", "path"),
+            (r"\%", r"path\%done", r"path\Xdone"),
+            (r"\_", r"path\_done", r"path\Xdone"),
+            ("pYtHoN", "Python developer", "Java developer"),
+            ("数据", "数据工程师", "软件工程师"),
+            ("O'Reilly", "O'Reilly", "OReilly"),
+        ]
+        fields = ("title", "company", "jd", "score_reason")
+        expected_ids = {f"match-{field}" for field in fields}
+        for keyword, matching_text, nonmatching_text in cases:
+            with self.subTest(keyword=keyword), tempfile.TemporaryDirectory() as tmp:
+                server.set_base_dir(Path(tmp))
+                db = get_db(server.DATA_DIR / "bosshunter.db")
+                try:
+                    for field in fields:
+                        job_id = f"match-{field}"
+                        job = _job(job_id)
+                        if field != "score_reason":
+                            job[field] = f"prefix {matching_text} suffix"
+                        insert_job(db, job)
+                        reason = f"prefix {matching_text} suffix" if field == "score_reason" else "matched skills"
+                        update_job_score(db, job_id, 80, reason)
+                    insert_job(db, {**_job("nonmatching"), "title": nonmatching_text})
+                finally:
+                    db.close()
+
+                query = quote(keyword, safe="")
+                status, _, body = self._request(f"/api/jobs/search?q={query}")
+                self.assertTrue(status.startswith("200"), body)
+                payload = json.loads(body)
+                self.assertEqual({job["id"] for job in payload["items"]}, expected_ids)
+                self.assertEqual(payload["total"], 4)
+                self.assertEqual(payload["all_total"], 5)
+
+                page_status, _, page_body = self._request(f"/api/jobs/search?q={query}&limit=2&offset=1")
+                self.assertTrue(page_status.startswith("200"), page_body)
+                page = json.loads(page_body)
+                self.assertEqual(page["total"], 4)
+                self.assertEqual(len(page["items"]), 2)
+                self.assertTrue({job["id"] for job in page["items"]} <= expected_ids)
+
+                export_status, headers, export_body = self._request(
+                    "/api/jobs/export", "POST",
+                    {"format": "csv", "scope": "filtered", "filters": {"q": keyword}},
+                )
+                self.assertTrue(export_status.startswith("200"), export_body)
+                rows = list(csv.DictReader(io.StringIO(export_body.lstrip("\ufeff"))))
+                self.assertEqual({row["岗位 ID"] for row in rows}, expected_ids)
+                self.assertEqual(headers["X-Exported-Count"], "4")
+
+    def test_job_search_hides_blocked_companies_before_pagination_without_deleting_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            config_path = base_dir / "config.yaml"
+            config_path.write_text(yaml.safe_dump({"profile": {"blocked_companies": ["  BLOCKED  "]}}))
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                for job_id, company, score, status_value in (
+                    ("blocked-high", "Blocked Technology", 99, "ready"),
+                    ("visible-high", "Visible A", 90, "ready"),
+                    ("blocked-middle", "Another blocked Company", 85, "ready"),
+                    ("visible-low", "Visible B", 80, "ready"),
+                    ("visible-filtered", "Visible C", 60, "filtered"),
+                    ("deleted", "Visible D", 95, "ready"),
+                ):
+                    insert_job(db, {**_job(job_id), "company": company})
+                    update_job_score(db, job_id, score, "匹配")
+                    update_job_status(db, job_id, status_value)
+                db.execute("UPDATE jobs SET deleted_at = datetime('now') WHERE id = 'deleted'")
+                db.commit()
+                before = [tuple(row) for row in db.execute("SELECT id, score, status, deleted_at FROM jobs ORDER BY id")]
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            for offset, expected_id in ((0, "visible-high"), (1, "visible-low")):
+                status, _, body = self._request(f"/api/jobs/search?status=ready&sort_by=score&limit=1&offset={offset}")
+                self.assertTrue(status.startswith("200"), body)
+                payload = json.loads(body)
+                self.assertEqual([job["id"] for job in payload["items"]], [expected_id])
+                self.assertEqual(payload["total"], 2)
+                self.assertEqual(payload["all_total"], 3)
+
+            config_path.write_text(yaml.safe_dump({"profile": {"blocked_companies": []}}))
+            status, _, body = self._request("/api/jobs/search?status=ready&sort_by=score")
+            self.assertTrue(status.startswith("200"), body)
+            payload = json.loads(body)
+            self.assertEqual([job["id"] for job in payload["items"]], ["blocked-high", "visible-high", "blocked-middle", "visible-low"])
+            self.assertEqual(payload["total"], 4)
+            self.assertEqual(payload["all_total"], 5)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                self.assertEqual(
+                    [tuple(row) for row in db.execute("SELECT id, score, status, deleted_at FROM jobs ORDER BY id")], before
+                )
+            finally:
+                db.close()
+
+    def test_job_search_combines_blacklist_with_city_filters_and_pagination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            (base_dir / "config.yaml").write_text(yaml.safe_dump({"profile": {"blocked_companies": ["blocked"]}}))
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                for job_id, company, city, score in (
+                    ("blocked-sh", "Blocked Technology", "上海·浦东", 99),
+                    ("visible-sh", "Visible A", "上海·徐汇", 90),
+                    ("visible-bj", "Visible B", "北京", 80),
+                    ("outside-cities", "Visible C", "深圳", 70),
+                ):
+                    insert_job(db, {**_job(job_id), "company": company, "city": city, "title": "前端实习生"})
+                    update_job_score(db, job_id, score, "匹配")
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            for offset, expected_id in ((0, "visible-sh"), (1, "visible-bj")):
+                status, _, body = self._request(
+                    f"/api/jobs/search?city={quote('上海')}&city={quote('北京')}&sort_by=score&limit=1&offset={offset}"
+                )
+                self.assertTrue(status.startswith("200"), body)
+                payload = json.loads(body)
+                self.assertEqual([job["id"] for job in payload["items"]], [expected_id])
+                self.assertEqual(payload["items"][0]["employment_type"], "internship")
+                self.assertEqual(payload["total"], 2)
+                self.assertEqual(payload["all_total"], 3)
+                self.assertCountEqual(payload["city_options"], ["上海", "北京", "深圳"])
+
+    def test_job_search_treats_blacklist_rules_as_literal_substrings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            (base_dir / "config.yaml").write_text(yaml.safe_dump({"profile": {"blocked_companies": ["100%", "_hold", " "]}}))
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                for job_id, company in (("percent", "100% Real"), ("underscore", "My_Holdings"), ("visible", "100x Real Holdings")):
+                    insert_job(db, {**_job(job_id), "company": company})
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+            status, _, body = self._request("/api/jobs/search")
+            self.assertTrue(status.startswith("200"), body)
+            payload = json.loads(body)
+            self.assertEqual([job["id"] for job in payload["items"]], ["visible"])
+            self.assertEqual(payload["total"], 1)
+            self.assertEqual(payload["all_total"], 1)
+
+    def test_job_search_supports_repeated_multi_select_filters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                fixtures = [
+                    ("boss-ready", "boss", "experienced", "本科", "ready"),
+                    ("zhilian-filtered", "zhilian", "campus", "硕士", "filtered"),
+                    ("liepin-ready", "liepin", "experienced", "大专", "ready"),
+                ]
+                for job_id, platform, recruitment_type, education, status_value in fixtures:
+                    job = _job(job_id)
+                    job.update({"source_platform": platform, "recruitment_type": recruitment_type, "education": education})
+                    insert_job(db, job)
+                    update_job_status(db, job_id, status_value)
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            status, _, body = self._request(
+                "/api/jobs/search?source_platform=boss&source_platform=zhilian&"
+                "recruitment_type=experienced&recruitment_type=campus&status=ready&status=filtered"
+            )
+
+        payload = json.loads(body)
+        self.assertTrue(status.startswith("200"), body)
+        self.assertCountEqual([job["id"] for job in payload["items"]], ["zhilian-filtered", "boss-ready"])
+
+    def test_job_search_filters_by_city_and_reports_city_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                for job_id, city in (("sh", "Shanghai"), ("sh-pd", "Shanghai·Pudong"), ("bj", "Beijing"), ("blank", "")):
+                    job = _job(job_id)
+                    job["city"] = city
+                    insert_job(db, job)
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            status, _, body = self._request("/api/jobs/search?city=Shanghai&city=Beijing")
+
+        payload = json.loads(body)
+        self.assertTrue(status.startswith("200"), body)
+        self.assertCountEqual([job["id"] for job in payload["items"]], ["sh", "sh-pd", "bj"])
+        self.assertCountEqual(payload["city_options"], ["Shanghai", "Beijing"])
+
+    def test_job_search_decodes_chinese_query_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                bachelor = _job("bachelor")
+                bachelor.update({"education": "本科", "city": "北京"})
+                insert_job(db, bachelor)
+                master = _job("master")
+                master.update({"education": "硕士", "city": "上海"})
+                insert_job(db, master)
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            status, _, body = self._request(
+                f"/api/jobs/search?education={quote('本科')}&city={quote('北京')}"
+            )
+
+        payload = json.loads(body)
+        self.assertTrue(status.startswith("200"), body)
+        self.assertEqual([job["id"] for job in payload["items"]], ["bachelor"])
 
     def test_job_search_salary_overlap_excludes_unparseable_and_paginates(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -998,6 +1523,46 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertTrue(status.startswith("200"), body)
         self.assertIsInstance(json.loads(body), list)
 
+    def test_workbench_greeting_generation_moves_jobs_between_disjoint_queues(self):
+        from bosshunter.ai.greeter import generate_greetings
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            path = base_dir / "data" / "bosshunter.db"
+            resume = base_dir / "resume.md"
+            resume.write_text("具备相关产品设计经验", encoding="utf-8")
+            db = get_db(path)
+            try:
+                for job_id in ("new", "blank", "generated", "pending-review", "failed", "deleted"):
+                    insert_job(db, _job(job_id))
+                    update_job_score(db, job_id, 82, "匹配")
+                    update_job_status(db, job_id, "ready")
+                db.execute("UPDATE jobs SET greeting='现有招呼语' WHERE id IN ('generated','pending-review','failed','deleted')")
+                db.execute("UPDATE jobs SET greeting='   ' WHERE id='blank'")
+                db.execute("UPDATE jobs SET greeting_selection='pending' WHERE id='pending-review'")
+                db.execute("UPDATE jobs SET status='error' WHERE id='failed'")
+                db.execute("UPDATE jobs SET deleted_at=CURRENT_TIMESTAMP WHERE id='deleted'")
+                db.commit()
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+            status, _, body = self._request("/api/workbench")
+            self.assertTrue(status.startswith("200"), body)
+            before = json.loads(body)
+            self.assertEqual({j["id"] for j in before["pending_confirmation"]}, {"new", "blank"})
+            self.assertEqual({j["id"] for j in before["pending_greetings"]}, {"generated", "pending-review"})
+            self.assertEqual({j["id"] for j in before["send_errors"]}, {"failed"})
+            with patch("bosshunter.ai.greeter._call_claude", return_value="你好，我做过相关产品设计，希望进一步了解岗位。"):
+                self.assertEqual(generate_greetings({"profile": {"resume_path": str(resume)}, "ai": {"greeting_style_suggestions": False}}, job_ids=["new"], db_path=path), 1)
+            status, _, body = self._request("/api/workbench")
+            self.assertTrue(status.startswith("200"), body)
+            after = json.loads(body)
+            confirmation = {j["id"] for j in after["pending_confirmation"]}
+            greetings = {j["id"] for j in after["pending_greetings"]}
+            self.assertEqual(confirmation, {"blank"})
+            self.assertEqual(greetings, {"new", "generated", "pending-review"})
+            self.assertTrue(confirmation.isdisjoint(greetings))
+            self.assertEqual({j["id"] for j in after["send_errors"]}, {"failed"})
+
     def test_web_api_workbench_pending_confirmation_returns_ready_jobs(self):
         # Arrange
         with tempfile.TemporaryDirectory() as tmp:
@@ -1088,12 +1653,11 @@ class WebApiRouteTests(unittest.TestCase):
             base_dir = Path(tmp)
             db = get_db(base_dir / "data" / "bosshunter.db")
             try:
-                # Funnel "today" uses the machine's local calendar day. Keep fixtures
-                # in the same clock so this remains stable around local midnight.
-                now = datetime.now()
+                # SQLite stores UTC and converts to local time for the daily funnel.
+                now = datetime.now(UTC)
                 fixtures = (
                     ("today-ready", "ready", now),
-                    ("today-sent", "sent", now - timedelta(hours=1)),
+                    ("today-sent", "sent", now),
                     ("older-sent", "sent", now - timedelta(days=2)),
                 )
                 for job_id, job_status, created_at in fixtures:
@@ -1104,6 +1668,11 @@ class WebApiRouteTests(unittest.TestCase):
                         "UPDATE jobs SET created_at = ? WHERE id = ?",
                         (created_at.strftime("%Y-%m-%d %H:%M:%S"), job_id),
                     )
+                    if job_status == "sent":
+                        db.execute(
+                            "INSERT INTO history (job_id, action, created_at) VALUES (?, 'sent', ?)",
+                            (job_id, created_at.strftime("%Y-%m-%d %H:%M:%S")),
+                        )
                 db.commit()
             finally:
                 db.close()
@@ -1144,7 +1713,7 @@ class WebApiRouteTests(unittest.TestCase):
             server.set_base_dir(base_dir)
 
             with patch.object(server, "_execute_collect", side_effect=fake_collect):
-                task = runner.start("full", {})
+                task = runner.start("full", {"throttle": {"send_windows": []}})
                 for _ in range(20):
                     status = runner.status()
                     active = status["active"]
@@ -1186,10 +1755,10 @@ class WebApiRouteTests(unittest.TestCase):
             stopped = runner.stop(task["id"])
             status_after_stop = runner.status()
             with self.assertRaises(TaskAlreadyRunningError):
-                runner.start("monitor", {})
+                runner.start("monitor", {"throttle": {"send_windows": []}})
             release.set()
             runner.wait(timeout=1)
-            second_task = runner.start("monitor", {})
+            second_task = runner.start("monitor", {"throttle": {"send_windows": []}})
             runner.wait(timeout=1)
         finally:
             release.set()
@@ -1212,7 +1781,7 @@ class WebApiRouteTests(unittest.TestCase):
             release.wait(timeout=1)
 
         runner = WorkbenchTaskRunner({"monitor": monitor_executor})
-        task = runner.start("monitor", {})
+        task = runner.start("monitor", {"throttle": {"send_windows": []}})
         self.assertTrue(waiting.wait(timeout=1))
 
         # Act
@@ -1263,7 +1832,7 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertIsNone(runner.status()["active"])
 
     def test_send_window_checker_uses_last_window_end_as_daily_deadline(self):
-        checker = SendWindowChecker(["09:00-12:00", "14:00-17:30", "99:00-100:00"])
+        checker = SendWindowChecker(["09:00-12:00", "14:00-17:30"])
 
         deadline = checker.latest_end_datetime(datetime(2026, 7, 28, 10, 15, 45))
 
@@ -1283,7 +1852,7 @@ class WebApiRouteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             server.set_base_dir(Path(tmp))
             with patch.object(server, "_execute_collect", side_effect=fake_collect):
-                task = runner.start("full", {})
+                task = runner.start("full", {"throttle": {"send_windows": []}})
                 runner.wait(timeout=1)
                 status = runner.status()
                 last_task = status["last_task"]
@@ -1419,6 +1988,42 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertEqual(json.loads(workbench_body)["send_quota"]["sent"], 0)
         self.assertEqual(row["status"], "sent")
         self.assertEqual([item["action"] for item in history], ["manual_sent"])
+
+    def test_web_api_manual_status_updates_history_and_blocks_sent_jobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                ready = _job("manual-status-ready")
+                sent = _job("manual-status-sent")
+                insert_job(db, ready)
+                insert_job(db, sent)
+                update_job_status(db, sent["id"], "sent")
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            status, _, body = self._request(
+                "/api/jobs/status", method="POST",
+                json_body={"job_ids": [ready["id"]], "status": "skipped"},
+            )
+            blocked_status, _, blocked_body = self._request(
+                "/api/jobs/status", method="POST",
+                json_body={"job_ids": [sent["id"]], "status": "ready"},
+            )
+            verify_db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                row = verify_db.execute("SELECT status FROM jobs WHERE id = ?", (ready["id"],)).fetchone()
+                history = verify_db.execute("SELECT action, detail FROM history WHERE job_id = ?", (ready["id"],)).fetchall()
+            finally:
+                verify_db.close()
+
+        self.assertTrue(status.startswith("200"), body)
+        self.assertEqual(json.loads(body)["affected_count"], 1)
+        self.assertTrue(blocked_status.startswith("409"), blocked_body)
+        self.assertEqual(row["status"], "skipped")
+        self.assertEqual(history[0]["action"], "status_changed")
+        self.assertIn("pending", history[0]["detail"])
 
     def test_web_api_cities_returns_bundled_liepin_snapshot(self):
         status, _, body = self._request("/api/cities?platform=liepin")
@@ -1577,6 +2182,32 @@ class WebApiRouteTests(unittest.TestCase):
                 method="POST",
                 json_body={"job_ids": ["preview-pending"], "direct_send": True},
             )
+            active_task = WorkbenchTask(id="pending-queue", mode="deliver", label="确认投递")
+            active_task.context.update({"delivering": True, "pending_deliveries": []})
+            runner = WorkbenchTaskRunner()
+            runner._tasks[active_task.id] = active_task
+            with patch.object(server, "task_runner", runner):
+                queued_status, _, queued_body = self._request(
+                    "/api/workbench/deliver", method="POST",
+                    json_body={"job_ids": ["preview-pending"], "direct_send": False},
+                )
+                self.assertTrue(queued_status.startswith("409"), queued_body)
+                self.assertEqual(json.loads(queued_body)["code"], "greeting_review_required")
+                self.assertEqual(active_task.context["pending_deliveries"], [])
+                choice_status, _, choice_body = self._request(
+                    "/api/jobs/preview-pending/greeting-selection", method="POST",
+                    json_body={"selection": "optimized", "confirmed": True},
+                )
+                self.assertTrue(choice_status.startswith("200"), choice_body)
+                self.assertEqual(active_task.context["pending_deliveries"], [])
+                confirmed_status, _, confirmed_body = self._request(
+                    "/api/workbench/deliver", method="POST",
+                    json_body={"job_ids": ["preview-pending"], "direct_send": False},
+                )
+                self.assertTrue(confirmed_status.startswith("200"), confirmed_body)
+                self.assertEqual(active_task.context["pending_deliveries"], [
+                    {"job_ids": ["preview-pending"], "direct_send": False},
+                ])
 
         self.assertTrue(workbench_status.startswith("200"), workbench_body)
         preview = json.loads(workbench_body)["pending_greetings"][0]
@@ -1958,6 +2589,7 @@ class WebApiRouteTests(unittest.TestCase):
             calls.append("collect")
 
         def fake_deliver(task, config):
+            self.assertTrue(config.get("_workbench_live_greeting_settings"))
             calls.append((
                 "deliver",
                 config.get("_workbench_job_ids"),
@@ -1965,6 +2597,12 @@ class WebApiRouteTests(unittest.TestCase):
             ))
 
         def fake_monitor(task, config, **kwargs):
+            with patch.object(server, "load_config", return_value={
+                "profile": {"ai_greeting_enabled": False, "fixed_greeting": "新保存的固定招呼语"},
+            }):
+                refreshed = server._refresh_greeting_settings(config)
+            self.assertEqual(refreshed.get("profile", {}).get("fixed_greeting"), "新保存的固定招呼语")
+            self.assertIs(refreshed["profile"]["ai_greeting_enabled"], False)
             calls.append("monitor")
 
         runner = WorkbenchTaskRunner()
@@ -1986,7 +2624,7 @@ class WebApiRouteTests(unittest.TestCase):
                  patch.object(server, "_execute_deliver", side_effect=fake_deliver), \
                  patch.object(server, "_execute_monitor", side_effect=fake_monitor), \
                  patch.object(server, "load_config", return_value={"throttle": {"daily_limit": 40}}):
-                task = runner.start("full", {})
+                task = runner.start("full", {"throttle": {"send_windows": []}})
                 for _ in range(50):
                     running_task = runner._tasks[task["id"]]
                     confirmation_event = running_task.context.get("confirmation_event")
@@ -2659,8 +3297,8 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertTrue(status.startswith("400"), body)
         self.assertIn("生成打招呼用语", payload["error"])
 
-    def test_greeting_edit_blocked_while_delivery_task_active(self):
-        # Codex 审计 P2 回归：投递任务运行期间编辑招呼语必须 409，防止平台发旧文本、库里存新文本。
+    def test_greeting_edit_blocked_only_for_job_being_sent(self):
+        # Sending holds only this job until its final database status is recorded.
         active_task = WorkbenchTask(id="active-delivery", mode="deliver", label="确认投递")
         runner = WorkbenchTaskRunner()
         runner._tasks[active_task.id] = active_task
@@ -2676,7 +3314,7 @@ class WebApiRouteTests(unittest.TestCase):
                 db.close()
             server.set_base_dir(base_dir)
 
-            with patch.object(server, "task_runner", runner):
+            with patch.object(server, "task_runner", runner), server.greeting_activity.claim("edit-busy", "sending"):
                 status, _, body = self._request(
                     "/api/jobs/edit-busy/greeting",
                     method="POST",
@@ -2696,8 +3334,8 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertEqual(payload["code"], "greeting_edit_busy")
         self.assertEqual(row["greeting"], "原招呼语")
 
-    def test_greeting_edit_blocked_while_monitor_task_active(self):
-        # Codex 审计 P2 回归：monitor 任务内部也会发送，编辑拦截集合必须覆盖 monitor。
+    def test_greeting_edit_allowed_while_monitor_task_active(self):
+        # An idle monitor owns no greeting snapshot and must not block review.
         active_task = WorkbenchTask(id="active-monitor", mode="monitor", label="单独监测")
         runner = WorkbenchTaskRunner()
         runner._tasks[active_task.id] = active_task
@@ -2721,8 +3359,8 @@ class WebApiRouteTests(unittest.TestCase):
                 )
 
         payload = json.loads(body)
-        self.assertTrue(status.startswith("409"), body)
-        self.assertEqual(payload["code"], "greeting_edit_busy")
+        self.assertTrue(status.startswith("200"), body)
+        self.assertEqual(payload["greeting"], "监测期间的新文本")
 
     def test_full_flow_does_not_auto_send_ready_drafts_without_confirmation(self):
         # Codex 审计 P1 回归：只生成过草稿（ready）未经确认，全流程启动不得自动发送积压。
@@ -4237,7 +4875,7 @@ class WebApiRouteTests(unittest.TestCase):
                 patch("bosshunter.executor.sender.SendWindowChecker.is_active", return_value=True),
                 patch("bosshunter.executor.sender._send_greeting_once", side_effect=fake_send),
             ):
-                send_greetings({"_workbench_log": edit_during_send, "throttle": {"daily_limit": 10}})
+                send_greetings({"_workbench_log": edit_during_send, "_workbench_greeting_activity": server.greeting_activity.claim, "throttle": {"daily_limit": 10}})
             db = get_db(db_path)
             try:
                 row = db.execute("SELECT greeting, status FROM jobs WHERE id = 'send-snapshot'").fetchone()
@@ -4248,6 +4886,160 @@ class WebApiRouteTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM history WHERE action = 'greeting_selected'").fetchone()[0], 0)
             finally:
                 db.close()
+
+    def test_send_allows_other_job_edits_and_reads_latest_text_after_throttle(self):
+        from bosshunter.executor.sender import send_greetings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db_path = base_dir / "data" / "bosshunter.db"
+            db = get_db(db_path)
+            for index, job_id in enumerate(["first", "next", "review-only"]):
+                insert_job(db, _job(job_id))
+                update_job_greeting(db, job_id, "原文" + job_id)
+                update_job_status(db, job_id, "ready")
+                update_job_score(db, job_id, 90 - index, "test")
+            db.execute("UPDATE jobs SET greeting_selection = 'pending' WHERE id = 'review-only'")
+            db.commit()
+            db.close()
+            server.set_base_dir(base_dir)
+            sent = []
+
+            def edit(job_id, text):
+                return self._request(
+                    f"/api/jobs/{job_id}/greeting-selection", method="POST",
+                    json_body={"selection": "edited", "greeting": text, "confirmed": True},
+                )
+
+            def fake_send(job, greeting, config):
+                sent.append((job["id"], greeting))
+                self.assertEqual(server.greeting_activity.get(job["id"]), "sending")
+                status, _, body = edit(job["id"], "不能改正在发送的这条")
+                self.assertTrue(status.startswith("409"), body)
+                if job["id"] == "first":
+                    status, _, body = edit("review-only", "只确认版本，不发送")
+                    self.assertTrue(status.startswith("200"), body)
+                return {"success": True}, None
+
+            def during_wait(stop_event):
+                self.assertIsNone(server.greeting_activity.get("next"))
+                status, _, body = edit("next", "发送前最新确认的文字")
+                self.assertTrue(status.startswith("200"), body)
+                return False
+
+            with (
+                patch("bosshunter.executor.sender.should_take_day_off", return_value=False),
+                patch("bosshunter.executor.sender.SendWindowChecker.is_active", return_value=True),
+                patch("bosshunter.executor.sender.RequestThrottle.wait", side_effect=during_wait),
+                patch("bosshunter.executor.sender._send_greeting_once", side_effect=fake_send),
+            ):
+                count = send_greetings({
+                    "_workbench_greeting_activity": server.greeting_activity.claim,
+                    "throttle": {"daily_limit": 10},
+                }, db_path=db_path)
+            self.assertEqual(count, 2)
+            self.assertEqual(sent, [("first", "原文first"), ("next", "发送前最新确认的文字")])
+            self.assertIsNone(server.greeting_activity.get("first"))
+            self.assertIsNone(server.greeting_activity.get("next"))
+            db = get_db(db_path)
+            try:
+                row = db.execute("SELECT status, greeting FROM jobs WHERE id = 'review-only'").fetchone()
+                self.assertEqual(dict(row), {"status": "ready", "greeting": "只确认版本，不发送"})
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM history WHERE job_id = 'review-only' AND action = 'sent'").fetchone()[0], 0)
+            finally:
+                db.close()
+
+    def test_generation_locks_only_current_job_and_preserves_new_manual_choice(self):
+        from bosshunter.ai.greeter import generate_greetings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db_path = base_dir / "data" / "bosshunter.db"
+            db = get_db(db_path)
+            for index, job_id in enumerate(["generating-first", "generating-next"]):
+                insert_job(db, _job(job_id))
+                update_job_greeting(db, job_id, "旧草稿")
+                update_job_status(db, job_id, "ready")
+                update_job_score(db, job_id, 90 - index, "test")
+            db.close()
+            server.set_base_dir(base_dir)
+
+            def fake_generate(job, *args):
+                self.assertEqual(job["id"], "generating-first")
+                status, _, body = self._request("/api/jobs/generating-first")
+                self.assertEqual(json.loads(body)["greeting_activity"], "generating")
+                for job_id, expected in [("generating-first", "409"), ("generating-next", "200")]:
+                    status, _, body = self._request(
+                        f"/api/jobs/{job_id}/greeting-selection", method="POST",
+                        json_body={"selection": "edited", "greeting": "用户已确认的版本", "confirmed": True},
+                    )
+                    self.assertTrue(status.startswith(expected), body)
+                return "新生成的第一条"
+
+            config = {
+                "_workbench_greeting_activity": server.greeting_activity.claim,
+                "_workbench_regenerate": True,
+                "ai": {"greeting_max_iterations": 0},
+            }
+            with (
+                patch("bosshunter.ai.greeter._get_resume_summary", return_value="测试简历"),
+                patch("bosshunter.ai.greeter._generate_with_token_retry", side_effect=fake_generate) as generate,
+            ):
+                count = generate_greetings(config, job_ids=["generating-first", "generating-next"], db_path=db_path)
+            self.assertEqual(count, 1)
+            self.assertEqual(generate.call_count, 1)
+            self.assertEqual(config["_workbench_greeting_report"]["skipped_existing"], 1)
+            self.assertIsNone(server.greeting_activity.get("generating-first"))
+            self.assertIsNone(server.greeting_activity.get("generating-next"))
+            db = get_db(db_path)
+            try:
+                row = db.execute("SELECT greeting, greeting_reviewed_at FROM jobs WHERE id = 'generating-next'").fetchone()
+                self.assertEqual(row["greeting"], "用户已确认的版本")
+                self.assertIsNotNone(row["greeting_reviewed_at"])
+            finally:
+                db.close()
+
+    def test_review_choice_between_generation_and_send_does_not_auto_send(self):
+        from bosshunter.ai.greeter import generate_greetings
+        from bosshunter.executor.sender import send_greetings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db_path = base_dir / "data" / "bosshunter.db"
+            db = get_db(db_path)
+            insert_job(db, _job("choose-only"))
+            update_job_status(db, "choose-only", "approved")
+            save_generated_greeting_preview(db, 'choose-only', original='原稿', optimized='优化稿', style_issues=['建议'], selected_greeting='原稿', selection='pending')
+            db.close()
+            server.set_base_dir(base_dir)
+            config = {
+                "_workbench_greeting_activity": server.greeting_activity.claim,
+                "_workbench_job_ids": ["choose-only"],
+                "ai": {"greeting_style_suggestions": True, "greeting_max_iterations": 1},
+                "throttle": {"daily_limit": 10},
+            }
+            with (
+                patch("bosshunter.ai.greeter._get_resume_summary", return_value="测试简历"),
+                patch("bosshunter.ai.greeter._generate_with_token_retry", side_effect=["原稿", "优化稿"]),
+                patch("bosshunter.ai.greeter._review_greeting", return_value={"avg": 1, "critique": "调整措辞"}),
+            ):
+                self.assertEqual(generate_greetings(config, job_ids=["choose-only"], db_path=db_path), 0)
+            status, _, body = self._request(
+                "/api/jobs/choose-only/greeting-selection", method="POST",
+                json_body={"selection": "optimized", "confirmed": True},
+            )
+            self.assertTrue(status.startswith("200"), body)
+            with (
+                patch("bosshunter.executor.sender.should_take_day_off", return_value=False),
+                patch("bosshunter.executor.sender.SendWindowChecker.is_active", return_value=True),
+                patch("bosshunter.executor.sender._send_greeting_once", return_value=({"success": True}, None)) as send,
+            ):
+                self.assertEqual(send_greetings(config, db_path=db_path), 0)
+                send.assert_not_called()
+                # A later, separate send action has a fresh config and may send the saved choice.
+                send_config = {"_workbench_job_ids": ["choose-only"], "_workbench_greeting_activity": server.greeting_activity.claim}
+                self.assertEqual(send_greetings(send_config, db_path=db_path), 1)
+                self.assertEqual(send.call_args.args[1], "优化稿")
 
     def test_detail_edit_confirms_preview_and_cannot_be_regenerated(self):
         with tempfile.TemporaryDirectory() as tmp:

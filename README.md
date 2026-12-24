@@ -38,7 +38,7 @@
 
 | 能力 | 说明 |
 |---|---|
-| 多平台岗位池 | 串行采集 BOSS 直聘、智联招聘、前程无忧 51job 和猎聘，支持来源去重 |
+| 多平台岗位池 | 串行采集 BOSS 直聘、智联招聘、前程无忧 51job、猎聘和鱼泡直聘，支持来源去重 |
 | AI 评分与筛选 | 先做关键词预筛，再结合岗位 JD 深度评分 |
 | 人工确认 | 投递前必须审核，支持逐个或批量确认 |
 | 个性化沟通 | 根据岗位 JD 和个人简历，为已确认岗位生成招呼语 |
@@ -54,6 +54,7 @@
 | 智联招聘 | 支持只读采集、评分和招呼语准备 | 在原平台手动投递，再回填“已发送” |
 | 前程无忧 51job | 支持只读采集、评分和招呼语准备 | 在原平台手动投递，再回填“已发送” |
 | 猎聘 | 支持只读采集、评分和招呼语准备 | 在原平台手动投递，再回填“已发送” |
+| 鱼泡直聘 | 按城市和关键词采集公开首屏，读取职位详情并评分 | 原平台手动投递，可回填“已发送” |
 
 各平台严格串行采集。检测到验证码、频率限制、登录墙或未知页面结构时会安全停止，不尝试绕过。
 
@@ -104,7 +105,10 @@ bosshunter run
 | [本机 Agent Tool API](docs/AGENT_API.md) | 让本机 Agent 通过纯后端接口完成通用建档、采集、无 Key 的岗位评估与监测 |
 | [CLI 命令](docs/CLI.md) | 一键流程、分步命令、监听与状态查看 |
 | [配置指南](docs/CONFIGURATION.md) | 平台、AI、简历和风险控制配置 |
+| [可选面试准备](docs/interview-integration.md) | 导出岗位 JD、联通同机面试工作台与隐私边界 |
 | [常见问题](docs/FAQ.md) | 封号风险、平台边界、简历格式和连接排错 |
+| [Windows 一键启动器](docs/windows-launcher.md) | 桌面快捷方式：专用 Chrome 调试实例 + 本地工作台 |
+| [macOS 一键启动器](docs/macos-launcher.md) | 双击启动：专用 Chrome 调试实例 + 本地工作台 |
 | [贡献指南](CONTRIBUTING.md) | Issue、PR、开发与维护者申请 |
 | [项目治理](GOVERNANCE.md) | 模块责任、权限、晋升与统计口径 |
 
@@ -121,59 +125,57 @@ bosshunter run
 
 </details>
 
-## 🧭 现任维护者
+## 🧭 维护贡献榜
 
-包括项目负责人在内的 5 名正式维护者共同维护全项目，不设置固定模块；擅长方向仅用于协作参考。
+按维护贡献分从高到低排列，统计正式维护者任期内的可核实工作。项目负责人 [@powerycy](https://github.com/powerycy) 不参评。
 
-| GitHub | 身份 | 贡献占比 | 擅长方向 | 任期 |
-|---|---|---|---|---|
-| [@yukinoshi](https://github.com/yukinoshi) | 正式维护者（Write） | 26.2%（试算） | AI、错误恢复与产品流程 | 2026-08-29 起 |
-| [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 正式维护者（Write） | 25.4%（试算） | 运行时、发送安全与监测链路 | 2026-08-30 起 |
-| [@yuppiez99999](https://github.com/yuppiez99999) | 正式维护者（Write） | 25.4%（试算） | 平台采集、城市数据与测试 | 2026-08-29 起 |
-| [@bianshilong0604](https://github.com/bianshilong0604) | 正式维护者（Write） | 23.0%（试算） | Web、产品流程与隐私边界 | 2026-08-30 起 |
-| [@powerycy](https://github.com/powerycy) 跑跑蹦蹦跳跳 | 项目负责人兼正式技术维护者（Admin） | 不参评 | 全仓技术审核、安全复核与合并；贡献文档与评分 | 项目发起至今；2026-09-06 起计入技术审核池 |
+| 排名 | 维护者 | 贡献分 | 榜内占比 |
+|:---:|---|---:|---:|
+| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | 1123 | 47.0% |
+| 🥈 | [@bianshilong0604](https://github.com/bianshilong0604) | 574 | 24.0% |
+| 🥉 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 355 | 14.9% |
+| 4 | [@yukinoshi](https://github.com/yukinoshi) | 337 | 14.1% |
 
-截至 **2026-09-07 14:00（Asia/Shanghai）**，以上为经项目负责人确认的试算结果。维护贡献与项目贡献分别记录；0604 的审核团队邀请尚待接受。
+截至 **2026-12-04 21:51:52（Asia/Shanghai）**，维护榜按独立事项累计有效工作、已证实影响、验证和推进分，个人不封顶；本榜四人共 **2389 分**。百分比仅为本模型已核实范围内的分数占比，不能当作工时或全部价值占比。实现、自测与自审不重复计入维护榜。@bianshilong0604 的审核团队邀请已接受，见 [#200](https://github.com/shengjidaguai-china/BossHunter/pull/200)。
 
 [查看维护者任期](MAINTAINERS.md) · [查看维护贡献及评分](MAINTENANCE_CONTRIBUTIONS.md) · [查看技术审核规则](GOVERNANCE.md)
 
 技术 PR 的审核、测试验证与合并由包括项目负责人在内的正式维护者完成，项目负责人的有效批准按一人计入；本人提交或参与编写的技术改动不得自审计票，高风险 PR 仍需两名不同的非作者维护者批准。项目负责人负责 PR 项目贡献和维护贡献两类文档，并单方面决定维护贡献评分；本页摘要由维护者按贡献文档同步。
 
-## 🔥 近 30 天贡献榜 Top 10
+## 🔥 近 30 天项目贡献榜 Top 10
 
-统计窗口：**2026-08-09 至 2026-09-07（Asia/Shanghai）**；实际核对截至 **9 月 7 日 14:00**。只计算该窗口内被主线采纳的部分，同分并列。
+窗口：**2026-11-05 00:00 至 2026-12-04 21:51:52（Asia/Shanghai）**；只计窗口内实际采用的项目成果或增量。沿用 [v2.1 标准](CONTRIBUTION_CRITERIA.md)，同分并列，列出所有排名不超过 10 的贡献者。
 
-| 排名 | 贡献者 | 本期主要贡献 |
-|:---:|---|---|
-| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | BOSS、51job 与猎聘采集回归；智联 API 与过滤链；三平台续采、城市快照及前端构建交付 |
-| 🥈 | [@shuaigechz-cloud](https://github.com/shuaigechz-cloud) | 会话送达、消息方向与招呼语约束；母版项目保留、PNG/PDF 定制简历预览和显式人工确认 |
-| 🥈 | [@zhenian-666](https://github.com/zhenian-666) | 多范围岗位导出、城市目录、回收站与独立 AI 评分；统一平台采集架构和智联只读采集 |
-| 4 | [@yukinoshi](https://github.com/yukinoshi) | 多 AI 兼容、评分 JSON、错误恢复、凭据优先级与批次删除保护 |
-| 5 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 监测回复轮次、安全操作、本地凭据与面板交互；猎聘临时失败/保存失败保留断点的共同实现 |
-| 6 | [@haohao-fly](https://github.com/haohao-fly) | 岗位筛选、分页与统计；结构化评分、失败重试、投递队列和任务保护 |
-| 7 | [@hdfhssg](https://github.com/hdfhssg) | 学历与招聘类型筛选、评分上下文、岗位池排序、投递队列和额度提示 |
-| 7 | [@meixiaoxie](https://github.com/meixiaoxie) | 配置原子写入与无凭据下载；公司屏蔽、城市查询与 Windows 回归测试 |
-| 9 | [@Hebuyu688](https://github.com/Hebuyu688) | AI 诊断和模型别名解析、薪资区间过滤、招呼语正向依据与毕业届别校验 |
-| 10 | [@yuj-029](https://github.com/yuj-029) | 51job 页面研究、只读采集核心、API 采样与断点续采实现 |
+| 排名 | 贡献者 | 贡献分 | 榜内占比 | 主要贡献 |
+|:---:|---|---:|---:|---|
+| 🥇 | [@QC514227](https://github.com/QC514227) | 67 | 21.3% | HR 活跃度在采集与评分共用过滤；BOSS 全国城市编码及缓存刷新保留；今日投递按发送事件自然日计数；配置原子替换短暂占用时有界重试 |
+| 🥈 | [@AvaliableEndless](https://github.com/AvaliableEndless) | 51 | 16.3% | 有期限持续采集与恢复工作台；BOSS 低产城市切换与剩余关键词跳过 |
+| 🥉 | [@wanliii428-ui](https://github.com/wanliii428-ui) | 45 | 14.3% | 独立评分停止恢复与岗位引用锁一致性；招呼语保留用户明确提供的可信网址 |
+| 4 | [@yuppiez99999](https://github.com/yuppiez99999) | 39 | 12.4% | 非月薪报价按未知薪资处理；BOSS 空壳页与真实空结果诊断；评分生命周期测试夹具明确 UTF-8 |
+| 5 | [@Alessmorelab](https://github.com/Alessmorelab) | 37 | 11.8% | 搜索与筛选导出按字面匹配关键词；七日趋势的日期窗口与跨年排序 |
+| 6 | [@modifiMou](https://github.com/modifiMou) | 28 | 8.9% | 实习卡片证据持久化与跨入口保护 |
+| 7 | [@tlbk1](https://github.com/tlbk1) | 21 | 6.7% | 历史岗位迁移回填一次性标记 |
+| 8 | [@ok-dqt](https://github.com/ok-dqt) | 14 | 4.5% | 侧栏折叠与本地偏好记忆 |
+| 9 | [@CHNERUI](https://github.com/CHNERUI) | 12 | 3.8% | macOS 跳过 Chrome 启动时免安装检查 |
 
-## 🏆 贡献总榜 Top 10
+## 🏆 项目贡献总榜 Top 10
 
-数据快照：**2026-09-07 14:00（Asia/Shanghai）**。只统计实际进入主线的外部人类贡献，按完整榜的四维影响评分归一化；同分并列，不按提交次数或代码行数排名。
+截至 **2026-12-04 21:51:52（Asia/Shanghai）**，累计保留 **59 位**署名，**58 位已评分、2828 分**，另 1 位待分项。个人总分不封顶；百分比为本榜分数占比，与维护榜独立。
 
-| 排名 | 贡献者 | 贡献度 | 主要贡献方向 |
-|:---:|---|:---:|---|
-| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | **10.0%** | BOSS、51job 与猎聘采集回归；智联 API 与过滤链；三平台续采、城市快照及前端构建交付 |
-| 🥈 | [@shuaigechz-cloud](https://github.com/shuaigechz-cloud) | **7.9%** | 会话送达、消息方向与招呼语约束；母版项目保留、PNG/PDF 定制简历预览和显式人工确认 |
-| 🥈 | [@yukinoshi](https://github.com/yukinoshi) | **7.9%** | Thinking 与多 AI 兼容；评分 JSON、错误传播、暂停恢复和凭据优先级；评分期间删除岗位不中断批次 |
-| 🥈 | [@zhenian-666](https://github.com/zhenian-666) | **7.9%** | 多范围岗位导出、城市目录、回收站与独立 AI 评分；统一平台采集架构和智联只读采集 |
-| 5 | [@GioiaZheng](https://github.com/GioiaZheng) | **6.8%** | API Key 脱敏与安全读取；PDF 依赖降级；人工确认、招呼语和发送选择修复 |
-| 6 | [@atticus-zhou](https://github.com/atticus-zhou) | **6.5%** | AI 评分与招呼语重试、前台浏览器交互、送达验证和防重复发送 |
-| 7 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | **6.4%** | 监测回复轮次、安全操作、本地凭据与面板交互；猎聘临时失败/保存失败保留断点的共同实现 |
-| 8 | [@haohao-fly](https://github.com/haohao-fly) | **5.4%** | 岗位筛选、分页与统计；结构化评分、失败重试、投递队列和任务保护 |
-| 9 | [@hdfhssg](https://github.com/hdfhssg) | **4.6%** | 学历与招聘类型筛选、评分上下文、岗位池排序、投递队列和额度提示 |
-| 9 | [@meixiaoxie](https://github.com/meixiaoxie) | **4.6%** | 配置原子写入与无凭据下载；公司屏蔽、城市查询与 Windows 回归测试 |
+| 排名 | 贡献者 | 贡献分 | 榜内占比 | 主要贡献 |
+|:---:|---|---:|---:|---|
+| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | 377 | 13.3% | 智联可选 API-fetch 框架；前端产物按需构建与打包交付；智联配置、时间窗及硬过滤接入；三平台城市快照与加载回退等 |
+| 🥈 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 189 | 6.7% | 真实对话轮次同步与安全操作；Agent API 本机访问及确认/任务保护；外包精确匹配、一致性重算及回归；智联普通登录提示与真实登录墙区分等 |
+| 🥉 | [@yukinoshi](https://github.com/yukinoshi) | 159 | 5.6% | AI 错误分类传播与空响应重试；暂停评分自愈与失败落库；配置凭据优先级一致；Windows 保留端口自动回退等 |
+| 4 | [@shuaigechz-cloud](https://github.com/shuaigechz-cloud) | 148 | 5.2% | 可编辑、预览并人工确认的定制简历；原文和优化预览、显式选择；对应会话的发送送达验证；HR、自身与系统消息方向等 |
+| 5 | [@D1822787566](https://github.com/D1822787566) | 115 | 4.1% | 采集统计及有界错误明细持久化；手动岗位状态和历史入口；岗位池多选筛选与导出一致性；首次使用跨页交互引导等 |
+| 6 | [@zhenian-666](https://github.com/zhenian-666) | 109 | 3.9% | 统一采集架构与智联只读采集；独立 AI 评分与恢复流程；岗位回收站和恢复边界；多范围 CSV/XLSX 导出与城市目录 |
+| 7 | [@yuj-029](https://github.com/yuj-029) | 76 | 2.7% | 51job 只读采集核心与页面研究；51job API 采样、分页及断点核心；51job 共享薪资预筛及标题空白兼容 |
+| 8 | [@GioiaZheng](https://github.com/GioiaZheng) | 71 | 2.5% | 凭据脱敏、统一安全读取；限定可发送的 ready 岗位；PDF 依赖可选降级；人工确认与招呼语使用说明等 |
+| 9 | [@QC514227](https://github.com/QC514227) | 67 | 2.4% | HR 活跃度在采集与评分共用过滤；BOSS 全国城市编码及缓存刷新保留；今日投递按发送事件自然日计数；配置原子替换短暂占用时有界重试 |
+| 10 | [@Lvan826199](https://github.com/Lvan826199) | 60 | 2.1% | 岗位自动刷新及迟到响应隔离；reasoning effort 参数拒绝的限定兼容恢复；独立评分进度持续展示 |
 
-[查看完整榜单、证据链接、历月快照与计算口径](CONTRIBUTORS.md)
+[查看完整项目榜与历月记录](CONTRIBUTORS.md) · [查看维护贡献与工作量](MAINTENANCE_CONTRIBUTIONS.md) · [评分标准](CONTRIBUTION_CRITERIA.md) · [逐项证据](CONTRIBUTION_AUDIT_2026-12-04.md)
 
 ## 许可证
 

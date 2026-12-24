@@ -7,12 +7,15 @@ import { Slider } from '@/components/ui/slider'
 import { TagsInput } from '@/components/ui/tags-input'
 import { CityMultiSelect, type CityOption } from '@/components/config/CityMultiSelect'
 import { ResumeUploadSection } from '@/components/config/ResumeUploadSection'
+import { SendWindowsInput, sendWindowsError } from '@/components/config/SendWindowsInput'
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card'
 import { Save, RotateCcw, ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
 import { useState, useEffect, useRef } from 'react'
-import { PLATFORM_LABELS, PLATFORM_SHORT_LABELS } from '@/lib/platforms'
+import { EXTERNAL_PLATFORMS, PLATFORM_IDS, PLATFORM_LABELS, PLATFORM_SHORT_LABELS, YUPAO_PAGE_LIMIT_HINT, isPlatformId, type PlatformId } from '@/lib/platforms'
 
 const AI_SERVICES = {
+  codex_cli: { label: '本机 Codex', provider: 'local_cli', baseUrl: '', defaultModel: '', keyEnv: '' },
+  claude_cli: { label: '本机 Claude Code', provider: 'local_cli', baseUrl: '', defaultModel: '', keyEnv: '' },
   anthropic: {
     label: 'Claude / Anthropic',
     provider: 'anthropic',
@@ -35,7 +38,7 @@ const AI_SERVICES = {
     keyEnv: 'ARK_API_KEY',
   },
   custom: {
-    label: '其他 OpenAI 兼容接口',
+    label: '自定义服务（任意兼容模型）',
     provider: 'openai_compatible',
     baseUrl: '',
     defaultModel: '',
@@ -43,8 +46,11 @@ const AI_SERVICES = {
   },
 } as const
 
-type AiService = keyof typeof AI_SERVICES
-type PlatformId = 'boss' | 'zhilian' | '51job' | 'liepin'
+type AiService = string
+type AiPreset = {
+  label: string; provider: string; baseUrl: string; defaultModel: string; keyEnv: string
+  authMode?: string; tokenLimitField?: string
+}
 
 const BOSS_FILTER_OPTIONS = {
   job_type: ['全职', '兼职', '实习'],
@@ -56,6 +62,7 @@ const BOSS_FILTER_OPTIONS = {
 
 export default function ConfigPage() {
   const { config, schema, loading, saving, dirty, error, message, updateConfig, saveConfig, resetConfig } = useConfig()
+  const windowError = config ? sendWindowsError(config.throttle?.send_windows ?? ['09:00-16:00']) : null
   const requestedSection = new URLSearchParams(window.location.search).get('section')
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(() => ({
     profile: true,
@@ -63,19 +70,55 @@ export default function ConfigPage() {
     ...(requestedSection ? { [requestedSection]: true } : {}),
   }))
   const [aiTest, setAiTest] = useState<{ testing: boolean; ok?: boolean; message?: string }>({ testing: false })
+  const [localAiBusy, setLocalAiBusy] = useState(false)
+  const localAi = ['codex_cli', 'claude_cli'].includes(config?.ai?.service)
+  // The backend registry owns provider choices and endpoints; no frontend vendor allowlist.
+  const aiServices: Record<string, AiPreset> = { ...AI_SERVICES }
+  for (const [id, preset] of Object.entries(schema?.ai_services || {}) as [string, Record<string, string>][]) {
+    aiServices[id] = {
+      label: preset.label, provider: preset.provider, baseUrl: preset.base_url,
+      defaultModel: preset.default_model || '', keyEnv: preset.key_env,
+      authMode: preset.auth_mode, tokenLimitField: preset.token_limit_field,
+    }
+  }
+  const selectedService = config?.ai?.service || (config?.ai?.provider === 'openai_compatible' ? 'custom' : 'anthropic')
+  const selectedPreset = aiServices[selectedService] || aiServices.custom
+  const selectedProvider = config?.ai?.provider || selectedPreset.provider
+  const noAuth = (config?.ai?.auth_mode || selectedPreset.authMode || 'api_key') === 'none'
+
+  const handleLocalAi = async (action: 'authorize' | 'revoke') => {
+    if (dirty) {
+      setAiTest({ testing: false, ok: false, message: '请先保存当前配置，再验证或撤销授权。' })
+      return
+    }
+    setLocalAiBusy(true)
+    setAiTest({ testing: false })
+    try {
+      const res = await fetch(`/api/config/local-ai/${action}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: true }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data.success) throw new Error(data.error || '本机 AI 操作失败')
+      updateConfig('ai.local_cli_authorized', action === 'authorize', { markDirty: false })
+      setAiTest({ testing: false, ok: true, message: data.message })
+    } catch (error) {
+      setAiTest({ testing: false, ok: false, message: error instanceof Error ? error.message : '本机 AI 操作失败' })
+    } finally {
+      setLocalAiBusy(false)
+    }
+  }
   const [modelList, setModelList] = useState<{ loading: boolean; models: string[]; message?: string; error?: boolean }>({ loading: false, models: [] })
   const modelRequest = useRef<AbortController | null>(null)
   const [cityOptions, setCityOptions] = useState<CityOption[]>([])
-  const [zhilianCityOptions, setZhilianCityOptions] = useState<CityOption[]>([])
-  const [job51CityOptions, setJob51CityOptions] = useState<CityOption[]>([])
-  const [liepinCityOptions, setLiepinCityOptions] = useState<CityOption[]>([])
+  const [externalCities, setExternalCities] = useState<Partial<Record<PlatformId, CityOption[]>>>({})
   const [cityRefreshing, setCityRefreshing] = useState(false)
   const [cityMessage, setCityMessage] = useState('')
 
   useEffect(() => {
     setModelList({ loading: false, models: [] })
     return () => modelRequest.current?.abort()
-  }, [config?.ai?.service, config?.ai?.provider, config?.ai?.base_url, config?.ai?.api_key, config?.ai?.api_key_masked, config?.ai?.auth_token_masked, config?.ai?.clear_credentials])
+  }, [config?.ai?.service, config?.ai?.provider, config?.ai?.auth_mode, config?.ai?.base_url, config?.ai?.api_key, config?.ai?.api_key_masked, config?.ai?.auth_token_masked, config?.ai?.clear_credentials])
 
   const handleFetchModels = async () => {
     modelRequest.current?.abort()
@@ -112,24 +155,18 @@ export default function ConfigPage() {
         if (!data.ok) setCityMessage(data.error || '本地城市列表读取失败')
       })
       .catch(() => setCityMessage('本地城市列表读取失败'))
-    fetch('/api/cities?platform=zhilian', { cache: 'no-store' })
-      .then(r => r.json())
-      .then(data => {
-        if (Array.isArray(data.cities)) setZhilianCityOptions(data.cities)
-      })
-      .catch(() => {})
-    fetch('/api/cities?platform=51job', { cache: 'no-store' })
-      .then(r => r.json())
-      .then(data => {
-        if (Array.isArray(data.cities)) setJob51CityOptions(data.cities)
-      })
-      .catch(() => {})
-    fetch('/api/cities?platform=liepin', { cache: 'no-store' })
-      .then(r => r.json())
-      .then(data => {
-        if (Array.isArray(data.cities)) setLiepinCityOptions(data.cities)
-      })
-      .catch(() => {})
+    let cancelled = false
+    for (const platform of EXTERNAL_PLATFORMS) {
+      fetch(`/api/cities?platform=${platform}`, { cache: 'no-store' })
+        .then(response => response.json())
+        .then(data => {
+          if (!cancelled && Array.isArray(data.cities)) {
+            setExternalCities(previous => ({ ...previous, [platform]: data.cities }))
+          }
+        })
+        .catch(() => {})
+    }
+    return () => { cancelled = true }
   }, [])
 
   const toggleSection = (key: string) => {
@@ -165,15 +202,19 @@ export default function ConfigPage() {
     ) {
       return
     }
-    const preset = AI_SERVICES[service]
+    const preset = aiServices[service]
     updateConfig('ai.service', service)
     updateConfig('ai.provider', preset.provider)
     updateConfig('ai.base_url', preset.baseUrl)
     updateConfig('ai.model', preset.defaultModel)
+    updateConfig('ai.auth_mode', preset.authMode || 'api_key')
+    updateConfig('ai.token_limit_field', preset.tokenLimitField || 'max_tokens')
+    updateConfig('ai.thinking', 'off')
     updateConfig('ai.api_key', '')
     updateConfig('ai.api_key_masked', '')
     updateConfig('ai.auth_token_masked', '')
     updateConfig('ai.clear_credentials', true)
+    updateConfig('ai.local_cli_authorized', false)
     setAiTest({ testing: false })
   }
 
@@ -224,7 +265,7 @@ export default function ConfigPage() {
   }
 
   const updatePlatformCities = (platform: PlatformId, cities: string[]) => {
-    const platformCityOptions = platform === 'zhilian' ? zhilianCityOptions : platform === 'liepin' ? liepinCityOptions : job51CityOptions
+    const platformCityOptions = externalCities[platform] ?? []
     const cityCodes = platform !== 'boss'
       ? Object.fromEntries(cities.map(city => {
         const found = platformCityOptions.find(option => option.name.replace(/市$/, '') === city.replace(/市$/, ''))
@@ -239,7 +280,7 @@ export default function ConfigPage() {
   const setPlatformEnabled = (platform: PlatformId, enabled: boolean) => {
     updateConfig(`platforms.${platform}.enabled`, enabled)
     const currentOrder: PlatformId[] = Array.isArray(config?.collection?.default_order)
-      ? config.collection.default_order.filter((item: unknown): item is PlatformId => item === 'boss' || item === 'zhilian' || item === '51job' || item === 'liepin')
+      ? config.collection.default_order.filter((item: unknown): item is PlatformId => isPlatformId(item))
       : ['boss'] as PlatformId[]
     const nextOrder = enabled
       ? [...currentOrder, ...(!currentOrder.includes(platform) ? [platform] : [])]
@@ -248,8 +289,8 @@ export default function ConfigPage() {
   }
 
   const setCollectionOrder = (value: string) => {
-    const enabled = (['boss', 'zhilian', '51job', 'liepin'] as PlatformId[]).filter(platform => config?.platforms?.[platform]?.enabled !== false)
-    const requested = value.split(',').filter((item): item is PlatformId => item === 'boss' || item === 'zhilian' || item === '51job' || item === 'liepin')
+    const enabled = PLATFORM_IDS.filter(platform => (config?.platforms?.[platform]?.enabled ?? platform === 'boss'))
+    const requested = value.split(',').filter((item): item is PlatformId => isPlatformId(item))
     const next = [...requested, ...enabled.filter(platform => !requested.includes(platform))]
     updateConfig('collection.default_order', next.length ? next : ['boss'])
   }
@@ -282,9 +323,11 @@ export default function ConfigPage() {
   const bossTheoreticalPages = bossEstimateKeywords.length * bossEstimateCities.length * bossEstimateMaxPages
   const bossDailySearchLimit = Math.max(Number(config.collection?.daily_search_page_limit) || 60, 1)
   const bossTheoreticalExceedsLimit = bossTheoreticalPages > bossDailySearchLimit
+  const guidePlatform = PLATFORM_IDS
+    .find(platform => config.platforms?.[platform]?.enabled ?? platform === 'boss')
 
   return (
-    <div className="h-full overflow-y-auto space-y-4 pr-4">
+    <fieldset disabled={localAiBusy} className="h-full min-w-0 overflow-y-auto space-y-4 pr-4">
         {/* Actions bar */}
         <div className="flex items-center justify-between sticky top-0 bg-background z-10 py-2">
           <div className="flex items-center gap-2">
@@ -297,17 +340,21 @@ export default function ConfigPage() {
           </div>
           <div className="flex items-center gap-2">
             <Button variant="ghost" size="sm" onClick={resetConfig}><RotateCcw className="w-3 h-3 mr-1" />重置</Button>
-            <Button size="sm" onClick={saveConfig} disabled={saving || !dirty}><Save className="w-3 h-3 mr-1" />{saving ? '保存中...' : '保存'}</Button>
+            <Button data-tour="config-save" size="sm" onClick={saveConfig} disabled={saving || !dirty || !!windowError}><Save className="w-3 h-3 mr-1" />{saving ? '保存中...' : '保存'}</Button>
           </div>
         </div>
+
+        {windowError && <p className="text-xs text-danger">发送时间窗口有误，请展开「反监测设置」修正后保存：{windowError}</p>}
 
         {/* Profile Section */}
         <SectionCard title="个人信息" sectionKey="profile" expanded={expandedSections} toggle={toggleSection}>
           <div className="space-y-4">
-            <ResumeUploadSection
-              currentResumePath={config.profile?.resume_path || ''}
-              updateConfig={updateConfig}
-            />
+            <div data-tour="resume-upload">
+              <ResumeUploadSection
+                currentResumePath={config.profile?.resume_path || ''}
+                updateConfig={updateConfig}
+              />
+            </div>
             <div className="grid grid-cols-2 gap-4">
               <Field label="最高学历">
                 <Select value={config.profile?.education || ''} onChange={e => updateConfig('profile.education', e.target.value)}>
@@ -328,7 +375,32 @@ export default function ConfigPage() {
                 </Select>
               </Field>
             </div>
-            <Field label="招呼语偏好">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <label className="text-xs text-foreground">AI 生成招呼语</label>
+                <p className="mt-1 text-xs text-muted">关闭后使用你填写的固定文案，发送仍需确认。</p>
+              </div>
+              <Switch
+                aria-label="AI 生成招呼语"
+                checked={config.profile?.ai_greeting_enabled ?? true}
+                onChange={value => updateConfig('profile.ai_greeting_enabled', value)}
+              />
+            </div>
+            {(config.profile?.ai_greeting_enabled ?? true) === false && (
+              <Field label="固定招呼语">
+                <textarea
+                  aria-label="固定招呼语"
+                  value={config.profile?.fixed_greeting || ''}
+                  onChange={e => updateConfig('profile.fixed_greeting', e.target.value)}
+                  placeholder="填写你希望使用的招呼语"
+                  rows={3}
+                  maxLength={300}
+                  className="w-full resize-y rounded-md border border-card-border bg-surface px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
+                />
+                <p className="mt-1 text-xs text-muted">保存后，新生成时原样使用，不调用 AI。已有文案保留，可逐条编辑。</p>
+              </Field>
+            )}
+            {(config.profile?.ai_greeting_enabled ?? true) && <Field label="招呼语偏好">
               <textarea
                 value={config.profile?.greeting_preference || ''}
                 onChange={e => updateConfig('profile.greeting_preference', e.target.value)}
@@ -338,7 +410,7 @@ export default function ConfigPage() {
                 className="w-full resize-y rounded-md border border-card-border bg-surface px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted focus:border-primary"
               />
               <p className="mt-1 text-xs text-muted">仅补充语气和内容偏好，不能覆盖真实简历与安全规则。</p>
-            </Field>
+            </Field>}
             <NumberRangeField
               label="期望薪资范围（K）"
               minValue={config.profile?.salary_min ?? 0}
@@ -361,9 +433,9 @@ export default function ConfigPage() {
             <div className="flex items-center justify-between rounded-xl border border-card-border bg-surface px-3 py-2">
               <div>
                 <label className="text-xs text-foreground">过滤面议/无法解析薪资</label>
-                <p className="mt-1 text-xs text-muted">关闭后这类岗位会保留给 AI 综合判断。</p>
+                <p className="mt-1 text-xs text-muted">{config.profile?.allow_internship ? '已接受实习，自动关闭此过滤，避免日薪岗位被误排除。' : '关闭后这类岗位会保留给 AI 综合判断。'}</p>
               </div>
-              <Switch checked={config.profile?.filter_unparsed_salary ?? true} onChange={v => updateConfig('profile.filter_unparsed_salary', v)} />
+              <Switch aria-label="过滤面议/无法解析薪资" checked={config.profile?.allow_internship ? false : (config.profile?.filter_unparsed_salary ?? true)} disabled={config.profile?.allow_internship === true} onChange={v => updateConfig('profile.filter_unparsed_salary', v)} />
             </div>
             <Field label="BOSS HR 活跃时间（天）">
               <Input type="number" min={0} max={365} step={1} aria-label="BOSS HR 活跃时间（天）"
@@ -390,7 +462,10 @@ export default function ConfigPage() {
             </Field>
             <div className="flex items-center justify-between">
               <label className="text-xs text-foreground">接受实习/管培岗位</label>
-              <Switch checked={config.profile?.allow_internship ?? false} onChange={v => updateConfig('profile.allow_internship', v)} />
+              <Switch aria-label="接受实习/管培岗位" checked={config.profile?.allow_internship ?? false} onChange={v => {
+                updateConfig('profile.allow_internship', v)
+                if (v) updateConfig('profile.filter_unparsed_salary', false)
+              }} />
             </div>
           </div>
         </SectionCard>
@@ -399,12 +474,12 @@ export default function ConfigPage() {
         <SectionCard title="搜索设置" sectionKey="search" expanded={expandedSections} toggle={toggleSection}>
           <div className="space-y-4">
             <p className="rounded-xl border border-card-border bg-surface px-3 py-2 text-xs leading-5 text-muted">
-              智联、前程无忧和猎聘只自动采集、评分和生成招呼语；岗位池会提供原平台链接，你完成投递后可手动标记“已发送”。BossHunter 不会替你在这些平台发送、回复或监听。
+              外部渠道的岗位可以采集、评分和生成招呼语。在原平台投递后，可回到岗位池标记“已发送”。
             </p>
-            {(['boss', 'zhilian', '51job', 'liepin'] as PlatformId[]).map(platform => {
+            {PLATFORM_IDS.map(platform => {
               const search = platformSearch(platform)
               const label = PLATFORM_LABELS[platform]
-              const platformCityOptions = platform === 'zhilian' ? zhilianCityOptions : platform === 'liepin' ? liepinCityOptions : job51CityOptions
+              const platformCityOptions = externalCities[platform] ?? []
               const enabled = config.platforms?.[platform]?.enabled ?? platform === 'boss'
               const cities = Array.isArray(search.cities) && search.cities.length
                 ? search.cities
@@ -412,8 +487,8 @@ export default function ConfigPage() {
               const cityInput = cities.join(', ')
               const bossFilters = search.filters && typeof search.filters === 'object' ? search.filters : {}
               return (
-                <div key={platform} className={`rounded-2xl border p-4 ${enabled ? 'border-primary/30 bg-surface' : 'border-card-border bg-card opacity-70'}`}>
-                  <div className="flex items-center justify-between gap-3">
+                <div key={platform} data-tour={!guidePlatform && platform === 'boss' ? 'search-city' : undefined} className={`rounded-2xl border p-4 ${enabled ? 'border-primary/30 bg-surface' : 'border-card-border bg-card opacity-70'}`}>
+                  <div data-tour={!guidePlatform && platform === 'boss' ? 'search-keywords' : undefined} className="flex items-center justify-between gap-3">
                     <label className="flex items-center gap-2 text-sm font-black text-foreground">
                       <input type="checkbox" checked={enabled} onChange={event => setPlatformEnabled(platform, event.target.checked)} className="h-4 w-4 accent-primary" />
                       {label}
@@ -421,11 +496,12 @@ export default function ConfigPage() {
                     <span className="text-xs text-muted">{enabled ? '已启用' : '未启用'}</span>
                   </div>
                   {enabled && <div className="mt-4 space-y-3">
-                    <Field label="搜索关键词" hint={platform === 'boss' ? '输入岗位后请按回车键确认，多岗位用","隔开，否则配置无法保存。' : undefined}>
+                    <Field label="搜索关键词" dataTour={platform === guidePlatform ? 'search-keywords' : undefined} hint={platform === 'boss' ? '输入岗位后请按回车键确认，多岗位用","隔开，否则配置无法保存。' : undefined}>
                       <TagsInput value={Array.isArray(search.keywords) ? search.keywords : []} onChange={value => updatePlatformSearch(platform, 'keywords', value)} placeholder="如：人力、产品运营" />
                     </Field>
-                    <Field label="搜索城市">
+                    <Field label="搜索城市" dataTour={platform === guidePlatform && platform !== 'boss' ? 'search-city' : undefined}>
                       {platform === 'boss' ? <CityMultiSelect
+                        tourTarget={platform === guidePlatform ? 'search-city' : undefined}
                         options={cityOptions}
                         value={cities}
                         onChange={value => updatePlatformCities(platform, value)}
@@ -435,7 +511,7 @@ export default function ConfigPage() {
                       /> : <>
                         <Input list={`config-${platform}-city-options`} value={cityInput} onChange={event => updatePlatformCities(platform, event.target.value.split(/[,，]/).map(value => value.trim()).filter(Boolean))} placeholder={platform === '51job' ? '如：上海' : '如：深圳'} />
                         <datalist id={`config-${platform}-city-options`}>{platformCityOptions.map(city => <option key={city.code} value={city.name} />)}</datalist>
-                        <p className="mt-1 text-xs text-muted">{PLATFORM_SHORT_LABELS[platform]}只使用已验证的城市编码；当前内置 {platformCityOptions.length} 个城市。</p>
+                        <p className="mt-1 text-xs text-muted">{PLATFORM_SHORT_LABELS[platform]}可选 {platformCityOptions.length} 个地区。</p>
                         {!!cities.length && <div className="mt-2 flex flex-wrap gap-1">{cities.map((city: string) => {
                           const matched = platformCityOptions.find(option => option.name.replace(/市$/, '') === city.replace(/市$/, ''))
                           return <span key={city} className={`rounded-full px-2 py-1 text-xs ${matched ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'}`}>{city} · {matched ? '已自动识别' : '暂未收录'}</span>
@@ -443,8 +519,8 @@ export default function ConfigPage() {
                       </>}
                     </Field>
                     <div className="grid gap-3 md:grid-cols-2">
-                      <Field label="最大页数">
-                        <Input type="number" value={search.max_pages || (platform === 'boss' ? 3 : 1)} onChange={event => updatePlatformSearch(platform, 'max_pages', Number(event.target.value))} min={1} max={10} />
+                      <Field label="最大页数" hint={platform === 'yupao' ? YUPAO_PAGE_LIMIT_HINT : undefined}>
+                        <Input type="number" disabled={platform === 'yupao'} value={platform === 'yupao' ? 1 : search.max_pages || (platform === 'boss' ? 3 : 1)} onChange={event => updatePlatformSearch(platform, 'max_pages', Number(event.target.value))} min={1} max={10} />
                         {platform === 'boss' && bossTheoreticalPages > 0 && (
                           <p className={`mt-1 rounded-lg px-3 py-2 text-xs ${bossTheoreticalExceedsLimit ? 'bg-warning-soft font-bold text-warning' : 'bg-success-soft text-success'}`}>
                             理论最多 {bossTheoreticalPages} 页（{bossEstimateKeywords.length} 个关键词 × {bossEstimateCities.length} 个城市 × {bossEstimateMaxPages} 页）。
@@ -457,10 +533,14 @@ export default function ConfigPage() {
                       <Field label="排序">
                         <Select value={search.sort || 'default'} onChange={event => updatePlatformSearch(platform, 'sort', event.target.value)}>
                           <option value="default">默认</option>
-                          {platform !== '51job' && <option value="newest">最新</option>}
+                          {(platform === 'boss' || platform === 'zhilian' || platform === 'liepin') && <option value="newest">最新</option>}
                         </Select>
                       </Field>
                     </div>
+                    {platform === 'boss' && <div className="space-y-3 border-t border-card-border pt-3">
+                      <label className="flex items-center justify-between text-sm font-bold">城市低产切换<Switch checked={search.city_yield_policy?.enabled ?? true} onChange={enabled => updatePlatformSearch('boss', 'city_yield_policy', { warmup_minutes: 10, window_minutes: 5, min_new_jobs: 5, ...search.city_yield_policy, enabled })} /></label>
+                      <div className="grid gap-3 sm:grid-cols-3">{([{ key: 'warmup_minutes', label: '首次检查（分钟）', initial: 10, max: 60 }, { key: 'window_minutes', label: '检查间隔（分钟）', initial: 5, max: 30 }, { key: 'min_new_jobs', label: '窗口最低新增', initial: 5, max: 1000 }]).map(field => <Field key={field.key} label={field.label}><Input type="number" min={1} max={field.max} value={search.city_yield_policy?.[field.key] ?? field.initial} onChange={event => updatePlatformSearch('boss', 'city_yield_policy', { enabled: true, warmup_minutes: 10, window_minutes: 5, min_new_jobs: 5, ...search.city_yield_policy, [field.key]: Number(event.target.value) })} /></Field>)}</div>
+                    </div>}
                     {platform === 'boss' && <div className="space-y-3 rounded-xl border border-card-border bg-card p-3">
                       <p className="text-xs font-black text-foreground">BOSS 搜索筛选（可选）</p>
                       <div className="grid gap-3 md:grid-cols-2">
@@ -499,6 +579,22 @@ export default function ConfigPage() {
                         />
                         <p className="mt-1 text-xs text-muted">只接受数字编码；无效内容会被安全忽略。</p>
                       </Field>
+                      <Field label="HR 活跃度（本地过滤）">
+                        <Select
+                          aria-label="HR 活跃度过滤"
+                          value={String(config.profile?.hr_active_max_days ?? 0)}
+                          onChange={event => updateConfig('profile.hr_active_max_days', Number(event.target.value))}
+                        >
+                          <option value="0">不限（保留所有活跃度）</option>
+                          <option value="7">7 天内（刚刚 / 今日 / 本周）</option>
+                          <option value="14">14 天内（含 2 周内）</option>
+                          <option value="30">30 天内（含本月）</option>
+                          <option value="60">60 天内（含 2 月内）</option>
+                          <option value="90">90 天内（含 3 月内）</option>
+                          <option value="180">180 天内（含近半年）</option>
+                        </Select>
+                        <p className="mt-1 text-xs text-muted">BOSS 搜索本身没有活跃度参数：系统读取详情页的 HR 活跃时间后本地过滤，超过所选天数的岗位不会入库，也不参与 AI 评分。未显示活跃度的岗位会保留。</p>
+                      </Field>
                     </div>}
                   </div>}
                 </div>
@@ -513,6 +609,10 @@ export default function ConfigPage() {
                   <option value="zhilian,boss">智联招聘 → BOSS 直聘</option>
                   <option value="51job">前程无忧</option>
                   <option value="liepin">猎聘</option>
+                  <option value="yupao">鱼泡直聘</option>
+                  {Array.isArray(config.collection?.default_order) && config.collection.default_order.length > 1 && !['boss,zhilian', 'zhilian,boss', 'boss,zhilian,51job', 'boss,zhilian,51job,liepin'].includes(config.collection.default_order.join(',')) && (
+                    <option value={config.collection.default_order.join(',')}>{config.collection.default_order.map((id: string) => PLATFORM_SHORT_LABELS[id]).join(' → ')}</option>
+                  )}
                   <option value="boss,zhilian,51job">BOSS → 智联 → 前程无忧</option>
                   <option value="boss,zhilian,51job,liepin">BOSS → 智联 → 前程无忧 → 猎聘</option>
                 </Select>
@@ -540,31 +640,65 @@ export default function ConfigPage() {
         {/* AI Section */}
         <SectionCard title="AI 设置" sectionKey="ai" expanded={expandedSections} toggle={toggleSection}>
           <div className="space-y-4">
-            <Field label="提供商">
-              <Select
-                value={config.ai?.service || (config.ai?.provider === 'openai_compatible' ? 'custom' : 'anthropic')}
+            <Field label="提供商" dataTour="ai-fields">
+              <Select aria-label="AI 服务商" disabled={localAiBusy}
+                value={selectedService}
                 onChange={e => handleAiServiceChange(e.target.value as AiService)}
               >
-                {Object.entries(AI_SERVICES).map(([value, preset]) => (
-                  <option key={value} value={value}>{preset.label}</option>
-                ))}
+                <optgroup label="模型服务">
+                  {Object.entries(aiServices).filter(([, preset]) => preset.provider !== 'local_cli').map(([value, preset]) => (
+                    <option key={value} value={value}>{preset.label}</option>
+                  ))}
+                </optgroup>
+                <optgroup label="本机 AI 工具（可选）">
+                  {Object.entries(aiServices).filter(([, preset]) => preset.provider === 'local_cli').map(([value, preset]) => (
+                    <option key={value} value={value} disabled={schema?.ai_services?.[value]?.provider !== 'local_cli'}>{preset.label}</option>
+                  ))}
+                </optgroup>
               </Select>
-              <p className="mt-1 text-xs text-muted">
-                BossHunter 会自动配置协议和服务地址；也可安全复用环境变量 {
-                  AI_SERVICES[(config.ai?.service || (config.ai?.provider === 'openai_compatible' ? 'custom' : 'anthropic')) as AiService].keyEnv
-                }，不会在前端显示其内容。
-              </p>
+              {schema?.ai_services?.codex_cli?.provider !== 'local_cli' && (
+                <p className="mt-1 text-xs text-muted">当前后端未提供本机 Codex。请更新并重启 BossHunter 后端，再刷新本页。</p>
+              )}
+              {!localAi && <p className="mt-1 text-xs text-muted">
+                {noAuth ? '当前接口无需认证，不会读取或发送保存的 Key 和环境变量凭据。' : `自动填写服务地址，也可使用环境变量 ${selectedProvider === 'anthropic' ? 'ANTHROPIC_API_KEY' : selectedPreset.keyEnv}。地址和模型均可修改。`}
+              </p>}
+              <p className="mt-1 text-xs text-muted">其他服务商可选择“自定义服务”，通过兼容协议接入，不限制模型 ID 或部署设备。</p>
             </Field>
+            {selectedService === 'custom' && <Field label="接口协议">
+              <Select aria-label="接口协议" value={selectedProvider} onChange={e => {
+                updateConfig('ai.provider', e.target.value)
+                if (e.target.value === 'anthropic') updateConfig('ai.auth_mode', 'api_key')
+                setAiTest({ testing: false })
+              }}>
+                <option value="openai_compatible">OpenAI 兼容（Chat Completions）</option>
+                <option value="anthropic">Anthropic 兼容（Messages）</option>
+              </Select>
+            </Field>}
+            {localAi && <div className="rounded-xl border border-primary/20 p-4 space-y-3">
+              <p className="text-sm">先在终端安装并登录对应工具，再保存本页配置，点击“验证并授权”。</p>
+              <p className="text-xs text-muted">Codex 的模型名称留空时，使用其配置文件中已选择的模型；若尚未配置模型，请填写账号可用的模型 ID。</p>
+              <p className="text-xs text-muted">请先在终端登录所选工具。验证和任务调用均使用工具自身的登录状态，不继承启动环境中的 API Key、网关地址或代理设置。</p>
+              <p className="text-xs text-muted">验证会发送一条简短测试请求，消耗少量额度。授权后，该工具会接收任务所需的简历和岗位文本，并可能发送至其模型服务。</p>
+              <p role="status" className="text-xs text-muted">{config.ai?.local_cli_authorized ? '已验证并授权' : '尚未验证授权'}。工具、模型或登录目录变更后需要重新授权。</p>
+              <div className="flex gap-2">
+                <Button type="button" disabled={localAiBusy || dirty} onClick={() => handleLocalAi('authorize')}>
+                  {localAiBusy ? '处理中…' : '验证并授权'}
+                </Button>
+                <Button type="button" variant="secondary" disabled={localAiBusy || dirty || !config.ai?.local_cli_authorized} onClick={() => handleLocalAi('revoke')}>撤销授权</Button>
+              </div>
+              {dirty && <p className="text-xs text-muted">请先保存配置，再验证授权。</p>}
+            </div>}
             <Field label="模型名称">
               <div className="flex flex-wrap gap-2">
-                <Input aria-label="模型名称" className="min-w-0 flex-1 basis-40" value={config.ai?.model || ''} onChange={e => {
+                <Input aria-label="模型名称" disabled={localAiBusy} className="min-w-0 flex-1 basis-40" value={config.ai?.model || ''} onChange={e => {
                   updateConfig('ai.model', e.target.value)
+                  if (localAi) updateConfig('ai.local_cli_authorized', false)
                   setAiTest({ testing: false })
-                }} placeholder="填写服务商当前支持的模型 ID" />
-                <Button type="button" variant="secondary" disabled={modelList.loading} onClick={handleFetchModels}>
+                }} placeholder={localAi ? '留空使用工具默认模型' : '填写服务商当前支持的模型 ID'} />
+                {!localAi && <Button type="button" variant="secondary" disabled={modelList.loading} onClick={handleFetchModels}>
                   {modelList.loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />}
                   {modelList.loading ? '获取中…' : '获取模型列表'}
-                </Button>
+                </Button>}
               </div>
               {modelList.models.length > 0 && (
                 <Select aria-label="可用模型" className="mt-2 pr-8 appearance-auto" value={modelList.models.includes(config.ai?.model) ? config.ai.model : ''} onChange={e => {
@@ -575,24 +709,40 @@ export default function ConfigPage() {
                   {modelList.models.map(model => <option key={model} value={model}>{model}</option>)}
                 </Select>
               )}
-              <p role="status" className={`mt-1 text-xs ${modelList.error ? 'text-danger' : 'text-muted'}`}>
+              {!localAi && <p role="status" className={`mt-1 text-xs ${modelList.error ? 'text-danger' : 'text-muted'}`}>
                 {modelList.message || '按当前 Base URL 和 API Key 获取，无需先保存配置。'}
-              </p>
+              </p>}
             </Field>
-            <Field label="API Key">
+            {!localAi && <>
+            <Field label="认证方式">
+              <Select aria-label="认证方式" value={noAuth ? 'none' : 'api_key'} onChange={e => {
+                updateConfig('ai.auth_mode', e.target.value)
+                setAiTest({ testing: false })
+              }}>
+                <option value="api_key">API Key / Bearer Token</option>
+                {selectedProvider === 'openai_compatible' && <option value="none">无需认证（服务端允许时）</option>}
+              </Select>
+            </Field>
+            {!noAuth && <Field label="API Key">
               <Input type="password" value={config.ai?.api_key || ''} onChange={e => {
                 updateConfig('ai.api_key', e.target.value)
                 setAiTest({ testing: false })
               }} placeholder={config.ai?.api_key_masked || '也可通过环境变量设置'} />
               <p className="mt-1 text-xs text-muted">填写后优先生效；留空时才读取环境变量。</p>
-            </Field>
+            </Field>}
             <Field label="Base URL">
-              <Input value={config.ai?.base_url || ''} onChange={e => {
+              <Input aria-label="Base URL" value={config.ai?.base_url || ''} onChange={e => {
                 updateConfig('ai.base_url', e.target.value)
                 setAiTest({ testing: false })
               }} placeholder="留空使用默认" />
               <p className="mt-1 text-xs text-muted">填写后优先生效；留空时使用环境变量或服务商默认地址。</p>
             </Field>
+            {selectedProvider === 'openai_compatible' && <Field label="输出 Token 参数">
+              <Select aria-label="输出 Token 参数" value={config.ai?.token_limit_field || selectedPreset.tokenLimitField || 'max_tokens'} onChange={e => updateConfig('ai.token_limit_field', e.target.value)}>
+                <option value="max_tokens">max_tokens（通用兼容接口）</option>
+                <option value="max_completion_tokens">max_completion_tokens（部分推理模型）</option>
+              </Select>
+            </Field>}
             <div className="grid gap-4 md:grid-cols-2">
               <Field label="Thinking 模式">
                 <Select
@@ -617,6 +767,7 @@ export default function ConfigPage() {
                 />
               </Field>
             </div>
+            </>}
             <Field label="AI 请求超时 (秒)">
               <Input
                 type="number"
@@ -642,36 +793,26 @@ export default function ConfigPage() {
               </div>
               <Switch checked={config.ai?.scoring_second_review ?? false} onChange={v => updateConfig('ai.scoring_second_review', v)} />
             </div>
-            <div className="rounded-2xl border border-primary/20 bg-surface-muted p-4">
+            {(config.profile?.ai_greeting_enabled ?? true) && <div className="rounded-2xl border border-primary/20 bg-surface-muted p-4">
               <div className="flex items-center justify-between gap-4">
                 <div>
-                  <label className="text-sm font-black text-foreground">生成招呼语优化建议</label>
-                  <p className="mt-1 text-xs leading-5 text-muted">保留首次生成原文，同时生成可对比的优化预览和触发原因；关闭后只生成一版。</p>
+                  <label className="text-sm font-black text-foreground">招呼语质量提醒</label>
+                  <p className="mt-1 text-xs leading-5 text-muted">可选检查一次，只提供建议，不拒绝或自动改写文案。默认关闭。</p>
                 </div>
                 <Switch
-                  checked={config.ai?.greeting_style_suggestions ?? true}
+                  aria-label="招呼语质量提醒"
+                  checked={config.ai?.greeting_style_suggestions ?? false}
                   onChange={value => updateConfig('ai.greeting_style_suggestions', value)}
                 />
               </div>
-              <div className="mt-3 flex items-center justify-between gap-4 border-t border-primary/10 pt-3">
-                <div>
-                  <label className="text-sm font-black text-foreground">自动采用优化版</label>
-                  <p className="mt-1 text-xs leading-5 text-muted">默认关闭。关闭时，发送前必须选择保留原文或采用优化版。</p>
-                </div>
-                <Switch
-                  checked={config.ai?.greeting_auto_apply_style ?? false}
-                  disabled={(config.ai?.greeting_style_suggestions ?? true) === false}
-                  onChange={value => updateConfig('ai.greeting_auto_apply_style', value)}
-                />
-              </div>
-            </div>
+            </div>}
             <div className="rounded-2xl border border-card-border bg-surface p-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-sm font-black text-foreground">AI 连接检测</div>
-                  <p className="mt-1 text-xs text-muted">不会消耗对话 Token；检测已保存的 Key、Base URL 和服务可用性。</p>
+                  <p className="mt-1 text-xs text-muted">{localAi ? '检查本地授权记录和工具是否变更；实际登录及额度在执行时检查。' : '不会消耗对话 Token；检测已保存的 Key、Base URL 和服务可用性。'}</p>
                 </div>
-                <Button variant="secondary" size="sm" onClick={handleAiTest} disabled={aiTest.testing}>
+                <Button variant="secondary" size="sm" onClick={handleAiTest} disabled={aiTest.testing || localAiBusy}>
                   {aiTest.testing ? '检测中...' : '测试连接'}
                 </Button>
               </div>
@@ -699,7 +840,8 @@ export default function ConfigPage() {
                 )}
               </Field>
               <Field label="BOSS 单日详情页尝试上限">
-                <Input type="number" value={config.collection?.daily_detail_page_limit ?? 150} onChange={e => updateConfig('collection.daily_detail_page_limit', Number(e.target.value))} min={1} max={500} />
+                <Input type="number" value={config.collection?.daily_detail_page_limit ?? 900} onChange={e => updateConfig('collection.daily_detail_page_limit', Number(e.target.value))} min={1} max={1000} />
+                <p className="mt-1 text-xs text-muted">只计算打开岗位详情的尝试；列表中跳过的重复、过滤岗位不占用详情额度。详情访问也计入下方总上限。</p>
               </Field>
               <Field label="BOSS 连续页面失败停止阈值">
                 <Input type="number" value={config.collection?.max_consecutive_page_failures ?? 3} onChange={e => updateConfig('collection.max_consecutive_page_failures', Number(e.target.value))} min={1} max={10} />
@@ -729,8 +871,8 @@ export default function ConfigPage() {
             </div>
             <p className="text-xs text-muted">完成 BOSS 采集后，每次会在设定区间内随机等待一次再投递；默认为 5–15 分钟，单独采集不受影响。</p>
             <Field label="BOSS 单日页面访问总上限">
-              <Input type="number" value={config.safety?.daily_platform_page_limit ?? 500} onChange={e => updateConfig('safety.daily_platform_page_limit', Number(e.target.value))} min={1} max={2000} />
-              <p className="mt-1 text-xs text-muted">只合计 BOSS 采集、自动投递和监测打开的页面；智联和 51job 不占用。</p>
+              <Input type="number" value={config.safety?.daily_platform_page_limit ?? 1100} onChange={e => updateConfig('safety.daily_platform_page_limit', Number(e.target.value))} min={1} max={2000} />
+              <p className="mt-1 text-xs text-muted">合计 BOSS 搜索页、详情页、自动投递和监测打开的页面；默认 1100 次，可容纳 60 次搜索与 900 次详情，另余 140 次供其他操作使用。其他平台不占用。</p>
             </Field>
             <div className="grid gap-4 md:grid-cols-2">
               <Field label="每日发送上限">
@@ -764,7 +906,7 @@ export default function ConfigPage() {
             </div>
             <div className="grid gap-4 md:grid-cols-2">
               <Field label="发送时间窗口">
-                <TagsInput value={config.throttle?.send_windows || ['09:00-16:00']} onChange={v => updateConfig('throttle.send_windows', v)} placeholder="HH:MM-HH:MM" />
+                <SendWindowsInput value={config.throttle?.send_windows ?? ['09:00-16:00']} onChange={v => updateConfig('throttle.send_windows', v)} />
                 <p className="mt-1 text-xs text-muted">当天最后一个窗口结束时自动停止。</p>
               </Field>
               <Field label="随机休息概率">
@@ -832,7 +974,7 @@ export default function ConfigPage() {
             </Field>
           </div>
         </SectionCard>
-    </div>
+    </fieldset>
   )
 }
 
@@ -844,6 +986,7 @@ function SectionCard({ title, sectionKey, expanded, toggle, children }: {
   return (
     <Card>
       <button
+        data-tour={sectionKey === 'ai' ? 'ai-section' : undefined}
         className="w-full flex items-center justify-between p-4 transition-colors hover:bg-surface"
         onClick={() => toggle(sectionKey)}
       >
@@ -855,9 +998,9 @@ function SectionCard({ title, sectionKey, expanded, toggle, children }: {
   )
 }
 
-function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
+function Field({ label, children, hint, dataTour }: { label: string; children: React.ReactNode; hint?: string; dataTour?: string }) {
   return (
-    <div>
+    <div data-tour={dataTour}>
       <div className="mb-1.5 flex items-baseline justify-between gap-2">
         <label className="block text-xs text-foreground">{label}</label>
         {hint && <span className="text-[11px] leading-4 text-muted">{hint}</span>}

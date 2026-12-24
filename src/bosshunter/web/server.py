@@ -5,6 +5,8 @@ Serves:
 - /* → Frontend static files (dist/)
 """
 
+from bosshunter.employment import classify_employment, internship_rejection
+
 import json
 from ipaddress import ip_address
 from urllib.parse import urlsplit
@@ -15,7 +17,7 @@ import time
 from copy import deepcopy
 from pathlib import Path
 from socketserver import ThreadingMixIn
-from threading import Event, Lock
+from threading import Event, Lock, RLock
 from uuid import uuid4
 from wsgiref.simple_server import WSGIServer
 
@@ -30,10 +32,18 @@ from bosshunter.agent_api import (
 	validate_agent_evaluations,
 )
 from bosshunter import __version__
-from bosshunter.ai.credentials import AIRequestError, get_ai_api_key, list_ai_models
+from bosshunter.ai.credentials import AIRequestError, ai_uses_no_auth, get_ai_api_key, list_ai_models
+from bosshunter.ai.local_cli import is_local_ai, local_ai_authorized, verify_local_ai
 from bosshunter.ai.scorer import sanitize_score_trace
 from bosshunter.cities import CityRefreshError, get_city_map, load_city_snapshot, refresh_city_cache
-from bosshunter.config import AI_SERVICE_PRESETS, load_config, remove_retired_collection_settings, save_config
+from bosshunter.portable_launcher import instance_id as workbench_instance_id
+from bosshunter.config import (
+	AI_SERVICE_PRESETS,
+	load_config,
+	remove_retired_collection_settings,
+	save_config,
+	validate_config_send_windows,
+)
 from bosshunter.db import (
 	GREETING_ALLOWED_STATUSES,
 	REJECT_ALLOWED_STATUSES,
@@ -63,15 +73,19 @@ from bosshunter.db import (
 	persist_agent_evaluations,
 	reject_jobs,
 	restore_jobs,
+	serialize_job,
+	recompute_outsourcing,
 	select_job_greeting,
 	soft_delete_jobs,
 	edit_job_greeting,
 	update_job_status,
+	update_jobs_manual_status,
 )
-from bosshunter.collection.capabilities import platform_supports
+from bosshunter.collection.capabilities import PLATFORM_LABELS, platform_supports
 from bosshunter.collection.orchestrator import CollectionOrchestrator, normalize_collection_options
 from bosshunter.collection.platforms.zhilian import load_zhilian_city_snapshot
 from bosshunter.collection.platforms.job51 import load_51job_city_snapshot
+from bosshunter.collection.platforms.yupao import YUPAO_CITIES
 from bosshunter.collection.platforms.liepin import load_liepin_city_snapshot
 from bosshunter.collection_run_store import (
 	boss_resume_options,
@@ -80,8 +94,12 @@ from bosshunter.collection_run_store import (
 	mark_orphaned_collection_runs_stopped,
 )
 from bosshunter.job_filters import (
-	matches_hr_activity, parse_hr_active_days, parse_monthly_salary_k,
-	validate_hr_activity_config, validate_hr_activity_filter,
+	city_base_name,
+	city_match_clause,
+	job_keyword_match_clause,
+	matching_blocked_company,
+	parse_monthly_salary_k,
+	matches_hr_activity, parse_hr_active_days, validate_hr_activity_config, validate_hr_activity_filter,
 )
 from bosshunter.job_export import InvalidJobSelectionError, export_jobs, export_row_count
 from bosshunter.scoring_run_store import (
@@ -92,6 +110,7 @@ from bosshunter.scoring_run_store import (
 	update_scoring_run,
 )
 from bosshunter.scoring_selection import preview_scoring, select_scoring_jobs, validate_options
+from bosshunter.web.greeting_activity import GreetingActivityRegistry
 from bosshunter.web.preflight import check_ai_connection, collect_preflight_checks, error_messages
 from bosshunter.web.resume_info import (
 	build_resume_info_payload,
@@ -121,8 +140,10 @@ mimetypes.add_type("text/javascript", ".cjs", strict=True)
 mimetypes.add_type("text/css", ".css", strict=True)
 
 app = Bottle()
+_LOCAL_AI_AUTH_LOCK = RLock()
 task_runner = WorkbenchTaskRunner()
 job_mutation_lock = Lock()
+greeting_activity = GreetingActivityRegistry()
 
 
 def _is_loopback_address(value: str) -> bool:
@@ -136,7 +157,8 @@ def _is_loopback_address(value: str) -> bool:
 @app.hook("before_request")
 def _restrict_agent_to_local_requests():
 	"""Keep sensitive Agent routes local even when the workbench binds to LAN."""
-	if not (request.path == "/api/agent" or request.path.startswith("/api/agent/")):
+	if not (request.path == "/api/agent" or request.path.startswith("/api/agent/")
+		or request.path.startswith("/api/config/local-ai/")):
 		return
 	# Read the transport peer, never X-Forwarded-For/Forwarded supplied by a client.
 	peer = request.environ.get("REMOTE_ADDR", "")
@@ -201,7 +223,15 @@ def set_base_dir(base_dir: Path | str) -> None:
 
 def _get_web_db():
 	"""Open the dashboard database from the resolved runtime data directory."""
-	return get_db(DATA_DIR / "bosshunter.db")
+	from bosshunter.outsourcing import load_rules
+
+	db = get_db(DATA_DIR / "bosshunter.db")
+	try:
+		recompute_outsourcing(db, load_rules(load_config(CONFIG_PATH)))
+		return db
+	except Exception:
+		db.close()
+		raise
 
 
 def _json_response(data, status_code=200):
@@ -229,9 +259,12 @@ def _serialize_history_items(items):
 	return serialized
 
 
-def _serialize_job(item):
-	"""Expose greeting style issues as a list while retaining DB compatibility."""
-	record = dict(item)
+def _serialize_job(item, *, config=None):
+	"""Expose outsourcing, employment, and greeting state in one API representation."""
+	record = serialize_job(dict(item))
+	record["employment_type"] = classify_employment(record)
+	record["employment_review"] = internship_rejection(record, config if config is not None else load_config(CONFIG_PATH))
+	record["greeting_activity"] = greeting_activity.get(str(record.get("id") or ""))
 	record["hr_active_days"] = parse_hr_active_days(record.get("hr_active"))
 	raw_issues = record.get("greeting_style_issues")
 	if isinstance(raw_issues, str):
@@ -257,8 +290,11 @@ def _mask_api_key(key):
 def _redact_config_for_response(config):
 	"""Hide secrets before returning config to the browser."""
 	redacted = deepcopy(config)
+	redacted.pop("_local_ai_config_path", None)
 	ai_cfg = redacted.get("ai")
 	if isinstance(ai_cfg, dict):
+		ai_cfg.pop("local_cli_grant", None)
+		ai_cfg["local_cli_authorized"] = local_ai_authorized(config)
 		key = ai_cfg.pop("api_key", None)
 		if key:
 			ai_cfg["api_key_masked"] = _mask_api_key(str(key))
@@ -273,19 +309,33 @@ def _config_download_payload(config: dict) -> str:
 	redacted = _redact_config_for_response(config)
 	ai_cfg = redacted.get("ai")
 	if isinstance(ai_cfg, dict):
+		ai_cfg.pop("local_cli_authorized", None)
 		ai_cfg.pop("api_key_masked", None)
 		ai_cfg.pop("auth_token_masked", None)
 	return yaml.dump(redacted, allow_unicode=True, default_flow_style=False, sort_keys=False)
 
 
-def _write_config(config: dict) -> None:
+def _write_config(config: dict, *, local_cli_grant_update: bool = False) -> None:
 	"""Persist public settings separately from local AI credentials."""
-	save_config(config, CONFIG_PATH)
+	with _LOCAL_AI_AUTH_LOCK:
+		config = deepcopy(config)
+		if isinstance(config.get("ai"), dict) and not local_cli_grant_update:
+			# Ordinary writes (including stale task/resume snapshots) cannot issue
+			# or restore consent that was revoked in another request.
+			ai = config["ai"]
+			candidate_grant = ai.pop("local_cli_grant", None)
+			existing = load_config(CONFIG_PATH)["ai"]
+			if (ai.get("service") == existing.get("service")
+				and str(ai.get("model") or "").strip() == str(existing.get("model") or "").strip()
+				and candidate_grant and candidate_grant == existing.get("local_cli_grant")):
+				ai["local_cli_grant"] = existing["local_cli_grant"]
+		save_config(config, CONFIG_PATH)
 
 
 def _sanitize_config_for_write(data):
 	"""Remove browser-only fields and preserve existing secrets on blank posts."""
 	cleaned = remove_retired_collection_settings(deepcopy(data))
+	cleaned.pop("_local_ai_config_path", None)
 	ai_cfg = cleaned.get("ai")
 	if not isinstance(ai_cfg, dict):
 		return cleaned
@@ -294,6 +344,8 @@ def _sanitize_config_for_write(data):
 	ai_cfg.pop("has_api_key", None)
 	ai_cfg.pop("auth_token_masked", None)
 	ai_cfg.pop("has_auth_token", None)
+	ai_cfg.pop("local_cli_grant", None)
+	ai_cfg.pop("local_cli_authorized", None)
 
 	existing_ai = load_config(CONFIG_PATH).get("ai", {})
 	service = ai_cfg.get("service") or existing_ai.get("service")
@@ -301,14 +353,31 @@ def _sanitize_config_for_write(data):
 		provider = ai_cfg.get("provider") or existing_ai.get("provider") or "anthropic"
 		service = "custom" if provider == "openai_compatible" else "anthropic"
 	ai_cfg["service"] = service
-	ai_cfg["provider"] = AI_SERVICE_PRESETS[service]["provider"]
+	provider = ai_cfg.get("provider") or (existing_ai.get("provider") if service == existing_ai.get("service") else None)
+	ai_cfg["provider"] = (provider if service == "custom" and provider in {"anthropic", "openai_compatible"}
+		else AI_SERVICE_PRESETS[service]["provider"])
+	auth_mode = ai_cfg.get("auth_mode", AI_SERVICE_PRESETS[service]["auth_mode"])
+	if auth_mode not in {"api_key", "none"} or (auth_mode == "none" and ai_cfg["provider"] != "openai_compatible"):
+		raise ValueError("请选择有效的 AI 认证方式；无需认证仅适用于 OpenAI 兼容接口。")
+	if ai_cfg.get("token_limit_field", "max_tokens") not in {"max_tokens", "max_completion_tokens"}:
+		raise ValueError("请选择有效的输出 Token 参数。")
 
-	clear_credentials = bool(ai_cfg.pop("clear_credentials", False))
+	clear_credentials = bool(ai_cfg.pop("clear_credentials", False)) or (
+		service != existing_ai.get("service") or ai_cfg["provider"] != existing_ai.get("provider")
+	)
+	if (
+		not clear_credentials
+		and service == existing_ai.get("service")
+		and str(ai_cfg.get("model") or "").strip() == str(existing_ai.get("model") or "").strip()
+		and existing_ai.get("local_cli_grant")
+	):
+		ai_cfg["local_cli_grant"] = existing_ai["local_cli_grant"]
 
 	for field in ("api_key", "auth_token"):
 		if clear_credentials:
 			posted_value = ai_cfg.get(field)
-			if posted_value is None or str(posted_value).strip() == "":
+			existing_mask = _mask_api_key(str(existing_ai[field])) if existing_ai.get(field) else None
+			if posted_value is None or str(posted_value).strip() == "" or posted_value == existing_mask:
 				ai_cfg.pop(field, None)
 			continue
 		posted_value = ai_cfg.get(field)
@@ -344,8 +413,8 @@ def _preflight_messages(mode: str, config: dict, options: dict | None = None) ->
 			resume_path = config.get("profile", {}).get("resume_path", "")
 			if not resume_path or not Path(str(resume_path)).exists():
 				messages.append("自动评分前请先在配置页上传 .md、.docx 或 .pdf 简历。")
-			if not get_ai_api_key(config):
-				messages.append("选择自动评分后，请先配置当前 AI 服务的 API Key。")
+			if not (get_ai_api_key(config) or ai_uses_no_auth(config) or local_ai_authorized(config)):
+				messages.append("选择自动评分后，请先配置 AI API Key 或验证授权本机 AI 工具。")
 			return messages
 
 	profile = config.get("profile", {})
@@ -362,14 +431,19 @@ def _preflight_messages(mode: str, config: dict, options: dict | None = None) ->
 			if not full_options.get("platform_order"):
 				messages.append("运行全流程至少需要选择一个采集平台。")
 
-	if mode in {"full", "rescore"} and not get_ai_api_key(config):
-		messages.append("请先在配置页填写当前 AI 服务的 API Key，或设置对应的标准环境变量。")
+	if mode == "full":
+		from bosshunter.ai.greeter import greeting_config_error
+		if error := greeting_config_error(config):
+			messages.append(error)
+	if mode in {"full", "rescore"} and not (get_ai_api_key(config) or ai_uses_no_auth(config) or local_ai_authorized(config)):
+		messages.append("请先在配置页填写 AI API Key、设置对应环境变量，或验证授权本机 AI 工具。")
 
 	return messages
 
 
 def _task_config(extra: dict | None = None) -> dict:
 	config = load_config(CONFIG_PATH)
+	config["_workbench_live_greeting_settings"] = True
 	if extra:
 		config.update(extra)
 	return config
@@ -414,6 +488,27 @@ def _execute_collect(task: WorkbenchTask, config: dict) -> None:
 	collect_config["_workbench_collect_progress"] = lambda state: _record_collect_progress(task, state)
 	collect_config["_workbench_log"] = lambda message: _log(task, message)
 	collect_config["_workbench_score_progress"] = lambda state: _record_score_progress(task, state)
+	options = config.get("_collection_options", {})
+	if config.get("_continuous_session_id") or options.get("continuous_collection", {}).get("enabled"):
+		if task.mode != "collect":
+			raise ValueError("持续采集仅支持单独采集，不能用于全流程")
+		from bosshunter.collection.session import CollectionSession
+		from bosshunter.collection_session_store import get_session, request_session_action
+		session = CollectionSession(collect_config, db_path=DATA_DIR / "bosshunter.db", task_id=task.id,
+		                            session_id=config.get("_continuous_session_id"))
+		def persist_stop():
+			saved = get_session(DATA_DIR / "bosshunter.db", session.id)
+			if saved and saved["status"] == "running":
+				request_session_action(DATA_DIR / "bosshunter.db", session.id, "stop")
+		task.context["persist_stop"] = persist_stop
+		result = session.run(options)
+		task.progress.update(session_id=result["id"], session=result["state"], collected_job_ids=result["collected_job_ids"])
+		_log(task, f"持续采集结束：累计新增 {len(result['collected_job_ids'])}，原因 {result['state'].get('reason_code', '')}")
+		if result["status"] == "stopped":
+			task.stop_requested.set()
+		elif result["status"] == "failed":
+			raise RuntimeError(f"持续采集失败：{result['state'].get('reason_code', 'session_error')}")
+		return
 	if "_collection_options" not in config:
 		# Preserve the old private executor seam used by legacy callers. New Web
 		# collection tasks always inject normalized options before starting.
@@ -469,8 +564,12 @@ def _stop_or_log_boss_collection_reason(task: WorkbenchTask, stop_reason: str) -
 		"blocked": "BOSS 账号或请求拦截",
 		"rate_limit": "BOSS 频率限制",
 		"login_required": "BOSS 登录状态失效",
-		"consecutive_page_failures": "BOSS 连续页面失败",
 	}
+	if stop_reason in {"consecutive_page_failures", "timing_gap", "persistence_error"}:
+		task.stop_reason = f"BOSS 采集技术中断：{stop_reason}，请检查后继续；未写入账号风险锁"
+		task.stop_requested.set()
+		_log(task, task.stop_reason)
+		return
 	if stop_reason in limit_labels:
 		_log(task, f"为了账户安全，已达到{limit_labels[stop_reason]}，仅停止 BOSS 访问；智联和 51job 不占用该额度")
 	elif stop_reason in risk_labels:
@@ -536,6 +635,14 @@ def _execute_score(task: WorkbenchTask, config: dict) -> None:
 	except Exception as exc:
 		update_scoring_run(db_path, run_id, status="failed", error=str(exc)[:1000])
 		raise
+	finally:
+		latest = get_scoring_run(db_path, run_id)
+		if latest and latest.get("status") == "stopping":
+			# Release references only after the scorer has finished writing.
+			update_scoring_run(db_path, run_id, status="stopped", pause_reason="用户结束独立评分，已完成结果和剩余清单保留")
+		elif latest and latest.get("status") in {"pending", "running"}:
+			# Early returns (e.g. no eligible jobs) must also settle the record.
+			update_scoring_run(db_path, run_id, status="paused", pause_reason="评分已退出，可继续或结束剩余任务")
 
 
 def _queue_monitor_delivery(
@@ -724,12 +831,12 @@ def _execute_full(task: WorkbenchTask, config: dict) -> None:
 		return
 	# The user may adjust the daily limit or other send settings while reviewing
 	# jobs. Reload immediately before delivery instead of using the task-start snapshot.
-	deliver_config = load_config(CONFIG_PATH)
+	deliver_config = _task_config()
 	deliver_config["_workbench_job_ids"] = job_ids
 	_execute_deliver(task, deliver_config)
 	if task.stop_requested.is_set():
 		return
-	monitor_config = load_config(CONFIG_PATH)
+	monitor_config = _task_config()
 	if config.get("_agent_workflow"):
 		monitor_config["_agent_workflow"] = True
 	_execute_monitor(task, monitor_config, initial_cooldown=True)
@@ -865,13 +972,30 @@ def _wait_for_collection_delivery_cooldown(task: WorkbenchTask, config: dict) ->
 	return False
 
 
+def _refresh_greeting_settings(config: dict) -> dict:
+	"""Apply saved greeting preferences at the next batch, even in a long-running monitor."""
+	config = dict(config)
+	if config.get("_workbench_live_greeting_settings"):
+		latest = load_config(CONFIG_PATH)
+		for section, fields in {
+			"profile": ("ai_greeting_enabled", "fixed_greeting", "greeting_preference"),
+			"ai": ("greeting_style_suggestions",),
+		}.items():
+			config[section] = {**config.get(section, {})}
+			for field in fields:
+				if field in latest.get(section, {}):
+					config[section][field] = latest[section][field]
+	return config
+
+
 def _execute_deliver_batch(task: WorkbenchTask, config: dict) -> None:
 	from bosshunter.ai.greeter import generate_greetings
 	from bosshunter.executor.sender import send_greetings
 
-	config = dict(config)
+	config = _refresh_greeting_settings(config)
 	config["_workbench_stop_event"] = task.stop_requested
 	config["_workbench_log"] = lambda message: _log(task, message)
+	config["_workbench_greeting_activity"] = greeting_activity.claim
 	selected_job_ids = [str(job_id) for job_id in config.get("_workbench_job_ids", []) if str(job_id)]
 	if not config.get("_workbench_skip_greeting"):
 		_log(task, "生成招呼语")
@@ -941,15 +1065,18 @@ def _execute_deliver_batch(task: WorkbenchTask, config: dict) -> None:
 
 
 def _execute_greet(task: WorkbenchTask, config: dict) -> None:
-	from bosshunter.ai.greeter import _get_resume_summary, generate_greetings
+	from bosshunter.ai.greeter import _get_resume_summary, generate_greetings, greeting_config_error
 
-	config = dict(config)
+	config = _refresh_greeting_settings(config)
 	config["_workbench_stop_event"] = task.stop_requested
 	config["_workbench_log"] = lambda message: _log(task, message)
+	config["_workbench_greeting_activity"] = greeting_activity.claim
 	selected_job_ids = [str(job_id) for job_id in config.get("_workbench_job_ids", []) if str(job_id)]
 	# 启动前预检简历：缺简历属于配置阻断，直接让任务失败并携带原因，
 	# 而不是进入生成流程后静默返回 0、被误报为 completed。
-	if not _get_resume_summary(config):
+	if error := greeting_config_error(config):
+		raise ValueError(error)
+	if config.get("profile", {}).get("ai_greeting_enabled", True) and not _get_resume_summary(config):
 		_log(task, "无法读取简历，任务未启动：请先在配置面板上传简历后重试")
 		raise RuntimeError("无法读取简历：请先在配置面板上传简历后重试")
 	if not selected_job_ids:
@@ -1017,7 +1144,9 @@ task_runner._executors.update({
 
 @app.route("/api/health")
 def health():
-	return _json_response({"status": "ok", "version": __version__})
+	# instance identifies the runtime directory so portable launchers never
+	# mistake another workbench for their own package instance.
+	return _json_response({"status": "ok", "version": __version__, "instance": workbench_instance_id(BASE_DIR)})
 
 
 # ─── Dashboard APIs ──────────────────────────────────────
@@ -1121,6 +1250,16 @@ def _score_trace_missing_state(job: dict) -> str:
 	return "unavailable"
 
 
+def _query_values(name: str) -> list[str]:
+	"""Read repeated query values while keeping the old single-value form valid.
+
+	``decode()`` is required: raw query values keep WSGI latin-1 bytes, so Chinese
+	filter values (学历、城市) would never match the database without it.
+	"""
+	values = request.query.decode().getall(name)
+	return [str(value).strip() for value in values if str(value).strip()]
+
+
 @app.route("/api/jobs/search")
 def api_job_search():
 	try:
@@ -1135,11 +1274,11 @@ def api_job_search():
 		created_within = request.params.get("created_within", "").strip()
 		if created_within and created_within not in {"today", "3d", "7d"}:
 			raise ValueError("created_within 参数无效")
-		recruitment_type = request.params.get("recruitment_type", "").strip()
-		if recruitment_type and recruitment_type not in {"campus", "experienced", "unknown"}:
+		recruitment_types = _query_values("recruitment_type")
+		if any(value not in {"campus", "experienced", "unknown"} for value in recruitment_types):
 			raise ValueError("recruitment_type 参数无效")
-		education_filter = (request.query.getunicode("education") or "").strip()
-		if education_filter and education_filter not in {"博士", "硕士", "本科", "大专", "不限", "其他", "unknown"}:
+		education_filters = _query_values("education")
+		if any(value not in {"博士", "硕士", "本科", "大专", "不限", "其他", "unknown"} for value in education_filters):
 			raise ValueError("education 参数无效")
 		sort_by = request.params.get("sort_by", "created_at").strip()
 		if sort_by not in {"salary", "education", "score", "status", "hr_active", "created_at"}:
@@ -1154,32 +1293,43 @@ def api_job_search():
 	conditions = ["deleted_at IS NULL"]
 	params = []
 	keyword = (request.query.getunicode("q") or "").strip()
-	status_filter = request.params.get("status", "").strip()
+	status_filters = _query_values("status")
 	if keyword:
-		conditions.append("(title LIKE ? OR company LIKE ? OR jd LIKE ? OR score_reason LIKE ?)")
-		keyword_param = f"%{keyword}%"
-		params.extend([keyword_param] * 4)
+		keyword_clause, keyword_params = job_keyword_match_clause(keyword)
+		conditions.append(keyword_clause)
+		params.extend(keyword_params)
 	if minimum_score is not None:
 		conditions.append("score >= ?")
 		params.append(minimum_score)
-	if status_filter:
-		conditions.append("status = ?")
-		params.append(status_filter)
-	source_platform = request.params.get("source_platform", "").strip()
-	if source_platform:
-		if source_platform not in {"boss", "zhilian", "51job", "liepin"}:
+	if status_filters:
+		placeholders = ",".join("?" for _ in status_filters)
+		conditions.append(f"status IN ({placeholders})")
+		params.extend(status_filters)
+	source_platforms = _query_values("source_platform")
+	if source_platforms:
+		if any(value not in PLATFORM_LABELS for value in source_platforms):
 			return _json_response({"error": "source_platform 参数无效"}, 400)
-		conditions.append("COALESCE(source_platform, 'boss') = ?")
-		params.append(source_platform)
-	if recruitment_type:
-		conditions.append("COALESCE(recruitment_type, 'unknown') = ?")
-		params.append(recruitment_type)
-	if education_filter:
-		if education_filter == "unknown":
-			conditions.append("COALESCE(TRIM(education), '') = ''")
-		else:
-			conditions.append("education LIKE ?")
-			params.append(f"%{education_filter}%")
+		placeholders = ",".join("?" for _ in source_platforms)
+		conditions.append(f"COALESCE(source_platform, 'boss') IN ({placeholders})")
+		params.extend(source_platforms)
+	city_filters = _query_values("city")
+	if city_filters:
+		city_clause, city_params = city_match_clause(city_filters)
+		conditions.append(city_clause)
+		params.extend(city_params)
+	if recruitment_types:
+		placeholders = ",".join("?" for _ in recruitment_types)
+		conditions.append(f"COALESCE(recruitment_type, 'unknown') IN ({placeholders})")
+		params.extend(recruitment_types)
+	if education_filters:
+		education_conditions = []
+		for value in education_filters:
+			if value == "unknown":
+				education_conditions.append("COALESCE(TRIM(education), '') = ''")
+			else:
+				education_conditions.append("education LIKE ?")
+				params.append(f"%{value}%")
+		conditions.append(f"({' OR '.join(education_conditions)})")
 	if created_within == "today":
 		conditions.append("created_at >= datetime('now', 'localtime', 'start of day', 'utc')")
 	elif created_within == "3d":
@@ -1198,10 +1348,26 @@ def api_job_search():
 	}
 	query += f" ORDER BY {sort_expressions[sort_by]} {sort_order.upper()}, created_at DESC, score DESC"
 
+	config = load_config(CONFIG_PATH)
+	blocked_companies = config.get("profile", {}).get("blocked_companies", [])
 	db = _get_web_db()
 	try:
-		all_total = db.execute("SELECT COUNT(*) FROM jobs WHERE deleted_at IS NULL").fetchone()[0]
+		city_options = sorted({
+			city_base_name(row[0]) for row in db.execute(
+				"SELECT DISTINCT city FROM jobs"
+				" WHERE deleted_at IS NULL AND TRIM(COALESCE(city, '')) <> ''"
+			).fetchall()
+		})
+		if blocked_companies:
+			all_total = sum(
+				matching_blocked_company(row["company"], blocked_companies) is None
+				for row in db.execute("SELECT company FROM jobs WHERE deleted_at IS NULL")
+			)
+		else:
+			all_total = db.execute("SELECT COUNT(*) FROM jobs WHERE deleted_at IS NULL").fetchone()[0]
 		rows = [dict(row) for row in db.execute(query, params).fetchall()]
+		if blocked_companies:
+			rows = [row for row in rows if matching_blocked_company(row.get("company", ""), blocked_companies) is None]
 		if salary_min is not None or salary_max is not None:
 			filtered_rows = []
 			for row in rows:
@@ -1218,9 +1384,10 @@ def api_job_search():
 		rows = [row for row in rows if matches_hr_activity(row.get("hr_active"), activity_filter)]
 		total = len(rows)
 		return _json_response({
-			"items": [_serialize_job(row) for row in rows[offset:offset + limit]],
+			"items": [_serialize_job(row, config=config) for row in rows[offset:offset + limit]],
 			"total": total,
 			"all_total": all_total,
+			"city_options": city_options,
 			"limit": limit,
 			"offset": offset,
 		})
@@ -1485,6 +1652,12 @@ def api_scoring_preview():
 
 @app.route("/api/scoring/start", method="POST")
 def api_scoring_start():
+	with job_mutation_lock:
+		return _api_scoring_start()
+
+
+def _api_scoring_start():
+	_settle_ended_scoring_runs()
 	run_id = str(uuid4())
 	db_path = DATA_DIR / "bosshunter.db"
 	try:
@@ -1499,8 +1672,8 @@ def api_scoring_start():
 		messages = _preflight_messages("rescore", config)
 		if messages:
 			return _json_response({"error": "请先处理评分启动检查", "messages": messages}, 400)
-		active_runs = [run for run in list_scoring_runs(db_path, limit=100) if run.get("status") in {"running", "paused"}]
-		running_runs = [run for run in active_runs if run.get("status") == "running"]
+		active_runs = [run for run in list_scoring_runs(db_path, limit=None) if run.get("status") in {"pending", "running", "stopping", "paused"}]
+		running_runs = [run for run in active_runs if run.get("status") != "paused"]
 		paused_runs = [run for run in active_runs if run.get("status") == "paused"]
 		if running_runs:
 			return _json_response({"error": "已有独立评分任务正在运行，请等待其结束或先停止该任务"}, 409)
@@ -1532,12 +1705,11 @@ def api_scoring_start():
 		}
 		create_scoring_run(db_path, run_id=run_id, options=stored_options, job_ids=job_ids)
 		runtime_options = {"job_ids": job_ids, "force_rescore": options["force_rescore"]}
-		with job_mutation_lock:
-			update_scoring_run(db_path, run_id, status="running")
-			task = task_runner.start("score", _task_config({
-				"_score_run_id": run_id,
-				"_score_options": runtime_options,
-			}))
+		update_scoring_run(db_path, run_id, status="running")
+		task = task_runner.start("score", _task_config({
+			"_score_run_id": run_id,
+			"_score_options": runtime_options,
+		}))
 		update_scoring_run(db_path, run_id, task_id=str(task["id"]))
 		return _json_response({"run": get_scoring_run(db_path, run_id), "task": task})
 	except TaskAlreadyRunningError as exc:
@@ -1550,13 +1722,30 @@ def api_scoring_start():
 		return _json_response({"error": "启动评分失败"}, 500)
 
 
+def _settle_ended_scoring_runs():
+	"""Close an end request that raced with the worker's final callback."""
+	db_path = DATA_DIR / "bosshunter.db"
+	active = task_runner.status().get("active")
+	for run in list_scoring_runs(db_path, limit=None, status="stopping"):
+		if active and (active.get("id") == run.get("task_id") or active.get("mode") == "score"):
+			continue
+		update_scoring_run(db_path, run["id"], status="stopped", pause_reason="评分处理已退出，历史结果和剩余清单保留")
+
+
 @app.route("/api/scoring/runs")
 def api_scoring_runs():
-	return _json_response(list_scoring_runs(DATA_DIR / "bosshunter.db"))
+	with job_mutation_lock:
+		_settle_ended_scoring_runs()
+		return _json_response(list_scoring_runs(DATA_DIR / "bosshunter.db"))
 
 
 @app.route("/api/scoring/runs/<run_id>/pause", method="POST")
 def api_scoring_pause(run_id):
+	with job_mutation_lock:
+		return _api_scoring_pause(run_id)
+
+
+def _api_scoring_pause(run_id):
 	db_path = DATA_DIR / "bosshunter.db"
 	run = get_scoring_run(db_path, run_id)
 	if not run:
@@ -1575,6 +1764,11 @@ def api_scoring_pause(run_id):
 
 @app.route("/api/scoring/runs/<run_id>/resume", method="POST")
 def api_scoring_resume(run_id):
+	with job_mutation_lock:
+		return _api_scoring_resume(run_id)
+
+
+def _api_scoring_resume(run_id):
 	db_path = DATA_DIR / "bosshunter.db"
 	run = get_scoring_run(db_path, run_id)
 	if not run:
@@ -1605,12 +1799,11 @@ def api_scoring_resume(run_id):
 		completed = update_scoring_run(db_path, run_id, status="completed", remaining_job_ids=[])
 		return _json_response(completed)
 	try:
-		with job_mutation_lock:
-			update_scoring_run(db_path, run_id, status="running", remaining_job_ids=remaining)
-			task = task_runner.start("score", _task_config({
-				"_score_run_id": run_id,
-				"_score_options": {"job_ids": remaining, "force_rescore": force_rescore},
-			}))
+		update_scoring_run(db_path, run_id, status="running", remaining_job_ids=remaining)
+		task = task_runner.start("score", _task_config({
+			"_score_run_id": run_id,
+			"_score_options": {"job_ids": remaining, "force_rescore": force_rescore},
+		}))
 		update_scoring_run(db_path, run_id, task_id=str(task["id"]))
 		return _json_response({"run": get_scoring_run(db_path, run_id), "task": task})
 	except TaskAlreadyRunningError as exc:
@@ -1620,16 +1813,32 @@ def api_scoring_resume(run_id):
 
 @app.route("/api/scoring/runs/<run_id>/end", method="POST")
 def api_scoring_end(run_id):
+	with job_mutation_lock:
+		return _end_scoring_run(run_id)
+
+
+def _end_scoring_run(run_id):
 	db_path = DATA_DIR / "bosshunter.db"
 	run = get_scoring_run(db_path, run_id)
 	if not run:
 		return _json_response({"error": "评分任务不存在"}, 404)
-	if run.get("status") == "running" and run.get("task_id"):
+	if run.get("status") in {"completed", "completed_with_errors", "failed", "stopped"}:
+		return _json_response(run)
+	# Paused checkpoints may be emitted while the worker is still unwinding.
+	active = task_runner.status().get("active")
+	if active and active.get("id") == run.get("task_id"):
+		update_scoring_run(db_path, run_id, status="stopping")
 		try:
-			task_runner.stop(str(run["task_id"]), "用户结束独立评分")
+			task_runner.stop(str(active["id"]), "用户结束独立评分")
 		except KeyError:
 			pass
-	ended = update_scoring_run(db_path, run_id, status="stopped", remaining_job_ids=[])
+		latest = get_scoring_run(db_path, run_id)
+		if latest and latest.get("status") == "stopping":
+			# _execute_score finalizes this after it has stopped writing.
+			return _json_response(latest, 202)
+		return _json_response(latest)
+	# Keep the checkpoint as an audit trail; status alone releases references.
+	ended = update_scoring_run(db_path, run_id, status="stopped", pause_reason="用户结束失效或暂停的独立评分，历史结果保留")
 	return _json_response(ended)
 
 
@@ -1667,6 +1876,8 @@ def api_workbench_task_start():
 		elif mode == "full":
 			try:
 				collection_options = normalize_collection_options(base_config, options)
+				if collection_options.get("continuous_collection", {}).get("enabled"):
+					raise ValueError("持续采集不能用于完整流程")
 			except ValueError as exc:
 				return _json_response({"error": str(exc)}, 400)
 			collection_only = [
@@ -1700,13 +1911,13 @@ def api_workbench_task_start():
 					"enabled": platform in selected_platforms,
 					"search": value,
 				}
-			for platform in ("boss", "zhilian", "51job", "liepin"):
+			for platform in PLATFORM_LABELS:
 				if platform not in selected_platforms and isinstance(platform_configs.get(platform), dict):
 					platform_configs[platform]["enabled"] = False
 			base_config["platforms"] = platform_configs
 			before_start = lambda: _write_config(base_config)
 		with job_mutation_lock:
-			task = task_runner.start(mode, {**base_config, **extra}, before_start=before_start)
+			task = task_runner.start(mode, {**base_config, **extra, "_workbench_live_greeting_settings": True}, before_start=before_start)
 		return _json_response(task)
 	except TaskAlreadyRunningError as e:
 		return _json_response({"error": str(e)}, 409)
@@ -1720,6 +1931,22 @@ def api_collection_runs():
 		limit = int(request.params.get("limit", 20))
 		return _json_response(list_collection_runs(DATA_DIR / "bosshunter.db", limit=limit))
 	except (TypeError, ValueError) as exc:
+		return _json_response({"error": str(exc)}, 400)
+
+
+@app.route("/api/collection/sessions")
+def api_collection_sessions():
+	from bosshunter.collection_session_store import list_sessions
+	return _json_response(list_sessions(DATA_DIR / "bosshunter.db"))
+
+
+@app.route("/api/collection/sessions/<session_id>/<action>", method="POST")
+def api_collection_session_action(session_id, action):
+	from bosshunter.collection_session_store import request_session_action
+	try:
+		request_session_action(DATA_DIR / "bosshunter.db", session_id, action)
+		return _json_response({"ok": True})
+	except ValueError as exc:
 		return _json_response({"error": str(exc)}, 400)
 
 
@@ -1749,6 +1976,10 @@ def api_workbench_deliver():
 		if not job_ids:
 			return _json_response({"error": "请选择要投递的岗位"}, 400)
 		direct_send = bool(body.get("direct_send"))
+		if not direct_send:
+			from bosshunter.ai.greeter import greeting_config_error
+			if error := greeting_config_error(load_config(CONFIG_PATH)):
+				return _json_response({"error": error}, 400)
 		with job_mutation_lock:
 			validation_db = _get_web_db()
 			try:
@@ -1783,7 +2014,7 @@ def api_workbench_deliver():
 			pending_review_ids = [
 				str(row["id"])
 				for row in platform_rows
-				if direct_send and str(row["greeting_selection"] or "") == "pending"
+				if str(row["greeting_selection"] or "") == "pending"
 			]
 			if pending_review_ids:
 				return _json_response({
@@ -1967,6 +2198,9 @@ def api_workbench_generate_greetings():
 		job_ids = [str(job_id) for job_id in body.get("job_ids", []) if str(job_id)]
 		if not job_ids:
 			return _json_response({"error": "请选择要生成招呼语的岗位"}, 400)
+		from bosshunter.ai.greeter import greeting_config_error
+		if error := greeting_config_error(load_config(CONFIG_PATH)):
+			return _json_response({"error": error}, 400)
 
 		with job_mutation_lock:
 			db = _get_web_db()
@@ -2008,15 +2242,13 @@ def api_workbench_generate_greetings():
 		return _json_response({"error": str(e)}, 500)
 
 
-def _greeting_edit_blocked_response():
-	"""Called under job_mutation_lock, also held by every web task start."""
-	active = task_runner.status().get("active")
-	if active and active.get("mode") in {"greet", "deliver", "full", "monitor"}:
-		return _json_response({
-			"error": f"「{active.get('label') or active.get('mode')}」任务运行中，请等待结束后再编辑招呼语",
-			"code": "greeting_edit_busy",
-		}, 409)
-	return None
+def _greeting_edit_blocked_response(job_id):
+	activity = greeting_activity.get(job_id)
+	label = {"generating": "正在生成", "sending": "正在发送", "editing": "正在保存"}.get(activity, "正在处理")
+	return _json_response({
+		"error": f"这条招呼语{label}，请稍后重试；其他岗位仍可选择和编辑",
+		"code": "greeting_edit_busy",
+	}, 409)
 
 
 @app.route("/api/jobs/<job_id>/greeting", method="POST")
@@ -2033,14 +2265,10 @@ def api_job_update_greeting(job_id):
 		if body.get("confirmed") is not True:
 			return _json_response({"error": "保存招呼语需要 confirmed=true"}, 400)
 
-		# 投递/生成/监测任务运行期间禁止编辑：发送器与生成器持有岗位和招呼语快照，
-		# 期间改写会导致平台发出旧文本而库里保存新文本（状态 CAS 防不住这类竞争）。
-		# 检查必须在 job_mutation_lock 内进行：任务启动（task_runner.start）持同一把锁，
-		# 否则检查与编辑之间仍可能插入新的投递任务（Codex 审计指出的竞争窗口）。
-		with job_mutation_lock:
-			blocked = _greeting_edit_blocked_response()
-			if blocked is not None:
-				return blocked
+		# 编辑和后台读取文案共用单岗位占用，避免发送旧快照；不锁住其他岗位。
+		with job_mutation_lock, greeting_activity.claim(job_id, "editing") as acquired:
+			if not acquired:
+				return _greeting_edit_blocked_response(job_id)
 
 			db = _get_web_db()
 			try:
@@ -2084,10 +2312,9 @@ def api_job_greeting_selection(job_id):
 	body = request.json or {}
 	db = _get_web_db()
 	try:
-		with job_mutation_lock:
-			blocked = _greeting_edit_blocked_response()
-			if blocked is not None:
-				return blocked
+		with job_mutation_lock, greeting_activity.claim(job_id, "editing") as acquired:
+			if not acquired:
+				return _greeting_edit_blocked_response(job_id)
 			updated = select_job_greeting(
 				db,
 				job_id,
@@ -2485,7 +2712,14 @@ def api_config_post():
 			return _json_response({"error": "Empty body"}, 400)
 		if not isinstance(data, dict):
 			return _json_response({"error": "Config body must be an object"}, 400)
-		data = _sanitize_config_for_write(data)
+		try:
+			data = _sanitize_config_for_write(data)
+		except ValueError as exc:
+			return _json_response({"error": str(exc)}, 400)
+		try:
+			validate_config_send_windows(data)
+		except ValueError as exc:
+			return _json_response({"error": str(exc)}, 400)
 
 		# Basic validation
 		profile = data.get("profile", {})
@@ -2493,9 +2727,17 @@ def api_config_post():
 			return _json_response({"error": "salary_min must be <= salary_max"}, 400)
 
 		try:
-			validate_hr_activity_config(profile)
+			days = profile.get("hr_active_max_days", 0)
+			unchanged = (
+				type(days) is int and days > 365
+				and load_config(CONFIG_PATH)["profile"].get("hr_active_max_days") == days
+			)
+			validate_hr_activity_config(profile, stored=unchanged)
 		except ValueError as exc:
 			return _json_response({"error": str(exc)}, 400)
+		from bosshunter.ai.greeter import greeting_config_error
+		if error := greeting_config_error(data):
+			return _json_response({"error": error}, 400)
 
 		# Write YAML (backend exclusively owns YAML serialization)
 		_write_config(data)
@@ -2503,6 +2745,41 @@ def api_config_post():
 		return _json_response({"success": True, "message": "配置已保存"})
 	except Exception as e:
 		return _json_response({"error": str(e)}, 500)
+
+
+@app.route("/api/config/local-ai/authorize", method="POST")
+def api_local_ai_authorize():
+	"""An explicit UI action verifies the saved CLI before persisting consent."""
+	if not isinstance(request.json, dict) or request.json.get("confirm") is not True:
+		return _json_response({"error": "请明确确认验证并授权本机 AI"}, 400)
+	if not _LOCAL_AI_AUTH_LOCK.acquire(blocking=False):
+		return _json_response({"error": "本机 AI 正在验证，请稍后重试"}, 409)
+	try:
+		config = load_config(CONFIG_PATH)
+		if not is_local_ai(config):
+			return _json_response({"error": "请先保存本机 AI 工具配置"}, 400)
+		grant = verify_local_ai(config)
+		latest = load_config(CONFIG_PATH)
+		if latest.get("ai") != config.get("ai"):
+			return _json_response({"error": "验证期间 AI 配置已改变，请重新验证"}, 409)
+		latest["ai"]["local_cli_grant"] = grant
+		_write_config(latest, local_cli_grant_update=True)
+		return _json_response({"success": True, "message": "本机 AI 已验证并授权"})
+	except AIRequestError as exc:
+		return _json_response({"error": exc.user_message, "code": exc.kind}, 400)
+	except Exception:  # noqa: BLE001 - never expose CLI output or credentials on unexpected failures
+		return _json_response({"error": "本机 AI 验证失败，请检查工具安装和登录状态"}, 500)
+	finally:
+		_LOCAL_AI_AUTH_LOCK.release()
+
+
+@app.route("/api/config/local-ai/revoke", method="POST")
+def api_local_ai_revoke():
+	with _LOCAL_AI_AUTH_LOCK:
+		config = load_config(CONFIG_PATH)
+		config["ai"].pop("local_cli_grant", None)
+		_write_config(config, local_cli_grant_update=True)
+	return _json_response({"success": True, "message": "本机 AI 授权已撤销"})
 
 
 @app.route("/api/config/models", method="POST")
@@ -2513,13 +2790,15 @@ def api_config_models():
 		if not isinstance(data, dict) or not isinstance(data.get("ai"), dict):
 			return _json_response({"error": "请提供 AI 配置"}, 400)
 		ai = data["ai"]
-		for field in ("service", "provider", "base_url", "api_key", "auth_token"):
+		for field in ("service", "provider", "base_url", "api_key", "auth_token", "auth_mode", "token_limit_field"):
 			if field in ai and not isinstance(ai[field], str):
 				return _json_response({"error": "AI 配置字段必须是文本"}, 400)
 		config = _sanitize_config_for_write({"ai": ai})
 		return _json_response({"models": list_ai_models(config)})
 	except AIRequestError as exc:
 		return _json_response({"error": exc.user_message}, 400)
+	except ValueError as exc:
+		return _json_response({"error": str(exc)}, 400)
 	except Exception:
 		return _json_response({"error": "获取模型列表失败，请检查 AI 配置后重试"}, 500)
 
@@ -2529,6 +2808,12 @@ def api_config_schema():
 	try:
 		with open(SCHEMA_PATH, "r", encoding="utf-8") as f:
 			schema = json.load(f)
+		schema["ai_services"] = deepcopy(AI_SERVICE_PRESETS)
+		for section in schema.get("sections", []):
+			if section.get("key") == "ai":
+				for field in section.get("fields", []):
+					if field.get("key") == "service":
+						field["options"] = list(AI_SERVICE_PRESETS)
 		return _json_response(schema)
 	except Exception as e:
 		return _json_response({"error": str(e)}, 500)
@@ -2555,7 +2840,7 @@ def api_agent_state():
 			"api_version": AGENT_API_VERSION,
 			"preferences": agent_preferences(config),
 			"ai": {
-				"configured": bool(get_ai_api_key(config)),
+				"configured": bool(get_ai_api_key(config) or ai_uses_no_auth(config) or local_ai_authorized(config)),
 				"required_for": ["BossHunter 内置完整流程的评分、招呼语生成、自动回复和定制简历"],
 				"not_required_for": ["本机 Agent 提交结构化评分和招呼语"],
 			},
@@ -2658,7 +2943,7 @@ def api_agent_onboarding():
 		if not (_agent_has_saved_string_list(saved_search, "cities") or _agent_has_saved_string_list(saved_profile, "target_cities")):
 			missing.append({"key": "cities", "prompt": "你希望在哪些城市求职？"})
 		if not preferences["platform_order"]:
-			missing.append({"key": "platform_order", "prompt": "默认使用 BOSS 直聘，是否还要加入智联、51job 或猎聘？"})
+			missing.append({"key": "platform_order", "prompt": "默认使用 BOSS 直聘，是否还要加入智联、51job、猎聘或鱼泡直聘？"})
 
 		return _json_response({
 			"api_version": AGENT_API_VERSION,
@@ -2668,7 +2953,7 @@ def api_agent_onboarding():
 			"missing": missing,
 			"ready_for_collection": not any(item["key"] in {"keywords", "cities", "platform_order"} for item in missing),
 			"ready_for_agent_workflow": has_resume and not missing,
-			"ready_for_full_workflow": has_resume and bool(get_ai_api_key(config)) and not missing,
+			"ready_for_full_workflow": has_resume and bool(get_ai_api_key(config) or ai_uses_no_auth(config) or local_ai_authorized(config)) and not missing,
 		})
 	except Exception as exc:
 		return _json_response({"error": str(exc)}, 500)
@@ -2881,7 +3166,7 @@ def api_agent_task_start():
 				]
 				if collection_only:
 					return _json_response({
-						"error": "智联、前程无忧和猎聘只能单独采集，不能进入投递全流程",
+						"error": "外部招聘平台请使用岗位采集，投递全流程仅支持 BOSS 直聘",
 						"collection_only_platforms": collection_only,
 					}, 400)
 				options["auto_score"] = True
@@ -2949,6 +3234,9 @@ def api_city_snapshot():
 			"note": snapshot.get("note", ""),
 			"cities": snapshot["cities"],
 		})
+	if platform == "yupao":
+		cities = [{"name": name, "code": code} for name, code in YUPAO_CITIES.items()]
+		return _json_response({"ok": True, "source": "bundled", "count": len(cities), "cities": cities})
 	if platform == "liepin":
 		snapshot = load_liepin_city_snapshot()
 		return _json_response({
@@ -2980,8 +3268,8 @@ def api_city_snapshot():
 @app.route("/api/cities/refresh", method="POST")
 def api_city_refresh():
 	platform = request.params.get("platform", "").strip().lower()
-	if platform in {"zhilian", "51job", "liepin"}:
-		label = "智联" if platform == "zhilian" else "51job" if platform == "51job" else "猎聘"
+	if platform in PLATFORM_LABELS and platform != "boss":
+		label = PLATFORM_LABELS[platform]
 		return _json_response({
 			"ok": False,
 			"source": "local",
@@ -3086,6 +3374,7 @@ def api_jobs_soft_delete():
 			conflict = _active_task_mutation_error()
 			if conflict is not None:
 				return conflict
+			_settle_ended_scoring_runs()
 			result = soft_delete_jobs(
 				db,
 				job_ids,
@@ -3133,6 +3422,23 @@ def api_jobs_manual_sent():
 		return _json_response(result)
 	except (ValueError, JobManualSentConflictError) as exc:
 		return _job_action_error(exc)
+	finally:
+		db.close()
+
+
+@app.route("/api/jobs/status", method="POST")
+def api_jobs_status():
+	db = _get_web_db()
+	try:
+		body, job_ids = _job_action_payload()
+		with job_mutation_lock:
+			conflict = _active_task_mutation_error()
+			if conflict is not None:
+				return conflict
+			result = update_jobs_manual_status(db, job_ids, str(body.get("status") or ""))
+		return _json_response(result)
+	except ValueError as exc:
+		return _json_response({"error": str(exc), "code": "status_change_blocked"}, 409)
 	finally:
 		db.close()
 
@@ -3369,6 +3675,12 @@ def run_server(host: str = "127.0.0.1", port: int = 8686, open_browser: bool = T
 			"前端资源未构建：请在 src/bosshunter/web/frontend 下执行 "
 			"`npm ci && npm run build`（或安装官方发布的 wheel）后重试。"
 		)
+	from bosshunter.collection_session_store import list_sessions
+	for session in list_sessions(DATA_DIR / "bosshunter.db", active_only=True):
+		if task_runner.status()["active"]:
+			break
+		if session["options"].get("continuous_collection", {}).get("enabled") and session["options"].get("platform_order") == ["boss"]:
+			task_runner.start("collect", {**load_config(CONFIG_PATH), "_collection_options": session["options"], "_continuous_session_id": session["id"]})
 
 	if open_browser:
 		import webbrowser

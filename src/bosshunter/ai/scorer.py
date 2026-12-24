@@ -8,7 +8,8 @@ from pathlib import Path
 from rich.console import Console
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
-from bosshunter.ai.credentials import AIRequestError, call_anthropic_text, get_ai_api_key
+from bosshunter.ai.credentials import AIRequestError, ai_uses_no_auth, call_anthropic_text, get_ai_api_key
+from bosshunter.ai.local_cli import local_ai_authorized
 from bosshunter.ai.prefilter import _parse_salary_range_k, quick_score
 from bosshunter.cancellation import OperationCancelled, run_cancellable
 from bosshunter.collection.text import clean_job_description
@@ -168,8 +169,8 @@ def _load_resume(config: dict) -> str:
 
 def _call_claude(prompt: str, config: dict, max_tokens: int | None = None) -> str | None:
     """Call Claude API and return response text."""
-    if not get_ai_api_key(config):
-        console.print("[red]未设置当前 AI 服务所需的 API Key 环境变量或本地凭据[/red]")
+    if not (get_ai_api_key(config) or ai_uses_no_auth(config) or local_ai_authorized(config)):
+        console.print("[red]请配置当前 AI 服务的 API Key，或验证授权本机 AI 工具[/red]")
         return None
     ai_cfg = config.get("ai", {}) if isinstance(config.get("ai"), dict) else {}
     token_limit = max_tokens if max_tokens is not None else ai_cfg.get("scoring_max_tokens", 8192)
@@ -772,6 +773,7 @@ def score_jobs(
 
         threshold = config.get("scoring", {}).get("threshold", 60)
         remaining_job_ids = [str(job["id"]) for job in pending_jobs]
+        _report_progress(config, 0, len(pending_jobs), 0, 0, 0)
         _report_checkpoint(config, remaining_job_ids, status="running")
 
         def mark_completed(job_id: str) -> None:
@@ -811,7 +813,6 @@ def score_jobs(
                     filtered += 1
                     prefiltered += 1
                     processed += 1
-                    mark_completed(str(job["id"]))
                     progress.update(
                         task,
                         advance=1,
@@ -825,6 +826,7 @@ def score_jobs(
                         filtered,
                         failed,
                     )
+                    mark_completed(str(job["id"]))
                 else:
                     ai_jobs.append(job)
 
@@ -900,13 +902,13 @@ def score_jobs(
 
                     if completed_job:
                         processed += 1
-                        mark_completed(str(job["id"]))
                         progress.update(
                             task,
                             advance=1,
                             description=f"评分中 ({processed}/{len(pending_jobs)}) [预筛淘汰{prefiltered}]",
                         )
                         _report_progress(config, processed, len(pending_jobs), scored, filtered, failed)
+                        mark_completed(str(job["id"]))
 
                     if outcome.pause_reason:
                         pause_reason = outcome.pause_reason

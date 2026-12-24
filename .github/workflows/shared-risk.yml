@@ -1,0 +1,45 @@
+name: Shared file review
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: shared-risk-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: true
+
+jobs:
+  shared-risk-review:
+    if: github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check independent reviews on sensitive changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          policy=.github/actions/shared-risk/review.py
+          # Run the trusted base policy before PR tests. Bootstrap without any API token.
+          if git cat-file -e "$BASE_SHA:$policy" 2>/dev/null; then
+            git show "$BASE_SHA:$policy" > "$RUNNER_TEMP/review.py"
+            python3 -I "$RUNNER_TEMP/review.py"
+          else
+            unset GH_TOKEN
+            python3 -I "$policy"
+          fi
+
+      - name: Test review policy
+        run: python3 -I -m unittest discover -s .github/actions/shared-risk

@@ -89,7 +89,7 @@ class CollectionOrchestratorTests(TestCase):
                 })
                 db_path = Path(tmp) / "jobs.db"
                 result = CollectionOrchestrator({"profile": {
-                    "hr_active_within_days": 3, "hr_active_keep_unknown": keep_unknown,
+                    "hr_active_max_days": 3, "hr_active_keep_unknown": keep_unknown,
                 }}, db_path=db_path, registry=registry).run(_options(order=["boss", "zhilian"]))
                 expected = {"recent", "zhilian:unknown"}
                 if keep_unknown:
@@ -101,6 +101,90 @@ class CollectionOrchestratorTests(TestCase):
                 finally:
                     conn.close()
                 self.assertEqual(result["platforms"]["boss"]["filtered"], 1 if keep_unknown else 2)
+
+    def test_collection_failures_preserve_context_and_remain_bounded(self):
+        from bosshunter.collection_run_store import get_collection_run
+
+        class FailureCollector:
+            def collect(self, request, hooks):
+                hooks.on_event(city="深圳", keyword="AI", page=2)
+                for i in range(201):
+                    hooks.on_parse_failed(f"详情缺少字段 {i}")
+                candidate = _candidate("boss", "save-error", "保存失败测试岗位")
+                if hooks.on_list_candidate(candidate):
+                    hooks.on_candidate(candidate)
+                return PlatformCollectionResult("boss", "completed_with_shortage", "incomplete", "部分岗位处理失败")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "errors.db"
+            with patch("bosshunter.collection.orchestrator.insert_job_if_new", side_effect=RuntimeError("private data")):
+                result = CollectionOrchestrator({}, db_path=path, registry=CollectorRegistry({"boss": FailureCollector})).run(_options())
+            state = get_collection_run(path, result["run_id"])["platform_states"]["boss"]
+            self.assertEqual(state["parse_failed"], 201)
+            self.assertEqual(state["save_failed"], 1)
+            records = state["error_records"]
+            self.assertEqual(len(records), 200)
+            self.assertEqual(records[0]["reason"], "详情缺少字段 2")
+            self.assertEqual(records[0]["kind"], "parse")
+            self.assertEqual(records[0]["city"], "深圳")
+            self.assertEqual(records[0]["keyword"], "AI")
+            self.assertEqual(records[0]["page"], 2)
+            self.assertEqual(records[0]["title"], "")
+            self.assertEqual(records[-1]["kind"], "save")
+            self.assertEqual(records[-1]["title"], "保存失败测试岗位")
+            self.assertEqual(records[-1]["reason"], "保存岗位失败：RuntimeError")
+            self.assertNotIn("private data", str(records))
+            self.assertEqual(result["collected_job_ids"], [])
+
+    def test_filter_records_are_bounded_persisted_and_separate_from_jobs(self):
+        from bosshunter.collection_run_store import get_collection_run
+
+        candidates = [_candidate("boss", str(i), "外包岗位") for i in range(205)]
+        registry = CollectorRegistry({"boss": lambda: _FakeCollector("boss", [], candidates)})
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "collection.db"
+            result = CollectionOrchestrator(
+                {"profile": {"deal_breakers": ["外包"]}}, db_path=db_path, registry=registry,
+            ).run(_options())
+            saved = get_collection_run(db_path, result["run_id"])
+            state = saved["platform_states"]["boss"]
+            self.assertEqual(state["filtered"], 205)
+            self.assertEqual(len(state["filter_records"]), 200)
+            self.assertEqual(state["filter_records"][0]["source_job_id"], "5")
+            self.assertEqual(state["filter_records"][-1]["source_job_id"], "204")
+            self.assertIn("外包", state["filter_records"][0]["reason"])
+            self.assertEqual(state["filter_records"][0]["company"], "示例公司")
+            conn = get_db(db_path)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
+            conn.close()
+
+    def test_filter_records_preserve_platform_event_company_and_jd_reasons(self):
+        class FilterCollector:
+            def collect(self, request, hooks):
+                candidate = _candidate(request.platform, "salary")
+                hooks.on_event(message="薪资低于硬性要求: 10K < 12K", increment_filtered=True,
+                               filtered_candidate=candidate)
+                blocked = _candidate(request.platform, "blocked")
+                blocked.company = "屏蔽公司"
+                hooks.on_list_candidate(blocked)
+                jd = _candidate(request.platform, "jd")
+                jd.jd = "要求驻场"
+                if hooks.on_list_candidate(jd):
+                    hooks.on_candidate(jd)
+                return PlatformCollectionResult(request.platform, "completed", "search_exhausted", "无更多结果")
+
+        registry = CollectorRegistry({p: FilterCollector for p in ("boss", "zhilian")})
+        with tempfile.TemporaryDirectory() as tmp:
+            result = CollectionOrchestrator(
+                {"profile": {"blocked_companies": ["屏蔽公司"], "jd_deal_breakers": ["驻场"]}},
+                db_path=Path(tmp) / "collection.db", registry=registry,
+            ).run(_options(order=["boss", "zhilian"]))
+        for state in result["platforms"].values():
+            self.assertEqual(state["filtered"], 3)
+            self.assertEqual([r["source_job_id"] for r in state["filter_records"]], ["salary", "blocked", "jd"])
+            self.assertIn("10K < 12K", state["filter_records"][0]["reason"])
+            self.assertIn("屏蔽公司", state["filter_records"][1]["reason"])
+            self.assertIn("驻场", state["filter_records"][2]["reason"])
 
     def test_boss_zero_new_reports_duplicate_and_filtered_counts(self):
         candidates = [_candidate("boss", "duplicate"), _candidate("boss", "filtered", "外包岗位")]
@@ -159,10 +243,10 @@ class CollectionOrchestratorTests(TestCase):
             config = {"profile": {"deal_breakers": ["黑名单词"]}}
             real_insert = __import__("bosshunter.db", fromlist=["insert_job_if_new"]).insert_job_if_new
 
-            def insert(record_conn, record):
+            def insert(record_conn, record, **kwargs):
                 if record.get("source_job_id") == "save-fail":
                     raise RuntimeError("fixture save failure")
-                return real_insert(record_conn, record)
+                return real_insert(record_conn, record, **kwargs)
 
             with patch("bosshunter.collection.orchestrator.insert_job_if_new", side_effect=insert):
                 result = CollectionOrchestrator(config, db_path=db_path, registry=registry).run(
@@ -526,6 +610,34 @@ class SharedProcessorTests(TestCase):
         self.assertEqual(result["platforms"]["boss"]["filtered"], 1)
         self.assertEqual(result["platforms"]["boss"]["new"], 0)
 
+    def test_save_filters_stale_hr_activity(self):
+        events = []
+        c = _candidate("boss", "x", "正常岗位")
+        c = JobCandidate(**{**c.__dict__, "hr_active": "半年前活跃"})
+        registry = CollectorRegistry({"boss": lambda: _FakeCollector("boss", events, [c])})
+        with tempfile.TemporaryDirectory() as tmp:
+            result = CollectionOrchestrator(
+                {"profile": {"hr_active_max_days": 30}},
+                db_path=Path(tmp) / "test.db", registry=registry,
+            ).run(_options())
+        self.assertEqual(result["platforms"]["boss"]["filtered"], 1)
+        self.assertEqual(result["platforms"]["boss"]["new"], 0)
+
+    def test_save_keeps_unknown_or_recent_hr_activity(self):
+        events = []
+        candidates = [
+            JobCandidate(**{**_candidate("boss", "recent").__dict__, "hr_active": "刚刚活跃"}),
+            JobCandidate(**{**_candidate("boss", "unknown").__dict__, "hr_active": ""}),
+        ]
+        registry = CollectorRegistry({"boss": lambda: _FakeCollector("boss", events, candidates)})
+        with tempfile.TemporaryDirectory() as tmp:
+            result = CollectionOrchestrator(
+                {"profile": {"hr_active_max_days": 30}},
+                db_path=Path(tmp) / "test.db", registry=registry,
+            ).run(_options())
+        self.assertEqual(result["platforms"]["boss"]["filtered"], 0)
+        self.assertEqual(result["platforms"]["boss"]["new"], 2)
+
 
 class OrchestrationFlowTests(TestCase):
     """CollectionOrchestrator.run 编排流程。"""
@@ -554,7 +666,7 @@ class OrchestrationFlowTests(TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = CollectionOrchestrator({}, db_path=Path(tmp) / "test.db", registry=registry).run(_options())
         self.assertEqual(result["platforms"]["boss"]["status"], "failed")
-        self.assertEqual(result["platforms"]["boss"]["reason_code"], "network_error")
+        self.assertEqual(result["platforms"]["boss"]["reason_code"], "collection_error")
 
     def test_empty_result_reports_shortage(self):
         registry = CollectorRegistry({"boss": lambda: _FakeCollector("boss", [], [])})
