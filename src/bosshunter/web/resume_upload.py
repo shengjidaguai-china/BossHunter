@@ -16,6 +16,8 @@ from bosshunter.web.resume_text import sanitize_resume_text
 
 MAX_DOCX_XML_SIZE = 20 * 1024 * 1024
 SUPPORTED_RESUME_EXTENSIONS = {".md", ".docx", ".pdf"}
+_WINDOWS_INVALID_CHARS_RE = re.compile(r'[<>:"|?*]')
+_WINDOWS_RESERVED_STEM_RE = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$", re.IGNORECASE)
 _WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _W = f"{{{_WORD_NAMESPACE}}}"
 
@@ -40,12 +42,18 @@ def safe_resume_filename(raw_filename: str) -> str:
 	if suffix not in SUPPORTED_RESUME_EXTENSIONS:
 		raise ResumeUploadError("仅支持 .md、.docx 或 .pdf 格式")
 
-	stem = name[: -len(Path(name).suffix)].strip().strip(".")
-	if not stem:
+	stem = name[: -len(Path(name).suffix)]
+	stem = _WINDOWS_INVALID_CHARS_RE.sub("_", stem).strip().strip(".")
+	if not stem or not stem.strip("_"):
 		stem = "resume"
+	elif _WINDOWS_RESERVED_STEM_RE.match(stem.split(".", 1)[0].rstrip(" ")):
+		stem = f"_{stem}"
 
 	# Keep the final name comfortably below common 255-byte filesystem limits.
-	return f"{_truncate_utf8(stem, 200 - len(suffix.encode('utf-8')))}{suffix}"
+	safe_stem = _truncate_utf8(stem, 200 - len(suffix.encode("utf-8"))).rstrip(" .")
+	if not safe_stem:
+		safe_stem = "resume"
+	return f"{safe_stem}{suffix}"
 
 
 def prepare_resume_content(filename: str, content: bytes) -> tuple[str, bytes]:
