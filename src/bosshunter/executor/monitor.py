@@ -101,7 +101,7 @@ JS_EXTRACT_CHAT_LIST = r"""
             || statusClass.includes('status-delivery')
             || /(myself|self|mine|outgoing|send)/.test(lastMsgClass);
         const isHrMessage = /(friend|other|incoming|receive)/.test(lastMsgClass);
-        const isSystemMessage = /正在与Boss.+沟通|近30天过滤了.+BOSS发来的消息|你与该职位竞争者PK情况|新岗位速递|VIP数据总结|根据你的历史开聊\/收藏岗位|根据你的开聊\/收藏岗位.+为你推荐\d+个新岗位|识别到以下新发布岗位你可能感兴趣|我是你的求职助手|感谢您使用VIP权益|(?:您的|VIP)权益已到期|点击续费vip|牛人vip怎么样|附件简历请求已发送|附件简历已发送给对方|附件简历.{0,80}已发送给Boss/i.test(lastMessage);
+        const isSystemMessage = /正在与Boss.+沟通|近30天过滤了.+BOSS发来的消息|你与该职位竞争者PK情况|新岗位速递|VIP数据总结|根据你的历史开聊\/收藏岗位|根据你的开聊\/收藏岗位.+为你推荐\d+个新岗位|识别到以下新发布岗位你可能感兴趣|我是你的求职助手|感谢您使用VIP权益|(?:您的|VIP)权益已到期|点击续费vip|牛人vip怎么样|^附件简历请求已发送[。.!！]*$|^(?:您的)?附件简历(?:[^，。！？!?]{1,76}\.(?:pdf|docx?))?已发送给(?:Boss|对方)[。.!！]*$/i.test(lastMessage);
         const lastDirection = isOurMessage ? 'me' : (isHrMessage ? 'hr' : 'unknown');
         const hasReply = !!lastMsgEl && lastDirection !== 'me' && !isSystemMessage;
 
@@ -240,10 +240,6 @@ JS_EXTRACT_CONVERSATION = r"""
     }
 
     function senderOf(msg, text) {
-        if (/正在与Boss.+沟通|近30天过滤了.+BOSS发来的消息|你与该职位竞争者PK情况|新岗位速递|VIP数据总结|根据你的历史开聊\/收藏岗位|根据你的开聊\/收藏岗位.+为你推荐\d+个新岗位|识别到以下新发布岗位你可能感兴趣|我是你的求职助手|感谢您使用VIP权益|(?:您的|VIP)权益已到期|点击续费vip|牛人vip怎么样|附件简历请求已发送|附件简历已发送给对方|附件简历.{0,80}已发送给Boss/i.test(text)) {
-            return 'system';
-        }
-
         const classNames = [msg, ...msg.querySelectorAll('[class]')]
             .map(el => String(el.className || '').toLowerCase())
             .join(' ');
@@ -253,6 +249,10 @@ JS_EXTRACT_CONVERSATION = r"""
         if (/(^|\s|[-_])(item-friend|message-other|message-receive|from-other|incoming)(\s|$|[-_])/.test(classNames)) {
             return 'hr';
         }
+        if (/正在与Boss.+沟通|近30天过滤了.+BOSS发来的消息|你与该职位竞争者PK情况|新岗位速递|VIP数据总结|根据你的历史开聊\/收藏岗位|根据你的开聊\/收藏岗位.+为你推荐\d+个新岗位|识别到以下新发布岗位你可能感兴趣|我是你的求职助手|感谢您使用VIP权益|(?:您的|VIP)权益已到期|点击续费vip|牛人vip怎么样|^附件简历请求已发送[。.!！]*$|^(?:您的)?附件简历(?:[^，。！？!?]{1,76}\.(?:pdf|docx?))?已发送给(?:Boss|对方)[。.!！]*$/i.test(text)) {
+            return 'system';
+        }
+
         return 'unknown';
     }
 
@@ -490,7 +490,7 @@ def _attachment_resume_notice(text: str) -> str:
     if normalized == "附件简历请求已发送":
         return "requested"
     if ("请求" not in normalized
-            and re.fullmatch(r"(?:您的)?附件简历[^，。！？!?]{0,80}已发送给(?:Boss|对方)", normalized, re.IGNORECASE)):
+            and re.fullmatch(r"(?:您的)?附件简历(?:[^，。！？!?]{1,76}\.(?:pdf|docx?))?已发送给(?:Boss|对方)", normalized, re.IGNORECASE)):
         return "sent"
     return ""
 
@@ -644,13 +644,11 @@ def _looks_like_system_message(text: str) -> bool:
         "vip权益已到期",
         "点击续费vip",
         "牛人vip怎么样",
-        "附件简历请求已发送",
-        "附件简历已发送给对方",
     )
     return (
         any(marker in normalized for marker in system_markers)
         or any(marker in normalized_lower for marker in assistant_markers)
-        or ("附件简历" in normalized and "已发送给Boss" in normalized)
+        or bool(_attachment_resume_notice(text))
     )
 
 
@@ -679,7 +677,10 @@ def _reconcile_conversation_messages(messages: list[dict], job: dict) -> list[di
             message.get("kind") == "resume_request_card"
             or _looks_like_resume_request_card(text)
         )
-        if notice or (_looks_like_system_message(text) and not strong_resume_request):
+        # A participant can quote a notice. Only a system row is a receipt.
+        if notice and sender in {"hr", "me", "unknown"}:
+            message["kind"] = "message"
+        elif notice or (_looks_like_system_message(text) and not strong_resume_request):
             sender = "system"
             if notice:
                 message["kind"] = "message"
