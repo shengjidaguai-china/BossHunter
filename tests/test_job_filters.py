@@ -17,6 +17,9 @@ class HrActivityTests(unittest.TestCase):
         cases = {
             None: None, "": None, "活跃度未知": None, "近期活跃": None,
             "not active": None, "非今日活跃": None, "30天未活跃": None,
+            "两天内活跃": 2, "三天内活跃": 3, "十天内活跃": 10, "一周内活跃": 7,
+            "两个月内活跃": 60, "3个月内活跃": 90, "二十一日内活跃": 21,
+            "三直聘天内活跃": 3, "今日不活跃": None, "十十天内活跃": None,
             "在线": 0, "刚刚活跃": 0, "今日活跃": 0, "昨天活跃": 2,
             "3天内活跃": 3, "近7天活跃": 7, " 近 7 天 活跃 ": 7,
             "30天内活跃": 30, "本周活跃": 7, "本月活跃": 30,
@@ -30,6 +33,10 @@ class HrActivityTests(unittest.TestCase):
         from bosshunter.job_filters import hr_activity_filter_reason, matches_hr_activity
         self.assertIsNone(hr_activity_filter_reason("30天内活跃", {}))
         self.assertIsNone(hr_activity_filter_reason("", {"hr_active_keep_unknown": False}))
+        self.assertIsNone(hr_activity_filter_reason("两天内活跃", {
+            "hr_active_max_days": 7, "hr_active_keep_unknown": False,
+        }))
+        self.assertFalse(matches_hr_activity("3个月内活跃", "unknown"))
         profile = {"hr_active_max_days": 3}
         self.assertIsNone(hr_activity_filter_reason("3天内活跃", profile))
         self.assertIsNotNone(hr_activity_filter_reason("近7天活跃", profile))
@@ -57,9 +64,10 @@ class HrActivityTests(unittest.TestCase):
             profile = load_config(path)["profile"]
             self.assertEqual(profile["hr_active_max_days"], 0)
             self.assertTrue(profile["hr_active_keep_unknown"])
-            path.write_text("profile:\n  hr_active_max_days: -7\n")
-            with self.assertRaises(ValueError):
-                load_config(path)
+            for raw, expected in [("-7", 0), ("7.0", 7), ("null", 0), ("true", 0), ("3.5", 0), ("400", 400)]:
+                with self.subTest(raw=raw):
+                    path.write_text(f"profile:\n  hr_active_max_days: {raw}\n")
+                    self.assertEqual(load_config(path)["profile"]["hr_active_max_days"], expected)
 
 
 class JobFilterTests(unittest.TestCase):

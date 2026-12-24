@@ -288,7 +288,11 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
     # Older versions accepted quoted integers and had no upper bound.
     days = cfg["profile"].get("hr_active_max_days")
     if isinstance(days, str) and days.strip().isdecimal():
-        cfg["profile"]["hr_active_max_days"] = int(days.strip())
+        days = int(days.strip())
+    if isinstance(days, float) and days.is_integer():
+        days = int(days)
+    # Keep legacy files readable. New UI writes are strictly validated separately.
+    cfg["profile"]["hr_active_max_days"] = max(0, days) if type(days) is int else 0
     validate_hr_activity_config(cfg["profile"], stored=True)
     validate_config_send_windows(cfg)
     return cfg

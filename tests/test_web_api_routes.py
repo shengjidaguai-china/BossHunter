@@ -946,7 +946,7 @@ class WebApiRouteTests(unittest.TestCase):
             server.set_base_dir(Path(tmp))
             db = get_db(Path(tmp) / "data" / "bosshunter.db")
             try:
-                for index, activity in enumerate(["刚刚活跃", "3天内活跃", "近7天活跃", "", "近期活跃"]):
+                for index, activity in enumerate(["刚刚活跃", "三天内活跃", "3个月内活跃", "", "近期活跃"]):
                     job = _job(f"activity-{index}")
                     job["hr_active"] = activity
                     insert_job(db, job)

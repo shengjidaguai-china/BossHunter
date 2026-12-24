@@ -100,12 +100,21 @@ def matching_blocked_company(company: str, blocked_companies: list[str]) -> str 
 
 
 _HR_ACTIVE_NOISE = ("来自boss直聘", "boss直聘", "kanzhun", "直聘", "boss", "来自")
-_HR_ACTIVE_DAY_PATTERNS = (
-    (re.compile(r"(\d+)\s*日内"), 1),
-    (re.compile(r"(\d+)\s*周内"), 7),
-    (re.compile(r"(\d+)\s*月内"), 30),
-    (re.compile(r"(\d+)\s*年内"), 365),
+_HR_ACTIVE_DURATION_RE = re.compile(
+    r"(?:近|最近)?([0-9]{1,4}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])"
+    r"(分钟|小时|日|天|周|个?月|年)(?:内|前)?活跃"
 )
+_CN_DIGITS = {char: value for value, char in enumerate("零一二三四五六七八九")}
+_CN_DIGITS["两"] = 2
+
+
+def _activity_amount(token: str) -> int:
+    if token.isdecimal():
+        return int(token)
+    tens, separator, ones = token.partition("十")
+    if not separator:
+        return _CN_DIGITS[token]
+    return _CN_DIGITS.get(tens, 1) * 10 + _CN_DIGITS.get(ones, 0)
 
 
 def parse_hr_active_days(value: str | None) -> float | None:
@@ -118,22 +127,19 @@ def parse_hr_active_days(value: str | None) -> float | None:
     for noise in _HR_ACTIVE_NOISE:
         text = text.replace(noise, "")
     text = re.sub(r"\s+", "", text)
-    if not text or "未活跃" in text or text.startswith("非"):
+    if not text or "未活跃" in text or "不活跃" in text or text.startswith("非"):
         return None
     if text in {"在线", "当前在线", "今天活跃"} or "刚刚" in text or "今日" in text:
         return 0
     if text in {"昨日活跃", "昨天活跃"}:
         return 2
-    if text in {"近一周活跃", "近一个月活跃"}:
-        return 7 if "周" in text else 30
-    match = re.fullmatch(r"(?:近|最近)?([0-9]{1,4})(分钟|小时|天|日)(?:内|前)?活跃", text)
+    match = _HR_ACTIVE_DURATION_RE.fullmatch(text)
     if match:
-        amount, unit = match.groups()
-        return int(amount) / {"分钟": 1440, "小时": 24, "天": 1, "日": 1}[unit]
-    for pattern, unit_days in _HR_ACTIVE_DAY_PATTERNS:
-        match = pattern.search(text)
-        if match:
-            return int(match.group(1)) * unit_days
+        token, unit = match.groups()
+        amount = _activity_amount(token)
+        if unit in {"分钟", "小时"}:
+            return amount / (1440 if unit == "分钟" else 24)
+        return amount * {"天": 1, "日": 1, "周": 7, "月": 30, "个月": 30, "年": 365}[unit]
     if "本周" in text:
         return 7
     if "本月" in text:
