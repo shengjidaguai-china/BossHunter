@@ -685,14 +685,14 @@ def call_openai_compatible_text(
                 continue
             raise normalize_ai_error(exc, response) from exc
 
-        if mode == "auto" and thinking_rejected and not thinking_cached and "thinking" not in overrides:
-            # Remember only after the request without ``thinking`` succeeded, so an
-            # unrelated 400 that merely looked like a compatibility error never poisons the cache.
-            with _THINKING_REJECTED_CACHE_LOCK:
-                if len(_THINKING_REJECTED_CACHE) >= _THINKING_REJECTED_CACHE_MAX:
-                    _THINKING_REJECTED_CACHE.clear()
-                _THINKING_REJECTED_CACHE.add(thinking_cache_key)
-            thinking_cached = True
+        def accept_text(value: str) -> str:
+            # Only a usable, complete response confirms that the fallback worked.
+            if mode == "auto" and thinking_rejected and not thinking_cached and "thinking" not in overrides:
+                with _THINKING_REJECTED_CACHE_LOCK:
+                    if len(_THINKING_REJECTED_CACHE) >= _THINKING_REJECTED_CACHE_MAX:
+                        _THINKING_REJECTED_CACHE.clear()
+                    _THINKING_REJECTED_CACHE.add(thinking_cache_key)
+            return value
 
         payload_data = response.json()
         choices = payload_data.get("choices", []) if isinstance(payload_data, dict) else []
@@ -700,7 +700,7 @@ def call_openai_compatible_text(
             if isinstance(payload_data, dict):
                 direct_text = _extract_text_content(payload_data.get("output_text"))
                 if direct_text:
-                    return direct_text
+                    return accept_text(direct_text)
             continue
         choice = choices[0] if isinstance(choices[0], dict) else {}
         if choice.get("finish_reason") in {"length", "max_tokens"}:
@@ -712,7 +712,7 @@ def call_openai_compatible_text(
         if not text:
             text = _extract_text_content(choice.get("text"))
         if text:
-            return text
+            return accept_text(text)
     if output_truncated:
         raise AIRequestError("output_truncated", "AI 返回内容因输出 Token 上限被截断")
     if compatibility_error is not None:
