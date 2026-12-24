@@ -1183,3 +1183,118 @@ def persistent_safety_fakes(monkeypatch):
     yield
     for conn in connections:
         conn.close()
+class ZhilianSplitPaneAndTTLRegressionTests(TestCase):
+    def _hooks(self, collected, events):
+        return CollectorHooks(
+            stop_event=None,
+            on_list_candidate=lambda _c: True,
+            on_candidate=lambda c: collected.append(c) or True,
+            on_parse_failed=lambda _r: None,
+            on_event=lambda **kw: events.append(kw),
+        )
+
+    def test_split_pane_cards_enforce_salary_and_internship_filters(self):
+        cases = [
+            ("AI 工程师", "5-8千", "薪资低于硬性要求"),
+            ("AI 工程师", "面议", "薪资面议/无法解析"),
+            ("AI 实习生", "20-30K", "实习"),
+        ]
+        for title, salary, expected_reason in cases:
+            with self.subTest(title=title, salary=salary):
+                detail_payload = json.dumps({
+                    "source_job_id": "sp-1", "title": title, "company": "示例科技",
+                    "city": "北京", "salary": salary, "jd": "岗位描述内容",
+                    "url": "https://www.zhaopin.com/jobdetail/sp-1.htm", "status": "ready",
+                })
+                list_calls = {"n": 0}
+
+                def evaluate(_target, script):
+                    if "expectedCity" in script:
+                        list_calls["n"] += 1
+                        items = [{"card_index": 0, "title": title, "salary": salary}] if list_calls["n"] == 1 else []
+                        return json.dumps({"items": items, "status": "ready" if items else "empty"}, ensure_ascii=False)
+                    return json.dumps({"ok": True, "risk": None, "status": "ready"})
+
+                browser = ZhilianBrowser(
+                    get_page_targets=lambda: [],
+                    new_tab=lambda *a, **kw: "tab-1",
+                    close_tab=lambda _t: True,
+                    evaluate=evaluate,
+                    scroll=lambda *a, **kw: True,
+                    wait_for_load=lambda *a, **kw: True,
+                )
+                collected, events = [], []
+                collector = ZhilianCollector(
+                    config={"profile": {"salary_min": 15, "allow_internship": False}},
+                    browser=browser,
+                    sleep=lambda _s: None,
+                    uniform=lambda _a, _b: 0.0,
+                )
+                with (
+                    patch("bosshunter.collection.platforms.zhilian.SendWindowChecker.is_active", return_value=True),
+                    patch("bosshunter.collection.platforms.zhilian.should_take_day_off", return_value=False),
+                    patch.object(collector, "_collect_api", return_value=None),
+                    patch.object(collector, "_submit_keyword", return_value=None),
+                    patch.object(collector, "_read_detail_with_retry", return_value=json.loads(detail_payload)),
+                    patch.object(
+                        collector, "_parse_payload",
+                        side_effect=lambda raw: json.loads(raw) if isinstance(raw, str) else raw,
+                    ),
+                ):
+                    result = collector.collect(
+                        PlatformCollectionRequest("zhilian", ["AI"], ["北京"], {"北京": "530"}, max_pages=1),
+                        self._hooks(collected, events),
+                    )
+                self.assertEqual(result.status, "completed")
+                self.assertEqual(collected, [])
+                filtered_events = [e for e in events if e.get("increment_filtered")]
+                self.assertTrue(filtered_events)
+                self.assertIn(expected_reason, str(filtered_events[0].get("message", "")))
+
+    def test_dom_and_api_page_progress_queries_pass_resume_ttl(self):
+        import tempfile
+        from pathlib import Path
+        from bosshunter.db import get_db, upsert_page_progress
+
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = get_db(Path(tmp) / "zhilian_ttl.db")
+            try:
+                upsert_page_progress(conn, "zhilian", "北京", "AI", 2)
+                conn.execute(
+                    "UPDATE collect_progress_page SET finished_at = datetime('now', '-48 hours') "
+                    "WHERE source = 'zhilian' AND city = '北京' AND keyword = 'AI'"
+                )
+                conn.commit()
+                list_payload = json.dumps([])
+                browser = ZhilianBrowser(
+                    get_page_targets=lambda: [],
+                    new_tab=lambda *a, **kw: "tab-1",
+                    close_tab=lambda _t: True,
+                    evaluate=lambda *a, **kw: list_payload,
+                    scroll=lambda *a, **kw: True,
+                    wait_for_load=lambda *a, **kw: True,
+                )
+                collector = ZhilianCollector(
+                    browser=browser, safety_conn=conn,
+                    sleep=lambda _s: None, uniform=lambda _a, _b: 0.0,
+                )
+                request = PlatformCollectionRequest("zhilian", ["AI"], ["北京"], {"北京": "530"}, max_pages=2)
+                # API path must reset expired saved_page=2 to start_page=1 instead of skipping keyword.
+                with patch.object(collector, "_collect_keyword_api", return_value=False) as api_kw:
+                    collector._collect_api(request, self._hooks([], []), set())
+                self.assertEqual(api_kw.call_args.kwargs["start_page"], 1)
+
+                # DOM path must also pass within_hours=24 so expired checkpoint does not mark combo collected.
+                with (
+                    patch("bosshunter.collection.platforms.zhilian.SendWindowChecker.is_active", return_value=True),
+                    patch("bosshunter.collection.platforms.zhilian.should_take_day_off", return_value=False),
+                    patch("bosshunter.collection.platforms.zhilian.prune_collected_combos"),
+                    patch("bosshunter.collection.platforms.zhilian.prune_page_progress"),
+                    patch("bosshunter.collection.platforms.zhilian.mark_combo_collected") as mark_done,
+                    patch.object(collector, "_collect_api", return_value=None),
+                    patch.object(collector, "_parse_payload", return_value=[]),
+                ):
+                    collector.collect(request, self._hooks([], []))
+                mark_done.assert_not_called()
+            finally:
+                conn.close()

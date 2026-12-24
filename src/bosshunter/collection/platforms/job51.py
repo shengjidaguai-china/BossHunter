@@ -815,7 +815,13 @@ class Job51Collector:
         kw_encoded = quote(kw)
 
         # 页级断点续采：读上次采到页码，从 N+1 页继续（中途停止→续采不重翻）
-        saved_page = get_page_progress(self.safety_conn, "51job", city, kw) if self.safety_conn is not None else 0
+        saved_page = (
+            get_page_progress(
+                self.safety_conn, "51job", city, kw, within_hours=self._resume_ttl_hours()
+            )
+            if self.safety_conn is not None
+            else 0
+        )
         start_page = saved_page + 1 if saved_page > 0 else 1
         # 边界守卫：续采起点已超过最大页（理论上该词已采完），直接标记完成并跳过
         if start_page > max_pages:
@@ -964,7 +970,7 @@ class Job51Collector:
             hot_pages.add(start_page)
 
         # 探针起点邻位强制纳入（堵孤立夹缝：探针第 1 页必采 → 第 2 页被不相邻约束漏掉）
-        stitch_gap = (1 if start_page == 1 else start_page + 1)
+        stitch_gap = start_page + 1
         if 1 <= stitch_gap <= effective_max and stitch_gap not in hot_pages:
             hot_pages.add(stitch_gap)
 
