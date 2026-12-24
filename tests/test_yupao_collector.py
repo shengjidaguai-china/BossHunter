@@ -211,3 +211,32 @@ def test_canonical_search_preserves_area_keyword_and_page():
     assert matches_search(expected, pretty, "「上海java开发招聘信息」上海java开发哪里找工作")
     assert not matches_search(expected, pretty, "「上海销售招聘信息」")
     assert not matches_search(expected, pretty.replace("a25-", "a2-"), "「上海java开发招聘信息」")
+
+
+@pytest.mark.parametrize("title", ["AI 实习生", "Summer Intern", "Backend Internship", "管培生"])
+def test_internship_filter_matches_all_shared_terms(title):
+    pages, saved, events = Pages(), [], []
+    pages.detail["heading"] = title
+    pages.detail["body"] = pages.detail["body"].replace("量化研究员", title)
+    config = {
+        "profile": {"allow_internship": False, "filter_unparsed_salary": False},
+        "throttle": {"day_off_probability": 0, "send_windows": ["00:00-23:59"]},
+    }
+    callbacks = CollectorHooks(
+        Event(), lambda _: True, lambda job: saved.append(job) is None,
+        lambda message: None, lambda **kwargs: events.append(kwargs),
+    )
+    request = PlatformCollectionRequest("yupao", [KEYWORD], ["上海"], {"上海": "25"}, max_pages=1)
+    with patch("bosshunter.collection.platforms.yupao.SendWindowChecker.is_active", return_value=True):
+        result = YupaoCollector(config, session=pages, delay=0).collect(request, callbacks)
+    assert result.status == "completed"
+    assert saved == []
+    assert any(event.get("increment_filtered") for event in events)
+
+
+def test_internship_filter_allows_terms_when_enabled():
+    pages, saved = Pages(), []
+    pages.detail["heading"] = "Summer Intern"
+    pages.detail["body"] = pages.detail["body"].replace("量化研究员", "Summer Intern")
+    assert run(pages, hooks(saved)).status == "completed"
+    assert [job.title for job in saved] == ["Summer Intern"]
