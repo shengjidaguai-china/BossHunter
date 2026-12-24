@@ -332,6 +332,46 @@ def test_detail_failure_retains_safe_list_cards_and_stops_navigation(tmp_path, f
         db.close()
 
 
+@pytest.mark.parametrize("dialog", ['[role="dialog"]', ".login-dialog"])
+@pytest.mark.parametrize("script", [READ_DETAIL, READ_RESULTS, READ_SESSION], ids=["detail", "results", "session"])
+def test_visible_access_dialog_after_long_body_stops_all_page_types(script, dialog):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    setup = f"""
+const location = new URL({json.dumps(JOB)});
+const getComputedStyle = el => ({{visibility: 'visible', opacity: el.opacity}});
+const popup = {{opacity: '1', innerText: '访问过于频繁', getClientRects: () => [1]}};
+const document = {{
+    title: '实习僧', readyState: 'complete', body: {{innerText: '岗位'.repeat(350) + popup.innerText}},
+    querySelectorAll: selector => selector.includes({json.dumps(dialog)}) ? [popup] : [],
+    querySelector: () => null,
+}};
+const read = () => {script};
+"""
+    trial = setup + """
+const blocked = read();
+popup.innerText = '登录 / 注册';
+const expired = read();
+popup.opacity = '0';
+const hidden = read();
+document.body.innerText = '首页\\n登录／注册\\n职位描述：\\n编写数据工具';
+console.log(JSON.stringify([blocked.risk, expired.risk, hidden.risk, read().risk]));
+"""
+    result = subprocess.run([node, "-e", trial], capture_output=True, text=True, check=True, timeout=5)
+    blocked, expired, hidden, header = json.loads(result.stdout)
+    assert (blocked, expired, header) == ("blocked", "login_required", "login_required")
+    assert hidden not in {"blocked", "login_required"}
+
+
+@pytest.mark.parametrize("description", ["负责登录/注册模块开发", "维护滑块验证与安全验证服务"])
+@pytest.mark.parametrize("heading", ["职位描述：\n", "职位描述\n", "职位描述："])
+def test_job_description_wording_is_not_mistaken_for_an_access_restriction(heading, description):
+    raw = _read_visible_detail(f"首页\n张同学\n150/天\n{heading}{description}\n工作地点：\n上海市浦东新区张江路")
+    assert "risk" not in raw
+    assert raw["jd"] == description
+
+
 def test_session_blocks_a_visible_challenge_but_ignores_the_transparent_preload():
     node = shutil.which("node")
     if not node:

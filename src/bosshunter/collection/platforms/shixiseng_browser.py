@@ -32,12 +32,18 @@ const displayed = el => {
 const text = el => el?.innerText?.trim() || '';
 if (location.protocol !== 'https:' || location.host !== 'www.shixiseng.com') return {risk:'unexpected_page'};
 if (document.readyState === 'loading') return {risk:'loading'};
-const head = document.title + ' ' + (document.body?.innerText || '').slice(0, 500);
+// Job descriptions can mention logins or verification, so stop before that section.
+const head = document.title + ' ' + (document.body?.innerText || '').split(/^\s*职位描述\s*(?:[:：]|$)/m)[0].slice(0, 500);
+// A dialog can be appended below a long page. Read only visible overlays, not the whole body.
+const overlays = Array.from(document.querySelectorAll(
+    'dialog[open], [role="dialog"], [role="alert"], [aria-modal="true"], .modal, .popup, .login-dialog, .el-message-box, .el-message, .ant-modal'
+)).filter(displayed).map(text);
+const riskText = [head, ...overlays].join('\n');
 if (Array.from(document.querySelectorAll('iframe[src*="captcha"], [class*="captcha"], [id*="captcha"]')).some(displayed)
-    || /安全验证|滑块验证|访问过于频繁|访问受限|请求被拦截|403 Forbidden/.test(head)) return {risk:'blocked'};
+    || /安全验证|滑块验证|访问过于频繁|访问受限|请求被拦截|403 Forbidden/.test(riskText)) return {risk:'blocked'};
 if (/^\/(?:user\/)?(?:login|signin)\b/.test(location.pathname)
     || Array.from(document.querySelectorAll('input[type="password"], input[placeholder*="短信验证码"]')).some(visible)
-    || /登录后查看|登录后继续|登录失效/.test(head)) return {risk:'login_required'};
+    || /登录后查看|登录后继续|登录失效|登录\s*[/／]\s*注册/.test(riskText)) return {risk:'login_required'};
 """
 READ_SESSION = (
     """(() => {
@@ -53,7 +59,6 @@ READ_RESULTS = (
     + RISK_CHECK
     + r"""
 if (!/^\/interns\/?$/.test(location.pathname)) return {risk:'unexpected_page'};
-if (/登录\s*[/／]\s*注册/.test(head)) return {risk:'login_required'};
 const anchors = Array.from(document.querySelectorAll('a[href]')).filter(visible);
 const cards = anchors.filter(a=>a.classList.contains('title'));
 const links = (cards.length ? cards : anchors).filter(a=>/^https:\/\/www\.shixiseng\.com\/intern\/inn_[A-Za-z0-9]+(?:[?#]|$)/.test(a.href));
