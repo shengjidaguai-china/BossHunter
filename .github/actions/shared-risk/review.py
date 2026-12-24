@@ -130,10 +130,20 @@ def config_operations(tree):
         if not isinstance(fn, ast.FunctionDef):
             continue
         if fn.name == "_load_yaml_mapping":
-            calls = [ast.unparse(n) for n in ast.walk(fn) if isinstance(n, ast.Call)]
-            if "yaml.safe_load(text)" in calls and "f.read()" not in calls:
-                raise ValueError("Missing configuration read")
-            operations.extend("read" for c in calls if c.startswith("yaml.safe_load("))
+            # Parse the open file once, or read it once and parse its text after closing.
+            blocks = [(i, stmt) for i, stmt in enumerate(fn.body) if isinstance(stmt, ast.With)]
+            if len(blocks) != 1:
+                raise ValueError("Unrecognized configuration read")
+            index, block = blocks[0]
+            body = [ast.unparse(stmt) for stmt in block.body]
+            calls = [ast.unparse(n.func) for n in ast.walk(fn) if isinstance(n, ast.Call)]
+            direct = body == ["content = yaml.safe_load(f) or {}"] and "f.read" not in calls
+            buffered = (body == ["text = f.read()"] and calls.count("f.read") == 1
+                        and index + 1 < len(fn.body)
+                        and ast.unparse(fn.body[index + 1]) == "content = yaml.safe_load(text) or {}")
+            if calls.count("yaml.safe_load") != 1 or not (direct or buffered):
+                raise ValueError("Read the file exactly once before closing it")
+            operations.append("read")
         if fn.name != "_write_yaml_atomic":
             continue
         for node in ast.walk(fn):

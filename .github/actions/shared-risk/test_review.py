@@ -97,11 +97,27 @@ class RiskTest(unittest.TestCase):
         self.assertTrue(risky(review.CONFIG, original, original.replace("os.replace(temporary_path, path)", "")))
 
     def test_config_read_must_be_preserved(self):
-        direct = "def _load_yaml_mapping(f):\n    content = yaml.safe_load(f) or {}\n    return content\n"
+        direct = """def _load_yaml_mapping(path):
+    with open(path) as f:
+        content = yaml.safe_load(f) or {}
+    return content
+"""
         buffered = direct.replace("content = yaml.safe_load(f)", "text = f.read()\n    content = yaml.safe_load(text)")
         self.assertFalse(risky(review.CONFIG, direct, buffered))
         self.assertTrue(risky(review.CONFIG, buffered, buffered.replace("text = f.read()", "")))
         self.assertTrue(risky(review.CONFIG, direct, direct.replace("content = yaml.safe_load(f) or {}", "")))
+
+    def test_config_cannot_read_twice_or_parse_a_closed_handle(self):
+        buffered = """def _load_yaml_mapping(path):
+    with open(path) as f:
+        text = f.read()
+    content = yaml.safe_load(text) or {}
+    return content
+"""
+        closed = buffered.replace("safe_load(text)", "safe_load(f)")
+        twice = buffered.replace("text = f.read()", "text = f.read()\n        text = f.read()")
+        self.assertTrue(risky(review.CONFIG, buffered, closed))
+        self.assertTrue(risky(review.CONFIG, buffered, twice))
 
     def test_config_literals_only(self):
         old = 'CITY_CODES = {\n    "X": "1000",\n}\n'
