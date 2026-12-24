@@ -34,6 +34,7 @@ _HR_ACTIVE_TIER_RANK: dict[str, int] = {
     "unknown": -1,
 }
 
+_HR_ACTIVE_NOISE = ("来自boss直聘", "boss直聘", "kanzhun", "直聘", "boss", "来自")
 _HR_ACTIVE_DURATION_RE = re.compile(
     r"^([0-9一二两三四五六七八九十]+)\s*(日|天|周|个?月)内活跃$"
 )
@@ -73,9 +74,17 @@ def _parse_cn_or_arabic_int(token: str) -> int | None:
     return None
 
 
+def _normalize_hr_active(value: str | None) -> str:
+    """Remove BOSS watermarks before ranking, tiering or applying the days limit."""
+    text = str(value or "").strip().lower()
+    for noise in _HR_ACTIVE_NOISE:
+        text = text.replace(noise, "")
+    return text.replace(" ", "")
+
+
 def classify_hr_active(hr_active: str | None) -> str:
     """Classify a platform hr_active label into a canonical activity tier."""
-    text = str(hr_active or "").strip()
+    text = _normalize_hr_active(hr_active)
     if not text:
         return "unknown"
     if text == "在线":
@@ -88,7 +97,7 @@ def classify_hr_active(hr_active: str | None) -> str:
         return "week"
     if text == "本月活跃":
         return "month"
-    if text in {"半年前活跃", "年前活跃"}:
+    if text in {"近半年活跃", "半年前活跃", "年前活跃"}:
         return "older"
 
     match = _HR_ACTIVE_DURATION_RE.match(text)
@@ -118,7 +127,7 @@ def classify_hr_active(hr_active: str | None) -> str:
 
 def hr_active_rank_score(hr_active: str | None) -> int:
     """Return a monotonic recency score (higher = more recently active)."""
-    text = str(hr_active or "").strip()
+    text = _normalize_hr_active(hr_active)
     tier = classify_hr_active(text)
     if tier == "unknown":
         return -1
@@ -144,6 +153,8 @@ def hr_active_rank_score(hr_active: str | None) -> int:
         return 743_000
     if tier == "month":
         return 720_000
+    if text == "近半年活跃":
+        return 570_000
     if text == "半年前活跃":
         return 100_000
     return 50_000
@@ -215,7 +226,6 @@ def matching_blocked_company(company: str, blocked_companies: list[str]) -> str 
     return None
 
 
-_HR_ACTIVE_NOISE = ("来自boss直聘", "boss直聘", "kanzhun", "直聘", "boss", "来自")
 _HR_ACTIVE_DAY_PATTERNS = (
     (re.compile(r"(\d+)\s*日内"), 1),
     (re.compile(r"(\d+)\s*周内"), 7),
@@ -230,10 +240,7 @@ def parse_hr_active_days(value: str) -> int | None:
     BOSS 详情页会把渠道水印插进文案（如「刚刚kanzhun活跃」「2直聘月内活跃」），
     先剔除这些噪声再匹配。未知活跃度返回 None，由调用方决定是否保留。
     """
-    text = str(value or "").strip().lower()
-    for noise in _HR_ACTIVE_NOISE:
-        text = text.replace(noise, "")
-    text = text.replace(" ", "")
+    text = _normalize_hr_active(value)
     if not text:
         return None
     if "刚刚" in text or "今日" in text:
