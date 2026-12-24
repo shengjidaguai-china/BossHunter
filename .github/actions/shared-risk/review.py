@@ -258,6 +258,7 @@ def clean_sync(oid, base):
 
 
 def eligible(pr, head, maintainers):
+    """Return distinct approvers and the subset independent of the implementation."""
     if pr["headRefOid"] != head:
         raise ValueError("Head changed during review")
     approvals = {
@@ -269,23 +270,28 @@ def eligible(pr, head, maintainers):
     if not author:
         raise ValueError("无法确认 PR 作者，暂停计票。请先核对作者身份。")
     reviewers = approvals.intersection(maintainers) - {author}
+    independent = reviewers.copy()
     unknown = []
     for item in nodes(pr["commits"]):
         commit = item["commit"]
         actors = nodes(commit["authors"])
         authors = {a["user"]["login"] for a in actors if a["user"]}
         unlinked = not actors or any(not a["user"] for a in actors)
-        if not unlinked and authors.isdisjoint(reviewers):
+        if not unlinked and authors.isdisjoint(independent):
             continue
         if clean_sync(commit["oid"], pr["baseRef"]["target"]["oid"]):
             continue
-        reviewers -= authors
+        independent -= authors
         if unlinked:
             unknown.append(commit["oid"][:8])
     if unknown:
-        print("::warning::以下提交存在未关联账号的作者，合并人须人工核对其与批准人无重合。提交为 "
+        print("::warning::以下提交存在未关联账号的作者，合并人须人工核对独立复核人未参与这些提交。提交为 "
               + ", ".join(unknown))
-    return reviewers
+    return reviewers, independent
+
+
+def meets_double_review(reviewers, independent):
+    return len(reviewers) >= 2 and bool(independent)
 
 
 QUERY = """
@@ -335,10 +341,11 @@ def main():
     if current["baseRef"]["name"] != "main":
         raise ValueError("Base changed. Sync with main before review.")
     tip = current["baseRef"]["target"]["oid"]
-    reviewers = eligible(current, head, roster(git("show", f"{tip}:MAINTAINERS.md")))
-    print(f"当前提交按已关联账号计票 {len(reviewers)}/2。合并前仍需核对安全检查记录及参与编写者。")
-    if len(reviewers) < 2:
-        print("::error::请由两名未参与编写的正式维护者批准当前提交。提交或撤销审核后会重新检查。")
+    reviewers, independent = eligible(current, head, roster(git("show", f"{tip}:MAINTAINERS.md")))
+    print(f"当前提交按已关联账号计票 {len(reviewers)}/2，独立复核 {len(independent)}/1。"
+          "合并前仍需核对安全检查记录及参与编写者。")
+    if not meets_double_review(reviewers, independent):
+        print("::error::当前提交需要两名不同的在任正式维护者批准，其中至少一人未参与编写。PR 发起人不计票。")
         return 1
     return 0
 

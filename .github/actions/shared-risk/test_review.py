@@ -153,24 +153,53 @@ class ReviewTest(unittest.TestCase):
             "latestOpinionatedReviews": connection(vote("one"), vote("two")),
         }
 
-    def test_two_current_approvals(self):
-        self.assertEqual(review.eligible(self.pr, "new", self.pool), {"one", "two"})
+    def assert_votes(self, expected, independent, passes):
+        result = review.eligible(self.pr, "new", self.pool)
+        self.assertEqual(result, (expected, independent))
+        self.assertEqual(review.meets_double_review(*result), passes)
 
-    @patch.object(review, "clean_sync", return_value=False)
-    def test_exclusions(self, sync):
+    def test_two_current_approvals(self):
+        self.assert_votes({"one", "two"}, {"one", "two"}, True)
+
+    def test_exclusions_and_duplicate_votes(self):
         self.pr["latestOpinionatedReviews"] = connection(
-            vote("author"), vote("coauthor"), vote("former"), vote("one"), vote("one"),
+            vote("author"), vote("former"), vote("one"), vote("one"),
             vote("two", "DISMISSED"), vote("two", "CHANGES_REQUESTED"), vote("two", sha="old"),
             vote("bot", kind="Bot"),
         )
-        self.assertEqual(review.eligible(self.pr, "new", self.pool), {"one"})
+        self.assert_votes({"one"}, {"one"}, False)
 
-    def test_sync_does_not_exclude_reviewer_but_conflict_resolution_does(self):
+    @patch.object(review, "clean_sync", return_value=False)
+    def test_helper_counts_once_but_cannot_supply_independent_review(self, sync):
+        self.pr["latestOpinionatedReviews"] = connection(vote("author"), vote("coauthor"), vote("coauthor"))
+        self.assert_votes({"coauthor"}, set(), False)
         self.pr["latestOpinionatedReviews"] = connection(vote("coauthor"), vote("two"))
-        for clean, expected in ((True, {"coauthor", "two"}), (False, {"two"})):
+        self.assert_votes({"coauthor", "two"}, {"two"}, True)
+
+    @patch.object(review, "clean_sync", return_value=False)
+    def test_two_contributors_need_an_independent_reviewer(self, sync):
+        self.pr["commits"] = connection(
+            *self.pr["commits"]["nodes"],
+            {"commit": {"oid": "fix", "authors": connection({"user": {"login": "one"}})}},
+        )
+        self.pr["latestOpinionatedReviews"] = connection(vote("one"), vote("coauthor"), vote("author"))
+        self.assert_votes({"one", "coauthor"}, set(), False)
+        self.pr["latestOpinionatedReviews"] = connection(vote("one"), vote("coauthor"), vote("two"))
+        self.assert_votes({"one", "coauthor", "two"}, {"two"}, True)
+
+    def test_only_clean_sync_preserves_independence(self):
+        self.pr["latestOpinionatedReviews"] = connection(vote("coauthor"), vote("two"))
+        for clean, independent in ((True, {"coauthor", "two"}), (False, {"two"})):
             with patch.object(review, "clean_sync", return_value=clean) as sync:
-                self.assertEqual(review.eligible(self.pr, "new", self.pool), expected)
+                self.assert_votes({"coauthor", "two"}, independent, True)
                 sync.assert_called_once_with("change", "base")
+
+    @patch.object(review, "clean_sync", return_value=False)
+    def test_multiple_authors_of_one_commit_are_not_independent(self, sync):
+        self.pr["commits"]["nodes"][0]["commit"]["authors"] = connection(
+            {"user": {"login": "one"}}, {"user": {"login": "two"}},
+        )
+        self.assert_votes({"one", "two"}, set(), False)
 
     def test_missing_pr_author_stops_counting(self):
         self.pr["author"] = None
@@ -184,10 +213,10 @@ class ReviewTest(unittest.TestCase):
             with patch.object(review, "clean_sync", return_value=clean), patch("builtins.print") as log:
                 votes = review.eligible(self.pr, "new", self.pool)
                 if clean:
-                    self.assertEqual(votes, {"one", "two"})
+                    self.assertEqual(votes, ({"one", "two"}, {"one", "two"}))
                     log.assert_not_called()
                 else:
-                    self.assertEqual(votes, {"one"})
+                    self.assertEqual(votes, ({"one", "two"}, {"one"}))
                     self.assertIn("::warning::", log.call_args.args[0])
                     self.assertIn("change", log.call_args.args[0])
 
@@ -197,6 +226,11 @@ class ReviewTest(unittest.TestCase):
         self.pr["commits"]["pageInfo"]["hasNextPage"] = True
         with self.assertRaises(ValueError):
             review.eligible(self.pr, "new", self.pool)
+
+    def test_incomplete_review_or_author_list_stops_counting(self):
+        for field in (self.pr["latestOpinionatedReviews"], self.pr["commits"]["nodes"][0]["commit"]["authors"]):
+            with patch.dict(field["pageInfo"], hasNextPage=True), self.assertRaises(ValueError):
+                review.eligible(self.pr, "new", self.pool)
 
     def test_active_roster_only(self):
         md = "## 现任维护者\n| [@one](link) | 在任 |\n## 历任维护者\n| [@former](link) | 在任 |\n"
