@@ -681,7 +681,13 @@ def _resume_html(markdown_text: str, *, image_mode: bool = False) -> str:
     # markdown2 treats a CJK colon at the closing emphasis boundary as literal
     # Markdown. Keep the visible text, placing punctuation outside the emphasis.
     markdown_text = re.sub(r"\*\*([^*\n]+?)([：:])\*\*", r"**\1**\2", markdown_text)
-    html_body = markdown2.markdown(markdown_text, extras=["tables", "fenced-code-blocks"])
+    # The rendered HTML is opened as file:// in the user's logged-in
+    # Chrome, and the Markdown may contain AI output derived from
+    # untrusted job descriptions. Escape raw HTML (and neutralize
+    # javascript: links) so embedded markup can never execute there.
+    html_body = markdown2.markdown(
+        markdown_text, extras=["tables", "fenced-code-blocks"], safe_mode="escape"
+    )
     # Separate contact lines that Markdown otherwise folds into one paragraph.
     def masthead(match):
         contacts = re.sub(r"(?<!>)\n(?=\S)", "<br>\n", match[2].strip())
