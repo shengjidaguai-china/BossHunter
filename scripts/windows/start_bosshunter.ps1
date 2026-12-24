@@ -39,31 +39,31 @@ if ($PythonPath) {
 	}
 }
 
-$ChromeCandidates = @()
-if ($env:ProgramFiles) {
-	$ChromeCandidates += Join-Path $env:ProgramFiles "Google\Chrome\Application\chrome.exe"
-}
-if (${env:ProgramFiles(x86)}) {
-	$ChromeCandidates += Join-Path ${env:ProgramFiles(x86)} "Google\Chrome\Application\chrome.exe"
-}
-if ($env:LOCALAPPDATA) {
-	$ChromeCandidates += Join-Path $env:LOCALAPPDATA "Google\Chrome\Application\chrome.exe"
-}
-$ChromeCandidates = $ChromeCandidates | Where-Object { Test-Path -LiteralPath $_ }
-
-if (-not $ChromeCandidates) {
-	throw "Could not find Google Chrome. Install Chrome or set up a compatible browser manually."
-}
-
-$Chrome = $ChromeCandidates | Select-Object -First 1
-$ChromeProfile = Join-Path $env:LOCALAPPDATA "BossHunterChrome"
-$ChromeArguments = @(
-	"--remote-debugging-port=9222",
-	"--user-data-dir=$ChromeProfile",
-	"https://www.zhipin.com"
-)
-
 if (-not $SkipChrome) {
+	$ChromeCandidates = @()
+	if ($env:ProgramFiles) {
+		$ChromeCandidates += Join-Path $env:ProgramFiles "Google\Chrome\Application\chrome.exe"
+	}
+	if (${env:ProgramFiles(x86)}) {
+		$ChromeCandidates += Join-Path ${env:ProgramFiles(x86)} "Google\Chrome\Application\chrome.exe"
+	}
+	if ($env:LOCALAPPDATA) {
+		$ChromeCandidates += Join-Path $env:LOCALAPPDATA "Google\Chrome\Application\chrome.exe"
+	}
+	$ChromeCandidates = $ChromeCandidates | Where-Object { Test-Path -LiteralPath $_ }
+
+	if (-not $ChromeCandidates) {
+		throw "Could not find Google Chrome. Install Chrome or set up a compatible browser manually."
+	}
+
+	$Chrome = $ChromeCandidates | Select-Object -First 1
+	$ChromeProfile = Join-Path $env:LOCALAPPDATA "BossHunterChrome"
+	$ChromeArguments = @(
+		"--remote-debugging-port=9222",
+		"--user-data-dir=`"$ChromeProfile`"",
+		"https://www.zhipin.com"
+	)
+
 	Write-Host "Starting the BossHunter Chrome profile..."
 	Start-Process -FilePath $Chrome -ArgumentList $ChromeArguments
 	$ChromeReady = $false
@@ -105,7 +105,7 @@ for ($i = 0; $i -lt 20; $i++) {
 if (-not $SkipChrome) {
 	Start-Process -FilePath $Chrome -ArgumentList @(
 		"--remote-debugging-port=9222",
-		"--user-data-dir=$ChromeProfile",
+		"--user-data-dir=`"$ChromeProfile`"",
 		"http://127.0.0.1:8686"
 	)
 }
