@@ -870,6 +870,23 @@ class ThinkingRejectionCacheTests(unittest.TestCase):
             result = credentials.call_openai_compatible_text("prompt", config, 256)
         return result, post
 
+    def test_incomplete_fallback_does_not_disable_next_probe(self):
+        for data in ({"choices": []}, {"choices": [{"finish_reason": "length"}]}):
+            with self.subTest(data=data):
+                credentials._THINKING_REJECTED_CACHE.clear()
+                fallback = self.httpx.Response(200, request=self.request, json=data)
+                with self.assertRaises(credentials.AIRequestError):
+                    self.call(self.config(), [self.rejected(), fallback])
+                self.assertFalse(credentials._THINKING_REJECTED_CACHE)
+                _, post = self.call(self.config(), [self.ok()])
+                self.assertIn("thinking", post.call_args.kwargs["json"])
+
+    def test_direct_text_fallback_also_skips_next_probe(self):
+        fallback = self.httpx.Response(200, request=self.request, json={"output_text": "ok"})
+        self.assertEqual(self.call(self.config(), [self.rejected(), fallback])[0], "ok")
+        _, post = self.call(self.config(), [self.ok()])
+        self.assertNotIn("thinking", post.call_args.kwargs["json"])
+
     def test_later_requests_skip_the_rejected_probe(self):
         config = self.config()
 
