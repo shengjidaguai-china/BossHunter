@@ -191,6 +191,18 @@ class HrActiveFilterTests(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(classify_hr_active(raw), expected)
 
+    def test_hr_activity_is_invariant_to_platform_watermarks(self):
+        for plain, marked in (
+            ("刚刚活跃", "刚刚KANZHUN活跃"),
+            ("3日内活跃", "3来自BOSS直聘日内活跃"),
+            ("2月内活跃", "2直聘月内活跃"),
+            ("半年前活跃", "半年前kanzhun活跃"),
+        ):
+            with self.subTest(label=marked):
+                self.assertEqual(classify_hr_active(marked), classify_hr_active(plain))
+                self.assertEqual(hr_active_rank_score(marked), hr_active_rank_score(plain))
+                self.assertEqual(parse_hr_active_days(marked), parse_hr_active_days(plain))
+
     def test_hr_active_rank_score_orders_by_recency(self):
         ordered = [
             "在线",
@@ -217,7 +229,7 @@ class HrActiveFilterTests(unittest.TestCase):
                 score, _ = quick_score({**base_job, "hr_active": passing}, cfg_week)
                 self.assertEqual(score, 100)
 
-        for blocked in ("2周内活跃", "本月活跃", "2月内活跃", "半年前活跃"):
+        for blocked in ("2周内活跃", "本月活跃", "2月内活跃", "半年前活跃", "2直聘月内活跃", "近半年活跃"):
             with self.subTest(blocked=blocked):
                 score, reason = quick_score({**base_job, "hr_active": blocked}, cfg_week)
                 self.assertEqual(score, 0)
