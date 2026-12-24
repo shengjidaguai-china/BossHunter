@@ -34,11 +34,9 @@ def collect_preflight_checks(mode: str, config: dict, options: dict | None = Non
 		try:
 			collection_options = normalize_collection_options(config, options)
 		except ValueError as exc:
-			collection_options = None
-			checks = [_check("collection_options", "采集参数", "error", str(exc), "请在岗位采集窗口修正平台、关键词、城市或目标数量。", "config")]
-		else:
-			checks = _configuration_checks(mode, config, collection_options)
-			checks.extend(_collection_city_checks(collection_options))
+			return [_check("collection_options", "采集参数", "error", str(exc), "请在岗位采集窗口修正平台、关键词、城市或目标数量。", "config")]
+		checks = _configuration_checks(mode, config, collection_options)
+		checks.extend(_collection_city_checks(collection_options))
 	else:
 		checks = _configuration_checks(mode, config, options)
 	if mode not in VALID_MODES:
@@ -46,8 +44,9 @@ def collect_preflight_checks(mode: str, config: dict, options: dict | None = Non
 	ai_required = mode in {"full", "rescore"} or (
 		mode == "collect" and bool(collection_options and collection_options.get("auto_score"))
 	)
+	browser_required = mode != "rescore"
 
-	if not ai_required:
+	if mode == "collect" and not ai_required:
 		# Pure collection must not perform an AI connectivity request. This keeps
 		# ``auto_score=false`` genuinely AI-free even when credentials are saved.
 		checks.append(_check("ai_connection", "AI 接口连接", "pass", "纯采集不需要 AI", "关闭“采集后自动评分”时不会调用 AI。"))
@@ -57,8 +56,15 @@ def collect_preflight_checks(mode: str, config: dict, options: dict | None = Non
 			checks.append(_check("browser_runtime", "浏览器连接", "error", "浏览器连接检测失败", "请重新启动 BossHunter 后再试。", "browser"))
 		return checks
 
+	if not browser_required:
+		try:
+			checks.extend(check_ai_connection(deepcopy(config), True))
+		except Exception:
+			checks.append(_check("ai_connection", "AI 接口连接", "error", "AI 接口检测失败", "请检查 AI 设置后重试。", "config"))
+		return checks
+
 	with ThreadPoolExecutor(max_workers=2) as executor:
-		ai_future = executor.submit(check_ai_connection, deepcopy(config), True)
+		ai_future = executor.submit(check_ai_connection, deepcopy(config), ai_required)
 		browser_future = executor.submit(check_browser_connection, deepcopy(config), collection_options)
 		for future, fallback in (
 			(ai_future, _check("ai_connection", "AI 接口连接", "error", "AI 接口检测失败", "请检查 AI 设置后重试。", "config")),
@@ -198,7 +204,7 @@ def _check_ai_connection(config: dict, required: bool) -> list[dict[str, str]]:
 		headers["anthropic-version"] = "2023-06-01"
 
 	try:
-		result = httpx.get(models_url, headers=headers, timeout=8, follow_redirects=True, trust_env=False)
+		result = httpx.get(models_url, headers=headers, timeout=8, follow_redirects=False, trust_env=False)
 	except httpx.TimeoutException:
 		return [
 			_check(
@@ -276,6 +282,17 @@ def _check_ai_connection(config: dict, required: bool) -> list[dict[str, str]]:
 				"warning",
 				"AI 接口已连接，但当前被限流",
 				"请检查额度或稍后重试。",
+				"config",
+			)
+		]
+	if 300 <= result.status_code < 400:
+		return [
+			_check(
+				"ai_connection",
+				"AI 接口连接",
+				severity,
+				f"AI 接口返回重定向状态 {result.status_code}",
+				"为避免跨源泄露认证头，预检不自动跟随重定向；请填写服务商提供的最终 Base URL。",
 				"config",
 			)
 		]

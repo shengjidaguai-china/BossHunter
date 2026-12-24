@@ -895,46 +895,49 @@ def _render_png_via_cdp(html_content: str, output_path: Path) -> bool:
     import tempfile
     import time
 
-    temp_html = Path(tempfile.gettempdir()) / f"bosshunter_resume_{id(output_path)}.html"
+    # The Browser Runtime is a separate process and may have a different
+    # working directory. Always pass an absolute destination path.
+    output_path = output_path.expanduser().resolve()
     target_id = None
-    try:
-        temp_html.write_text(html_content, encoding="utf-8")
-        target_id = new_tab(temp_html.as_uri(), background=True)
-        if not target_id:
+    with tempfile.TemporaryDirectory(prefix="bosshunter_resume_") as temp_dir:
+        temp_html = Path(temp_dir) / "resume.html"
+        try:
+            temp_html.write_text(html_content, encoding="utf-8")
+            target_id = new_tab(temp_html.as_uri(), background=True)
+            if not target_id:
+                return False
+            time.sleep(2)
+            geometry = evaluate(
+                target_id,
+                """(() => {
+                    const sheet = document.querySelector('[data-resume-sheet]');
+                    const end = document.querySelector('[data-resume-end]');
+                    if (!sheet || !end) return null;
+                    const sheetRect = sheet.getBoundingClientRect();
+                    const endRect = end.getBoundingClientRect();
+                    return {width: sheetRect.width, height: sheetRect.height,
+                            endInside: endRect.bottom <= sheetRect.bottom + 1};
+                })()""",
+            )
+            if not isinstance(geometry, dict) or not geometry.get("endInside"):
+                return False
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            if not screenshot(target_id, output_path, selector="[data-resume-sheet]"):
+                return False
+            dimensions = _png_dimensions(output_path)
+            if dimensions is None:
+                return False
+            width, height = dimensions
+            css_width = float(geometry.get("width") or 0)
+            css_height = float(geometry.get("height") or 0)
+            if css_width <= 0 or css_height <= 0 or width < 700 or height <= width:
+                return False
+            return abs((height / width) - (css_height / css_width)) <= 0.04
+        except Exception:
             return False
-        time.sleep(2)
-        geometry = evaluate(
-            target_id,
-            """(() => {
-                const sheet = document.querySelector('[data-resume-sheet]');
-                const end = document.querySelector('[data-resume-end]');
-                if (!sheet || !end) return null;
-                const sheetRect = sheet.getBoundingClientRect();
-                const endRect = end.getBoundingClientRect();
-                return {width: sheetRect.width, height: sheetRect.height,
-                        endInside: endRect.bottom <= sheetRect.bottom + 1};
-            })()""",
-        )
-        if not isinstance(geometry, dict) or not geometry.get("endInside"):
-            return False
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        if not screenshot(target_id, output_path, selector="[data-resume-sheet]"):
-            return False
-        dimensions = _png_dimensions(output_path)
-        if dimensions is None:
-            return False
-        width, height = dimensions
-        css_width = float(geometry.get("width") or 0)
-        css_height = float(geometry.get("height") or 0)
-        if css_width <= 0 or css_height <= 0 or width < 700 or height <= width:
-            return False
-        return abs((height / width) - (css_height / css_width)) <= 0.04
-    except Exception:
-        return False
-    finally:
-        if target_id:
-            close_tab(target_id)
-        temp_html.unlink(missing_ok=True)
+        finally:
+            if target_id:
+                close_tab(target_id)
 
 
 def _render_pdf_via_cdp(html_content: str, output_path: Path) -> bool:
@@ -946,11 +949,11 @@ def _render_pdf_via_cdp(html_content: str, output_path: Path) -> bool:
     # working directory. Always send it an absolute destination so a relative
     # resume_output_dir cannot create the PDF somewhere else.
     output_path = output_path.expanduser().resolve()
-    temp_html = Path(tempfile.gettempdir()) / "bosshunter_resume.html"
-    temp_html.write_text(html_content, encoding="utf-8")
-    file_url = f"file:///{temp_html.as_posix()}"
+    with tempfile.TemporaryDirectory(prefix="bosshunter_resume_") as temp_dir:
+        temp_html = Path(temp_dir) / "resume.html"
+        temp_html.write_text(html_content, encoding="utf-8")
+        file_url = temp_html.as_uri()
 
-    try:
         for attempt in range(2):
             target_id = None
             try:
@@ -970,8 +973,6 @@ def _render_pdf_via_cdp(html_content: str, output_path: Path) -> bool:
             if attempt == 0:
                 time.sleep(0.5)
         return False
-    finally:
-        temp_html.unlink(missing_ok=True)
 
 
 def _resume_generation_source(config: dict, fallback: str = "configured_ai") -> str:
