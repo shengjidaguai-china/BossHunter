@@ -198,7 +198,6 @@ OUTSOURCING_COMPANIES: tuple[str, ...] = (
     "源创科技",
     "兴融联",
     "亚信科技",
-    "法本信息",
     "深圳易宝",
     "彩讯科技",
     "深圳拓保",
@@ -588,8 +587,9 @@ def classify_reply_text(text: str, rules: Rules) -> list[dict]:
     if not text:
         return []
     hits: list[dict] = []
+    text_lower = text.lower()
     for kw in rules.keywords_hard:
-        if kw in text and not any(h["keyword"] == kw for h in hits):
+        if kw.lower() in text_lower and not any(h["keyword"] == kw for h in hits):
             hits.append({"layer": "L4", "keyword": kw, "field": "reply"})
     return hits
 
