@@ -242,3 +242,23 @@ class BossSearchRegressionTests(TestCase):
             self.assertEqual(fresh["collected_job_ids"], ["b"])
             self.assertEqual(fresh["platforms"]["boss"]["seen"], 2)
             self.assertFalse(get_collection_run(path, fresh["run_id"])["can_resume"])
+
+    def test_detail_unknown_font_stops_when_list_salary_was_empty(self):
+        browser = SearchBrowser([[card("detail-pua", salary="")]], detail_salary="\ue123-\ue124K")
+        result = self.collector(browser, profile={"filter_unparsed_salary": False}).collect(
+            PlatformCollectionRequest("boss", ["AI"], ["北京"], {}, max_pages=1), self.hooks())
+        self.assertEqual(result.reason_code, "salary_decode_failed")
+        self.assertEqual(self.saved, [])
+        self.assertEqual(len(self.errors), 1)
+
+    def test_detail_unknown_font_clears_salary_when_skip_job_enabled(self):
+        browser = SearchBrowser([[card("detail-pua", salary="")]], detail_salary="\ue123-\ue124K")
+        result = self.collector(
+            browser,
+            profile={"filter_unparsed_salary": False},
+            collection={"boss_salary_decode_failure": "skip_job"},
+        ).collect(
+            PlatformCollectionRequest("boss", ["AI"], ["北京"], {}, max_pages=1), self.hooks())
+        self.assertNotEqual(result.reason_code, "salary_decode_failed")
+        self.assertEqual(len(self.saved), 1)
+        self.assertEqual(self.saved[0].salary, "")
