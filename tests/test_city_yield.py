@@ -92,3 +92,11 @@ class CityYieldTests(TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 normalize_city_policy(invalid)
         self.assertEqual(normalize_city_policy({"min_new_jobs": 1000})["min_new_jobs"], 1000)
+
+    def test_tracker_uses_normalized_policy_for_none_and_partial_dicts(self):
+        default_tracker = CityYieldTracker(None, clock=self.clock)
+        self.assertEqual(default_tracker.state["next_check_ms"], 600000)
+
+        partial_tracker = CityYieldTracker({"enabled": True}, {"reason_code": "timing_gap"}, clock=self.clock)
+        self.assertEqual(partial_tracker.state["next_check_ms"], 600000)
+        self.assertEqual(partial_tracker.elapsed_ms(), 0)
