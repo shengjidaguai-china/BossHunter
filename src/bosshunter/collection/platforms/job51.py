@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from bosshunter.ai.prefilter import salary_filter_result
 from bosshunter.browser import close_tab, evaluate, get_page_targets, new_tab
@@ -493,6 +493,30 @@ def _payload(raw: Any) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def _safe_job_url(value: Any) -> str:
+    """Keep only https job URLs on 51job.com (dot-boundary, no userinfo).
+
+    API 返回的 ``jobHref`` 是平台数据而非可信链接：``file://``、UNC 路径、
+    仿冒域名（``fake51job.com``）、http、带 userinfo 的 URL 一律置空，避免
+    原样入库后被前端或导出当作可点击链接。与前端 ``safeJobUrl`` 口径一致。
+    不按 jobId 臆造详情 URL：真实详情链接含城市段，拼错只会产生死链，
+    置空更诚实。
+    """
+    url = str(value or "").strip()
+    if not url:
+        return ""
+    try:
+        parsed = urlsplit(url)
+        hostname = parsed.hostname or ""
+    except ValueError:
+        return ""
+    if parsed.scheme != "https" or parsed.username or parsed.password:
+        return ""
+    if hostname == "51job.com" or hostname.endswith(".51job.com"):
+        return url
+    return ""
+
+
 class Job51Collector:
     platform = "51job"
 
@@ -615,7 +639,7 @@ class Job51Collector:
             hr_title=(item.get("hrPosition") or "").strip(),
             company_size=(item.get("companySizeString") or "").strip(),
             company_industry=(item.get("industryType1Str") or "").strip(),
-            url=(item.get("jobHref") or "").strip(),
+            url=_safe_job_url(item.get("jobHref")),
             source_keyword=keyword,
         )
 
