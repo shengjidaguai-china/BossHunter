@@ -34,14 +34,14 @@ function parseCnOrArabicInt(token: string): number | null {
 }
 
 export function classifyHrActive(hrActive?: string | null): HrActiveTier {
-  const text = (hrActive || '').trim()
+  const text = (hrActive || '').trim().toLowerCase().replace(/来自boss直聘|boss直聘|kanzhun|直聘|boss|来自/g, '').replace(/ /g, '')
   if (!text) return 'unknown'
   if (text === '在线') return 'online'
   if (text === '刚刚活跃') return 'just_now'
   if (text === '今日活跃') return 'today'
   if (text === '本周活跃') return 'week'
   if (text === '本月活跃') return 'month'
-  if (text === '半年前活跃' || text === '年前活跃') return 'older'
+  if (text === '近半年活跃' || text === '半年前活跃' || text === '年前活跃') return 'older'
 
   const match = text.match(/^([0-9一二两三四五六七八九十]+)\s*(日|天|周|个?月)内活跃$/)
   if (!match) return 'unknown'
