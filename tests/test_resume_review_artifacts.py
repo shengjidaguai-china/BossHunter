@@ -134,9 +134,14 @@ class SafeResumeBasenameTests(unittest.TestCase):
     def test_job_id_is_sanitized_without_renaming_normal_ids(self):
         from bosshunter.ai.resume import _safe_resume_basename
 
+        # Normal Boss ids keep their exact filename.
+        self.assertEqual(
+            _safe_resume_basename({"company": "Example", "title": "Engineer", "id": "abc123XYZ-_"}),
+            "Example_Engineer_abc123XYZ-_",
+        )
+        # Cleaned ids keep a readable prefix plus a short hash of the raw id,
+        # so lossy cleaning cannot make distinct ids collide.
         cases = [
-            # Normal Boss ids keep their exact filename.
-            ("abc123XYZ-_", "Example_Engineer_abc123XYZ-_"),
             # Non-Boss storage ids contain a colon, illegal on Windows.
             ("zhilian:123", "Example_Engineer_zhilian_123"),
             ("liepin:abc/def", "Example_Engineer_liepin_abc_def"),
@@ -147,15 +152,33 @@ class SafeResumeBasenameTests(unittest.TestCase):
             ("a\x00b\x1fc\x7fd", "Example_Engineer_a_b_c_d"),
             (" ..abc.. ", "Example_Engineer_abc"),
         ]
-        for job_id, expected in cases:
+        for job_id, expected_prefix in cases:
             with self.subTest(job_id=job_id):
                 basename = _safe_resume_basename(
                     {"company": "Example", "title": "Engineer", "id": job_id}
                 )
-                self.assertEqual(basename, expected)
+                self.assertTrue(basename.startswith(expected_prefix + "_"), basename)
+                suffix = basename.removeprefix(expected_prefix + "_")
+                self.assertEqual(len(suffix), 8)
+                int(suffix, 16)  # hex digest
                 self.assertNotIn("/", basename)
                 self.assertNotIn("\\", basename)
                 self.assertEqual(Path(basename).name, basename)
+
+    def test_cleaning_collisions_and_overlong_ids_stay_distinct_and_bounded(self):
+        from bosshunter.ai.resume import _safe_resume_basename
+
+        def basename(job_id):
+            return _safe_resume_basename(
+                {"company": "Example", "title": "Engineer", "id": job_id}
+            )
+
+        colliding = {basename(job_id) for job_id in ("zhilian:123", "zhilian/123", "zhilian_123")}
+        self.assertEqual(len(colliding), 3)
+        long_a = basename("x" * 300)
+        long_b = basename("x" * 299 + "y")
+        self.assertNotEqual(long_a, long_b)
+        self.assertLessEqual(len(long_a.encode("utf-8")), 120)
 
     def test_symbol_only_job_id_falls_back_to_stable_hash(self):
         from bosshunter.ai.resume import _safe_resume_basename

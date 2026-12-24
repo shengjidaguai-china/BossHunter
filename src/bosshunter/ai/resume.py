@@ -992,6 +992,13 @@ def _safe_resume_job_id(job_id) -> str:
     ).strip(" .")
     if not cleaned.strip("_"):
         return "job_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    if cleaned != raw or len(cleaned) > 64:
+        # Cleaning is lossy ("zhilian:123" vs "zhilian/123" vs "zhilian_123"
+        # would collide and overwrite each other's resume) and unbounded ids
+        # blow the filename byte limit; a short hash of the raw id keeps
+        # distinct ids distinct. Untouched ids keep their exact name.
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+        return f"{cleaned[:55].rstrip(' .')}_{digest}"
     return cleaned
 
 
