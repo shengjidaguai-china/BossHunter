@@ -38,6 +38,58 @@ class AiPreflightTests(unittest.TestCase):
 		self.assertIn("未发送生成请求", checks[0]["detail"])
 		http_get.assert_called_once()
 		self.assertFalse(http_get.call_args.kwargs["trust_env"])
+		self.assertFalse(http_get.call_args.kwargs["follow_redirects"])
+
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_redirect_response_is_rejected_without_following(self, http_get):
+		http_get.return_value = Mock(status_code=307)
+		config = {"ai": {"api_key": "secret-key", "model": "claude-sonnet-4-6"}}
+
+		checks = check_ai_connection(config, required=True)
+
+		self.assertEqual(checks[0]["status"], "error")
+		self.assertIn("重定向", checks[0]["message"])
+		self.assertFalse(http_get.call_args.kwargs["follow_redirects"])
+		self.assertNotIn("secret-key", str(checks))
+
+	@patch("bosshunter.web.preflight.check_ai_connection")
+	@patch("bosshunter.web.preflight.check_browser_connection")
+	def test_monitor_checks_ai_as_optional_warning(self, browser_check, ai_check):
+		ai_check.return_value = [{"id": "ai_credentials", "title": "AI", "status": "warning", "message": "未填", "detail": "", "action": "config"}]
+		browser_check.return_value = []
+
+		checks = collect_preflight_checks("monitor", {"profile": {}})
+
+		ai_check.assert_called_once()
+		self.assertFalse(ai_check.call_args.args[1])
+		browser_check.assert_called_once()
+		self.assertFalse(any("纯采集" in check["message"] for check in checks))
+
+	@patch("bosshunter.web.preflight.check_ai_connection")
+	@patch("bosshunter.web.preflight.check_browser_connection")
+	def test_rescore_skips_browser_connection_check(self, browser_check, ai_check):
+		ai_check.return_value = []
+		browser_check.return_value = []
+
+		collect_preflight_checks("rescore", {"profile": {}})
+
+		ai_check.assert_called_once()
+		self.assertTrue(ai_check.call_args.args[1])
+		browser_check.assert_not_called()
+
+	@patch("bosshunter.web.preflight.check_ai_connection")
+	@patch("bosshunter.web.preflight.check_browser_connection")
+	def test_invalid_collect_options_returns_without_fake_ai_pass_or_browser_check(self, browser_check, ai_check):
+		checks = collect_preflight_checks(
+			"collect",
+			{"platforms": {"zhilian": {"enabled": True}}},
+			{"platform_order": ["zhilian"], "platforms": {"zhilian": {"keywords": [], "cities": []}}, "auto_score": True},
+		)
+
+		self.assertEqual([check["id"] for check in checks], ["collection_options"])
+		self.assertEqual(checks[0]["status"], "error")
+		ai_check.assert_not_called()
+		browser_check.assert_not_called()
 
 	def test_openai_compatible_provider_requires_base_url(self):
 		config = {
