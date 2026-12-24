@@ -1,63 +1,67 @@
-# BossHunter 正式维护者贡献榜
+# BossHunter 维护贡献榜
 
-> 快照：**2026-12-04 21:51:52（Asia/Shanghai）**。按正式维护者各自任期累计，项目负责人不参评。
+> 截至 **2026-12-24 19:25:21（北京时间）**，按各自正式任期累计。项目负责人和机器人不参评。
 
-维护贡献包括独立审核、问题定位、复现、验证、具体分诊和协调。实现另见 [项目贡献榜](CONTRIBUTORS.md)。同一个人可同时上榜；本人实现、自测、自审不重复获得维护分。
+按 [v2.1 标准](CONTRIBUTION_CRITERIA.md) 逐项计算 `2E + 2I + V + P`。同一问题跨 Issue 和 PR 合并，后续验证只补分档差额。本人实现、自测和自审不计维护分。已采用实现另见 [项目贡献榜](CONTRIBUTORS.md)。
 
-沿用 [v2.1 标准](CONTRIBUTION_CRITERIA.md)：`2E + 2I + V + P`，有效维护工作 E、已证实影响 I、验证证据 V、推进闭环 P 逐项相加，**个人不封顶**。同一问题跨 Issue / PR 合并；多轮复查提升证据等级，重复批准不加分。
+<a id="现任维护者贡献详情"></a>
 
-## 累计维护贡献
+## 现任维护者贡献榜
 
-共 **220 个个人维护事项、2389 分**。同一事项可以有不同维护者各自的独立工作，因此 PR 覆盖有交集。占比是本榜分数占比，不是工时或全部维护价值占比。
+**207 项个人维护记录，共 2328 分**。各人独立处理同一事项时，覆盖范围会有交集。
 
 | 排名 | 维护者 | 贡献分 | 榜内占比 |
 |:---:|---|---:|---:|
-| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | 1123 | 47.0% |
-| 🥈 | [@bianshilong0604](https://github.com/bianshilong0604) | 574 | 24.0% |
-| 🥉 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 355 | 14.9% |
-| 4 | [@yukinoshi](https://github.com/yukinoshi) | 337 | 14.1% |
+| 🥇 | [@yuppiez99999](https://github.com/yuppiez99999) | 1204 | 51.7% |
+| 🥈 | [@bianshilong0604](https://github.com/bianshilong0604) | 608 | 26.1% |
+| 🥉 | [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 516 | 22.2% |
 
-任期起点：@yukinoshi、@yuppiez99999 为 2026-08-29；@bianshilong0604、@fengziliang43-cmyk 为 2026-08-30，均从北京时间当日 00:00 起算。依据见 [MAINTAINERS.md](MAINTAINERS.md)。
+[维护者任期](MAINTAINERS.md) · [历史维护记录](#历史维护记录)
 
 ## 本轮变化
 
-| 维护者 | 上次维护分 | 本次维护分 | 增量 | 上次 → 本次名次 |
-|---|---:|---:|---:|---|
-| [@yuppiez99999](https://github.com/yuppiez99999) | 890 | 1123 | +233 | 1 → 1 |
-| [@bianshilong0604](https://github.com/bianshilong0604) | 388 | 574 | +186 | 2 → 2 |
-| [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 199 | 355 | +156 | 4 → 3 |
-| [@yukinoshi](https://github.com/yukinoshi) | 337 | 337 | +0 | 3 → 4 |
+按现任三人比较，[上期](CONTRIBUTION_AUDIT_2026-12-04.md)至本期从 2052 分升至 2328 分，增加 **276 分**。新增 19 项，23 项旧记录有后续证据，其中 13 项提高分档。三人排名不变。
 
-新增 48 个个人维护事项；旧事项的新复现、修订复查和交接已并回原项，只增加维度差额。yuki 本期未检索到新增可计分记录，原 337 分保留；feng 新增独立复现和验证后升至第三。占比下降不代表旧工作被扣分。
+| 人员 | 上期分数 | 本期分数 | 增减 | 名次变化 | 上期 → 本期占比 | 变化（百分点） |
+|---|---:|---:|---:|---|---:|---:|
+| [@yuppiez99999](https://github.com/yuppiez99999) | 1123 | 1204 | +81 | 1 → 1 | 54.7% → 51.7% | -3.0 |
+| [@bianshilong0604](https://github.com/bianshilong0604) | 574 | 608 | +34 | 2 → 2 | 28.0% → 26.1% | -1.9 |
+| [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 355 | 516 | +161 | 3 → 3 | 17.3% → 22.2% | +4.9 |
+
+## 本期工作量
+
+| 维护者 | 新增事项 | 旧项升档 | 复核后维持 | 新增事项分 | 旧项补分 | 逐项证据 |
+|---|---:|---:|---:|---:|---:|---|
+| [@yuppiez99999](https://github.com/yuppiez99999) | 5 | 6 | 10 | 73 | 8 | [原始记录](CONTRIBUTION_AUDIT_2026-12-24.md#maintenance-yuppiez99999) |
+| [@bianshilong0604](https://github.com/bianshilong0604) | 4 | 2 | 0 | 30 | 4 | [原始记录](CONTRIBUTION_AUDIT_2026-12-24.md#maintenance-bianshilong0604) |
+| [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 10 | 5 | 0 | 145 | 16 | [原始记录](CONTRIBUTION_AUDIT_2026-12-24.md#maintenance-fengziliang43-cmyk) |
 
 ## 工作量和深度
 
 | 维护者 | 个人事项 | PR 覆盖 | Issue 覆盖 | 活跃日期数 | 有效工作 2E | 已证实影响 2I | 验证 V | 推进 P | 每事项平均分 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| [@yuppiez99999](https://github.com/yuppiez99999) | 118 | 96 | 46 | 59 | 508 | 378 | 135 | 102 | 9.52 |
-| [@bianshilong0604](https://github.com/bianshilong0604) | 44 | 43 | 1 | 22 | 262 | 188 | 93 | 31 | 13.05 |
-| [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 26 | 26 | 0 | 8 | 162 | 110 | 61 | 22 | 13.65 |
-| [@yukinoshi](https://github.com/yukinoshi) | 32 | 32 | 2 | 11 | 162 | 100 | 56 | 19 | 10.53 |
+| [@yuppiez99999](https://github.com/yuppiez99999) | 123 | 101 | 47 | 65 | 542 | 402 | 146 | 114 | 9.79 |
+| [@bianshilong0604](https://github.com/bianshilong0604) | 48 | 47 | 1 | 25 | 278 | 200 | 97 | 33 | 12.67 |
+| [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 36 | 36 | 0 | 9 | 228 | 162 | 88 | 38 | 14.33 |
 
 事项与覆盖量表示处理范围，E/V 和逐项证据表示复杂度与深度。平均分受接手任务类型影响，不能单独当作能力排名。**真实工时未知**，不能把 PR 数、评审条数或活跃日期换算成小时。
 
-一个事项只进入一个 V 档；P2 可与 V 档重叠，不能再相加成工作量。
+一个事项只进入一个 V 档。P2 可与 V 档重叠，不能再相加成工作量。
 
 | 维护者 | V0 分析/分诊 | V1 静态/引用 | V2 本人定向运行 | V3 复现复查/对照/多层 | P2 修订复核 |
 |---|---:|---:|---:|---:|---:|
-| [@yuppiez99999](https://github.com/yuppiez99999) | 8 | 92 | 11 | 7 | 13 |
-| [@bianshilong0604](https://github.com/bianshilong0604) | 0 | 9 | 21 | 14 | 9 |
-| [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 0 | 5 | 7 | 14 | 3 |
-| [@yukinoshi](https://github.com/yukinoshi) | 0 | 19 | 2 | 11 | 2 |
+| [@yuppiez99999](https://github.com/yuppiez99999) | 8 | 92 | 15 | 8 | 16 |
+| [@bianshilong0604](https://github.com/bianshilong0604) | 0 | 13 | 21 | 14 | 11 |
+| [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 0 | 6 | 8 | 22 | 8 |
 
 ## 代表性证据与去重
 
-- [#315](https://github.com/shengjidaguai-china/BossHunter/pull/315)：三位维护者分别有本人反例或运行与修订复核，均为 **E4/I4/V3/P2 = 21 分**。这里同分有同等级证据支持；不表示三人实际耗时相同。各人的多轮工作并入同一事项，不按留言数量倍增。
-- [#266](https://github.com/shengjidaguai-china/BossHunter/pull/266)：feng 从非月薪等价写法的三个实际反例到修订复查，**19 分**；0604 的定向运行为 **10 分**。yuppie 是实现作者，只记项目榜，不再记维护分。
-- [#305](https://github.com/shengjidaguai-china/BossHunter/pull/305)：0604 实际复现迟到响应覆盖并复查修订，**17 分**；yuppie 原有静态检查与交接 **10 分**，复述发现和重新批准不增加分数。
-- [#319](https://github.com/shengjidaguai-china/BossHunter/pull/319)：0604 指出 ambient Key/Base URL 会改变认证和目的地，**15 分**；yuppie/feng 的已证实其他检查保留，但漏检部分不获发现或闭环分。尚未完成修订，不因为“批准”就记已安全闭环。
-- [#324](https://github.com/shengjidaguai-china/BossHunter/pull/324)：0604 的 Windows 编码失败/修订后通过为 **15 分**；yuppie 已提交并采用测试补丁，该 PR 的本人维护分保守排除，补丁只进项目榜。
-- [#318](https://github.com/shengjidaguai-china/BossHunter/pull/318) / [#331](https://github.com/shengjidaguai-china/BossHunter/pull/331)：yuppie 对配置原子替换的同目标复核合并；#331 其余筛选/统计核对使用不重叠的原文摘录，避免换 PR 再算相同动作。
+- [#282](https://github.com/shengjidaguai-china/BossHunter/pull/282) 中，@fengziliang43-cmyk 先复现启动器误用其他工作区，再用两个目录复查修订，原项 14 → 19 分。[#334](https://github.com/shengjidaguai-china/BossHunter/pull/334) 的学历与地址复查使原项 14 → 17 分。前者已合入，后者仍在审。
+- [#319](https://github.com/shengjidaguai-china/BossHunter/pull/319) 中，@bianshilong0604 跟进授权环境隔离直至复核，15 → 18 分。@fengziliang43-cmyk 整合配置页冲突并验证，12 → 16 分。@yuppiez99999 核对修订并合并，14 → 15 分。实现归原作者。
+- [#333](https://github.com/shengjidaguai-china/BossHunter/pull/333) 中，批量预览与水印漏筛的运行记录分段取证。候选补丁和自测不计入。[#342](https://github.com/shengjidaguai-china/BossHunter/pull/342) 的两位复核者分别给出了主线或撤销修复时的失败及修订后的运行证据。
+- [#299](https://github.com/shengjidaguai-china/BossHunter/pull/299) 与 [#294](https://github.com/shengjidaguai-china/BossHunter/pull/294) 合并为同一 macOS 启动器事项。@fengziliang43-cmyk 在 Bash 3.2 上检查空前缀和空格路径，11 → 14 分。@yuppiez99999 的静态复核维持 10 分。
+- [#296](https://github.com/shengjidaguai-china/BossHunter/pull/296) 中，@fengziliang43-cmyk 用临时数据库和页面替身复现“实际提交 0 次却增加 1 条成功记录”，计 15 分。本人候选补丁和自测排除，未计修复闭环。
+- [#336](https://github.com/shengjidaguai-china/BossHunter/pull/336) 和 [#343](https://github.com/shengjidaguai-china/BossHunter/pull/343) 的最终合并人与技术审核者不同。同步分支和点击合并未提供额外的冲突分析或验证证据，不单列分数。
 
 ## 工作记录
 
@@ -65,19 +69,22 @@
 
 | 维护者 | 带正文 Review | 同 PR/状态/正文去重后 | 评论记录 | 覆盖 PR：已合并 / 未合 / 关闭未合 |
 |---|---:|---:|---:|---|
-| [@yuppiez99999](https://github.com/yuppiez99999) | 117 | 117 | 89 | 60 / 21 / 15 |
-| [@bianshilong0604](https://github.com/bianshilong0604) | 50 | 50 | 2 | 32 / 10 / 1 |
-| [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 30 | 30 | 0 | 16 / 6 / 4 |
-| [@yukinoshi](https://github.com/yukinoshi) | 35 | 34 | 2 | 29 / 1 / 2 |
+| [@yuppiez99999](https://github.com/yuppiez99999) | 143 | 143 | 118 | 72 / 6 / 23 |
+| [@bianshilong0604](https://github.com/bianshilong0604) | 57 | 57 | 2 | 37 / 4 / 6 |
+| [@fengziliang43-cmyk](https://github.com/fengziliang43-cmyk) | 42 | 42 | 3 | 24 / 5 / 7 |
 
 ## 精度与复算
 
-本轮补查上次快照后更新的 60 条 PR / Issue，并比对旧证据正文，未发现已保留旧正文被修改。旧版 #280 缺证分项撤回、#202 共用交接去重等修正全部保留，不恢复已撤分。历史记录见 [10 月 31 日审计](CONTRIBUTION_AUDIT_2026-10-31.md)。
+本轮核对 45 条有更新的 PR 和 Issue，逐字比对其中 89 条已入账的旧证据，未发现正文变更。历史撤分与去重修正保留。未公开、删除或缺少可分离证据的事项仍可能漏计。
 
-共同实现仍需有可分离证据才能补维护分；本轮 #324 未作这种补分。未合 PR 的有效诊断可以计维护贡献，不能冒充主线已采用的项目成果。未命中、删除或私下工作可能漏计；本次未重跑历史产品测试，不估算实际工时。
+四项权重各上下浮动 20% 的 16 种组合中，维护榜名次均未变化。
 
-四项权重分别上下浮动 20% 的 16 组组合中，维护排序均为 yuppie、0604、feng、yuki。权重稳定不能消除人工分档和证据缺失的不确定性。
+[评分标准](CONTRIBUTION_CRITERIA.md) · [逐项证据](CONTRIBUTION_AUDIT_2026-12-24.md) · [评分账本](contributions/2026-12-24.json) · [计算结果](contributions/2026-12-24-results.json)
 
-[评分标准](CONTRIBUTION_CRITERIA.md) · [每事项评分与原文](CONTRIBUTION_AUDIT_2026-12-04.md) · [账本](contributions/2026-12-04.json) · [计算结果](contributions/2026-12-04-results.json)
+运行 `python3 contributions/recalculate.py --check` 可离线核对本期结果。使用 `python3 contributions/recalculate.py --ledger contributions/2026-12-04.json --check` 可复算上期。
 
-运行 `python3 contributions/recalculate.py --check` 可离线复算当前榜单。
+## 历史维护记录
+
+| 历任维护者 | 任期 | 任内维护分 | 记录 |
+|---|---|---:|---|
+| [@yukinoshi](https://github.com/yukinoshi) | 2026-08-29 至 2026-12-24 | 337 | [32 项原始记录](CONTRIBUTION_AUDIT_2026-12-24.md#maintenance-yukinoshi) |
