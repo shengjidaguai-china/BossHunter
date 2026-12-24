@@ -49,6 +49,9 @@ describe('job multi-select filters', () => {
 
   it('classifies and filters recruiter activity tiers', () => {
     expect(classifyHrActive('在线')).toBe('online')
+    expect(classifyHrActive('刚刚KANZHUN活跃')).toBe('just_now')
+    expect(classifyHrActive('2直聘月内活跃')).toBe('older')
+    expect(classifyHrActive('近半年活跃')).toBe('older')
     expect(classifyHrActive('刚刚活跃')).toBe('just_now')
     expect(classifyHrActive('今日活跃')).toBe('today')
     expect(classifyHrActive('3日内活跃')).toBe('week')
