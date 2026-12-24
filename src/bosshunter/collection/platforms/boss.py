@@ -948,10 +948,25 @@ class BossCollector:
                                     return page_failure_stop()
                                 continue
                             page_failures = 0
+                            detail_salary_source = str(detail.get("salary") or "")
                             merged = self._merge_detail(candidate, detail, detail_url)
-                            if (merged.source_job_id in undecodable_salary
-                                    and _PRIVATE_GLYPH.search(merged.salary)):
-                                merged = replace(merged, salary="")
+                            if (_PRIVATE_GLYPH.search(merged.salary)
+                                    and _PRIVATE_GLYPH.search(detail_salary_source)
+                                    and self._refresh_font_digits(detail_target)):
+                                merged = replace(merged, salary=decode_boss_text(detail_salary_source).strip())
+                            if _PRIVATE_GLYPH.search(merged.salary):
+                                if merged.source_job_id in undecodable_salary or salary_decode_action == "skip_job":
+                                    if merged.source_job_id not in undecodable_salary:
+                                        hooks.on_event(
+                                            message="BOSS 详情薪资字体无法解析，已按配置保留该岗位（薪资留空）"
+                                        )
+                                    merged = replace(merged, salary="")
+                                else:
+                                    hooks.on_parse_failed("BOSS 详情薪资包含未识别的字体字符")
+                                    return make_result(
+                                        self.platform, "completed_with_shortage", "salary_decode_failed",
+                                        "BOSS 薪资字体暂时无法解析，已停止；未将岗位判为薪资不匹配",
+                                    )
                             if not merged.title or not merged.company or not merged.url or not merged.jd:
                                 combo_complete = False
                                 hooks.on_parse_failed("BOSS 详情缺少职位、公司、链接或 JD")

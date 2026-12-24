@@ -52,6 +52,7 @@
 - 智联招聘：支持只读采集和 AI 处理，不进入自动发送、简历发送或监听。
 - 前程无忧 51job：支持只读采集和 AI 处理，不进入自动发送、简历发送或监听。
 - 猎聘：支持只读采集和 AI 处理，不进入自动发送、简历发送或监听。
+- 鱼泡直聘：默认关闭；支持只读采集和 AI 处理，不进入自动发送、简历发送或监听。
 
 外部只读平台应通过岗位池打开经域名校验的原平台链接，人工投递后再标记“已发送”。
 
@@ -67,12 +68,7 @@
 
 ## AI 服务
 
-配置页可选择 Claude、DeepSeek、豆包或其他 OpenAI 兼容接口：
-
-- Claude / Anthropic：Anthropic Messages，可通过 `ANTHROPIC_API_KEY` 提供 Key。
-- DeepSeek：OpenAI Chat Completions，可通过 `DEEPSEEK_API_KEY` 提供 Key。
-- 豆包 / 火山方舟：OpenAI Chat Completions，可通过 `ARK_API_KEY` 提供 Key。
-- 其他 OpenAI 兼容接口：填写服务商提供的 Base URL 和模型 ID，可通过 `OPENAI_API_KEY` 提供 Key。
+预设列表、兼容协议、「无需认证」接口及本机 Codex / Claude Code 的授权与环境隔离说明见上文 [通用模型与服务商接入](#通用模型与服务商接入)。
 
 不要把真实 Key 写入示例、Issue、聊天或 Git 提交。BossHunter 不读取 Codex、Claude Code、ChatGPT 等工具自身的 OAuth、Cookie 或登录凭证。
 
