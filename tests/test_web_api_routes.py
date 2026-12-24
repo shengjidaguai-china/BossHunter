@@ -275,14 +275,23 @@ class WebApiRouteTests(unittest.TestCase):
             server.set_base_dir(Path(tmp))
             server._write_config({"ai": {"service": "custom", "provider": "openai_compatible", "base_url": "https://saved.example/v1", "api_key": "saved-secret", "model": "saved-model"}})
             before = server.CONFIG_PATH.read_bytes()
-            for draft_key, expected_key in [("", "saved-secret"), ("draft-secret", "draft-secret")]:
+            # A blank draft key means "use the saved key" only while the draft
+            # endpoint keeps the saved origin. Pointing the unsaved draft at a
+            # new host must not send the saved key there; a key typed into the
+            # draft itself is used as supplied.
+            cases = [
+                ("https://saved.example/other", "", "saved-secret"),
+                ("https://draft.example/v1", "", None),
+                ("https://draft.example/v1", "draft-secret", "draft-secret"),
+            ]
+            for draft_url, draft_key, expected_key in cases:
                 with patch.object(server, "list_ai_models", return_value=["model-a"]) as discover:
-                    status, _, body = self._request("/api/config/models", "POST", {"ai": {"service": "custom", "base_url": "https://draft.example/v1", "api_key": draft_key}})
+                    status, _, body = self._request("/api/config/models", "POST", {"ai": {"service": "custom", "base_url": draft_url, "api_key": draft_key}})
                 self.assertTrue(status.startswith("200"), body)
                 self.assertEqual(json.loads(body), {"models": ["model-a"]})
                 draft = discover.call_args.args[0]["ai"]
-                self.assertEqual(draft["base_url"], "https://draft.example/v1")
-                self.assertEqual(draft["api_key"], expected_key)
+                self.assertEqual(draft["base_url"], draft_url)
+                self.assertEqual(draft.get("api_key"), expected_key)
                 self.assertEqual(server.CONFIG_PATH.read_bytes(), before)
                 self.assertEqual(server.load_config(server.CONFIG_PATH)["ai"]["api_key"], "saved-secret")
             with patch.object(server, "list_ai_models", return_value=[]) as discover:
