@@ -1150,7 +1150,13 @@ class ZhilianCollector:
                         self._log(hooks, f"智联 {kw} 断点续采：已完成后跳过",
                                   phase="completed_keyword", keyword=kw, city=city)
                         continue
-                    saved_page = get_page_progress(self.safety_conn, "zhilian", city, kw) if self.safety_conn is not None else 0
+                    saved_page = (
+                        get_page_progress(
+                            self.safety_conn, "zhilian", city, kw, within_hours=self._resume_ttl_hours()
+                        )
+                        if self.safety_conn is not None
+                        else 0
+                    )
                     start_page = saved_page + 1 if saved_page > 0 else 1
                     if start_page > max_pages:
                         if self.safety_conn is not None:
@@ -1306,7 +1312,13 @@ class ZhilianCollector:
                                    message=f"智联 {keyword} 断点续采：{self._resume_ttl_hours()}h 内已完成，整词跳过")
                     continue
                 # 页级断点：从上次采到页码的下一页继续
-                saved_page = get_page_progress(self.safety_conn, "zhilian", city, keyword) if self.safety_conn is not None else 0
+                saved_page = (
+                    get_page_progress(
+                        self.safety_conn, "zhilian", city, keyword, within_hours=self._resume_ttl_hours()
+                    )
+                    if self.safety_conn is not None
+                    else 0
+                )
                 start_page = saved_page + 1 if saved_page > 0 else 1
                 if start_page > request.max_pages:
                     if self.safety_conn is not None:
@@ -1429,6 +1441,22 @@ class ZhilianCollector:
                                         raise CollectionError("parse_failed", "智联侧栏详情缺少职位、公司、链接或 JD")
                                 except (CollectionError, json.JSONDecodeError, TypeError, ValueError) as exc:
                                     hooks.on_parse_failed(str(exc) or "智联侧栏详情解析失败")
+                                    continue
+                                salary_reason = self._salary_block_reason(final)
+                                if salary_reason:
+                                    hooks.on_event(
+                                        message=f"智联 详情预筛：{salary_reason}",
+                                        increment_filtered=True,
+                                        filtered_candidate=final,
+                                    )
+                                    continue
+                                filter_reason = self._filter_reason(final)
+                                if filter_reason:
+                                    hooks.on_event(
+                                        message=filter_reason,
+                                        increment_filtered=True,
+                                        filtered_candidate=final,
+                                    )
                                     continue
                                 if not hooks.on_candidate(final):
                                     return PlatformCollectionResult(self.platform, "completed", "callback_stopped", "采集回调已停止")

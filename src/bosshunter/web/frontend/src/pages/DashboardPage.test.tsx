@@ -575,3 +575,41 @@ describe('DashboardPage scoring dialog confirm behaviour', () => {
     expect(screen.getByText('确认开始评分')).toBeTruthy()
   })
 })
+
+describe('DashboardPage safe job link actions', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock)
+  })
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+  })
+
+  it('resolves relative BOSS job URLs and blocks unsafe links in send_errors', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    workbenchPayload = baseWorkbench({
+      send_errors: [
+        {
+          id: 'boss-rel', source_platform: 'boss', title: '后端工程师', company: '安全公司',
+          salary: '15-25K', city: '北京', experience: '3-5年', jd: '', score: 85, score_reason: '',
+          greeting: '您好', status: 'error', hr_name: '', hr_title: '', hr_active: '',
+          company_size: '', company_industry: '', url: '/job_detail/abc.html', created_at: '',
+        },
+        {
+          id: 'unsafe', source_platform: 'boss', title: '可疑岗位', company: '恶意公司',
+          salary: '15-25K', city: '北京', experience: '3-5年', jd: '', score: 80, score_reason: '',
+          greeting: '您好', status: 'error', hr_name: '', hr_title: '', hr_active: '',
+          company_size: '', company_industry: '', url: 'javascript:alert(1)', created_at: '',
+        },
+      ],
+    })
+    render(<DashboardPage />)
+    const buttons = await screen.findAllByRole('button', { name: '跳转岗位链接' })
+    expect(buttons).toHaveLength(2)
+    expect((buttons[0] as HTMLButtonElement).disabled).toBe(false)
+    expect((buttons[1] as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(buttons[0])
+    expect(openSpy).toHaveBeenCalledWith('https://www.zhipin.com/job_detail/abc.html', '_blank', 'noopener,noreferrer')
+    openSpy.mockRestore()
+  })
+})
