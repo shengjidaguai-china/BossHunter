@@ -292,6 +292,8 @@ def _redact_config_for_response(config):
 	ai_cfg = redacted.get("ai")
 	if isinstance(ai_cfg, dict):
 		ai_cfg.pop("local_cli_grant", None)
+		ai_cfg.pop("extra_headers", None)
+		ai_cfg.pop("extra_headers_for", None)
 		ai_cfg["local_cli_authorized"] = local_ai_authorized(config)
 		key = ai_cfg.pop("api_key", None)
 		if key:
@@ -359,6 +361,18 @@ def _sanitize_config_for_write(data):
 		raise ValueError("请选择有效的 AI 认证方式；无需认证仅适用于 OpenAI 兼容接口。")
 	if ai_cfg.get("token_limit_field", "max_tokens") not in {"max_tokens", "max_completion_tokens"}:
 		raise ValueError("请选择有效的输出 Token 参数。")
+
+	# These are local YAML settings. Never trust browser drafts to rebind them.
+	keep_routing = (
+		service == existing_ai.get("service")
+		and ai_cfg["provider"] == existing_ai.get("provider")
+		and str(ai_cfg.get("base_url") or "").strip().rstrip("/")
+		== str(existing_ai.get("base_url") or "").strip().rstrip("/")
+	)
+	for field in ("extra_headers", "extra_headers_for"):
+		ai_cfg.pop(field, None)
+		if keep_routing and field in existing_ai:
+			ai_cfg[field] = deepcopy(existing_ai[field])
 
 	clear_credentials = bool(ai_cfg.pop("clear_credentials", False)) or (
 		service != existing_ai.get("service") or ai_cfg["provider"] != existing_ai.get("provider")
