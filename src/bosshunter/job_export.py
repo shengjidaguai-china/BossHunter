@@ -261,7 +261,9 @@ _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
 def _is_formula_like(value: Any) -> bool:
-	return isinstance(value, str) and value.lstrip().startswith(_FORMULA_PREFIXES)
+	return isinstance(value, str) and (
+		value.startswith(_FORMULA_PREFIXES) or value.lstrip().startswith(_FORMULA_PREFIXES)
+	)
 
 
 def _csv_safe(value: Any) -> str:
