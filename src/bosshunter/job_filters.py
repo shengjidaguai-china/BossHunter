@@ -178,32 +178,38 @@ def hr_active_filter_result(hr_active: str | None, profile: dict) -> tuple[int, 
     return 100, ""
 
 
+def _escape_like(value: str) -> str:
+    """Escape backslashes first so user input cannot become LIKE syntax."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def job_keyword_match_clause(keyword: str) -> tuple[str, list[str]]:
     """Build a literal substring match across the searchable job fields."""
-    # Escape backslashes first so user input cannot become LIKE syntax.
-    escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    pattern = f"%{escaped}%"
+    pattern = f"%{_escape_like(keyword)}%"
     columns = ("title", "company", "jd", "score_reason")
     clause = " OR ".join(f"{column} LIKE ? ESCAPE '\\'" for column in columns)
     return f"({clause})", [pattern] * len(columns)
 
 
 def city_base_name(city: str) -> str:
-	"""Return the city part of a platform label such as 上海·浦东新区."""
-	return str(city or "").strip().split(CITY_SEPARATOR)[0].strip()
+    """Return the city part of a platform label such as 上海·浦东新区."""
+    return str(city or "").strip().split(CITY_SEPARATOR)[0].strip()
 
 
 def city_match_clause(cities: list[str]) -> tuple[str, list[str]]:
-	"""Build a SQL condition matching whole cities, district-suffixed labels included."""
-	clauses: list[str] = []
-	params: list[str] = []
-	for city in cities:
-		base = city_base_name(city)
-		if not base:
-			continue
-		clauses.append("TRIM(COALESCE(city, '')) = ? OR TRIM(COALESCE(city, '')) LIKE ?")
-		params.extend([base, f"{base}{CITY_SEPARATOR}%"])
-	return f"({' OR '.join(clauses)})", params
+    """Build a SQL condition matching whole cities, district-suffixed labels included."""
+    clauses: list[str] = []
+    params: list[str] = []
+    for city in cities:
+        base = city_base_name(city)
+        if not base:
+            continue
+        escaped = _escape_like(base)
+        clauses.append("TRIM(COALESCE(city, '')) = ? OR TRIM(COALESCE(city, '')) LIKE ? ESCAPE '\\'")
+        params.extend([base, f"{escaped}{CITY_SEPARATOR}%"])
+    if not clauses:
+        return "(1 = 0)", []
+    return f"({' OR '.join(clauses)})", params
 
 
 def matching_deal_breaker(text: str, deal_breakers: list[str]) -> str | None:
@@ -270,19 +276,80 @@ def hr_active_limit_days(profile: dict) -> int:
     return max(value, 0)
 
 
+# 日薪/周薪/时薪的时间单位（年薪由 _YEARLY_RE 单独折算为月薪）。
+# 覆盖半角/全角斜杠、「每小时」「时薪30元」等常见等价写法；「每月/月薪」不在此列。
+_NON_MONTHLY_UNIT_RE = re.compile(
+    r"[/／]\s*(?:天|日|周|星期|小时|时)"
+    r"|每\s*(?:天|日|周|星期|小时|时)"
+    r"|(?:日薪|周薪|时薪)"
+    r"|日结"
+)
+_YEARLY_RE = re.compile(r"[/／]\s*(?:年|12\s*个月)|年薪")
+_K_RANGE_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*[kK]?\s*[-~～—至]\s*(\d+(?:\.\d+)?)\s*[kK](?![A-Za-z0-9_])"
+)
+_K_SINGLE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[kK](?![A-Za-z0-9_])")
+_CN_RANGE_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(千|万|[wW](?![A-Za-z0-9_]))?\s*(元)?"
+    r"\s*[-~～—至]\s*"
+    r"(\d+(?:\.\d+)?)\s*(千|万|[wW](?![A-Za-z0-9_]))?\s*(元)?"
+)
+_CN_SINGLE_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(?:(千|万|[wW](?![A-Za-z0-9_]))\s*元?|元)"
+)
+
+
+def _cn_amount_to_k(value: str, unit: str | None) -> float:
+    amount = float(value)
+    if unit in ("万", "w", "W"):
+        return amount * 10
+    if unit == "千":
+        return amount
+    return amount / 1000
+
+
+def _parse_cn_salary_range_k(salary: str) -> tuple[float, float] | None:
+    """Parse 元/千/万/W salary ranges used by 智联, 51job, 猎聘, and 鱼泡 into K units."""
+    match = _CN_RANGE_RE.search(salary)
+    if match:
+        raw_low, low_unit, low_yuan, raw_high, high_unit, high_yuan = match.groups()
+        if high_unit or high_yuan:
+            # 「1-2万」「5-8千元」只在末位带单位，首位沿用末位单位；若首位已带「元」则不继承。
+            resolved_low_unit = low_unit or (None if low_yuan else high_unit)
+            return _cn_amount_to_k(raw_low, resolved_low_unit), _cn_amount_to_k(raw_high, high_unit)
+
+    single = _CN_SINGLE_RE.search(salary)
+    if single:
+        raw_value, unit = single.groups()
+        value = _cn_amount_to_k(raw_value, unit)
+        return value, value
+
+    return None
+
+
 def parse_monthly_salary_k(salary: str) -> tuple[float, float] | None:
-    """Parse common monthly K salary labels into a comparable range."""
+    """Parse monthly (or annualized) salary labels across platforms into K/month."""
     normalized = str(salary or "").strip()
-    range_match = re.search(
-        r"(\d+(?:\.\d+)?)\s*[kK]?\s*-\s*(\d+(?:\.\d+)?)\s*[kK]",
-        normalized,
-    )
+    if not normalized or _NON_MONTHLY_UNIT_RE.search(normalized):
+        return None
+
+    range_match = _K_RANGE_RE.search(normalized)
     if range_match:
         low, high = (float(value) for value in range_match.groups())
-        return (min(low, high), max(low, high))
+    else:
+        cn_range = _parse_cn_salary_range_k(normalized)
+        if cn_range is not None:
+            low, high = cn_range
+        else:
+            single_match = _K_SINGLE_RE.search(normalized)
+            if not single_match:
+                return None
+            low = high = float(single_match.group(1))
 
-    single_match = re.search(r"(\d+(?:\.\d+)?)\s*[kK](?!\w)", normalized)
-    if single_match:
-        value = float(single_match.group(1))
-        return value, value
-    return None
+    low, high = min(low, high), max(low, high)
+    if low <= 0:
+        return None
+    if _YEARLY_RE.search(normalized):
+        low /= 12
+        high /= 12
+    return low, high

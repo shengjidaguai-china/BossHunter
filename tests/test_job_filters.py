@@ -1,7 +1,9 @@
+import sqlite3
 import unittest
 
 from bosshunter.ai.prefilter import quick_score
 from bosshunter.job_filters import (
+    city_match_clause,
     classify_hr_active,
     hr_active_rank_score,
     matching_blocked_company,
@@ -162,6 +164,79 @@ class SalaryParseEdgeCaseTests(unittest.TestCase):
 
     def test_lowercase_k(self):
         self.assertEqual(parse_monthly_salary_k("10-15k"), (10.0, 15.0))
+
+    def test_multi_platform_chinese_and_yearly_salary_formats(self):
+        self.assertEqual(parse_monthly_salary_k("8000-15000元"), (8.0, 15.0))
+        self.assertEqual(parse_monthly_salary_k("8000元-15000元/月"), (8.0, 15.0))
+        self.assertEqual(parse_monthly_salary_k("8000元-1.2万"), (8.0, 12.0))
+        self.assertEqual(parse_monthly_salary_k("1万-15000元"), (10.0, 15.0))
+        self.assertEqual(parse_monthly_salary_k("1.5-2万/月"), (15.0, 20.0))
+        self.assertEqual(parse_monthly_salary_k("1.5万至2万/月"), (15.0, 20.0))
+        self.assertEqual(parse_monthly_salary_k("8千-1.2万"), (8.0, 12.0))
+        self.assertEqual(parse_monthly_salary_k("5-8千元"), (5.0, 8.0))
+        self.assertEqual(parse_monthly_salary_k("1.5w-2.5w"), (15.0, 25.0))
+        self.assertEqual(parse_monthly_salary_k("15000元"), (15.0, 15.0))
+        self.assertEqual(parse_monthly_salary_k("1.5万/月"), (15.0, 15.0))
+        self.assertEqual(parse_monthly_salary_k("8千/月"), (8.0, 8.0))
+        self.assertEqual(parse_monthly_salary_k("12K以上"), (12.0, 12.0))
+        self.assertEqual(parse_monthly_salary_k("24-30万/年"), (20.0, 25.0))
+        self.assertEqual(parse_monthly_salary_k("24-30万／年"), (20.0, 25.0))
+        self.assertEqual(parse_monthly_salary_k("24万/年"), (20.0, 20.0))
+        self.assertEqual(parse_monthly_salary_k("年薪30万"), (25.0, 25.0))
+        self.assertEqual(parse_monthly_salary_k("240-360K/年"), (20.0, 30.0))
+
+    def test_non_monthly_and_ambiguous_salary_formats_return_none(self):
+        for value in (
+            "1.5k/天",
+            "1-2K/天",
+            "150-200元/天",
+            "200-300元／天",
+            "50-80元/小时",
+            "30元每小时",
+            "时薪30元",
+            "1000-1500元/周",
+            "日结200元",
+            "15-25",
+            "12KB",
+            "5-10word",
+            "0-0K",
+            "0元",
+        ):
+            with self.subTest(salary=value):
+                self.assertIsNone(parse_monthly_salary_k(value))
+
+
+class CityMatchClauseTests(unittest.TestCase):
+    def _query_cities(self, stored_cities: list[str], filter_cities: list[str]) -> list[str]:
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY, city TEXT)")
+            conn.executemany("INSERT INTO jobs (city) VALUES (?)", [(city,) for city in stored_cities])
+            clause, params = city_match_clause(filter_cities)
+            rows = conn.execute(f"SELECT city FROM jobs WHERE {clause} ORDER BY id", params).fetchall()
+            return [row[0] for row in rows]
+        finally:
+            conn.close()
+
+    def test_matches_exact_city_and_district_labels(self):
+        stored = ["北京", "北京·朝阳区", "上海·浦东新区", "南京"]
+        self.assertEqual(self._query_cities(stored, ["北京", "上海·徐汇区"]), ["北京", "北京·朝阳区", "上海·浦东新区"])
+
+    def test_empty_or_separator_only_city_filters_produce_valid_sql_matching_nothing(self):
+        stored = ["北京", "上海·浦东新区", ""]
+        for invalid in ([], [""], ["   "], ["·"], ["·浦东新区"]):
+            with self.subTest(filter_cities=invalid):
+                self.assertEqual(self._query_cities(stored, invalid), [])
+
+    def test_mixed_empty_and_valid_city_keeps_valid_matches(self):
+        stored = ["北京", "北京·朝阳区", "上海"]
+        self.assertEqual(self._query_cities(stored, ["·", "北京"]), ["北京", "北京·朝阳区"])
+
+    def test_like_wildcards_in_city_filter_are_matched_literally(self):
+        stored = ["北京·朝阳区", "上海·浦东新区", "%·测试区", "上_·测试区", "a\\b·测试区", "aXb·测试区"]
+        self.assertEqual(self._query_cities(stored, ["%"]), ["%·测试区"])
+        self.assertEqual(self._query_cities(stored, ["上_"]), ["上_·测试区"])
+        self.assertEqual(self._query_cities(stored, ["a\\b"]), ["a\\b·测试区"])
 
 
 class HrActiveFilterTests(unittest.TestCase):

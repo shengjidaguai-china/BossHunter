@@ -1,16 +1,16 @@
 """Pre-filter module - hard filtering before LLM evaluation."""
 
 import re
-from bosshunter.employment import internship_rejection
 
+from bosshunter.employment import internship_rejection
 from bosshunter.job_filters import (
     hr_active_filter_result,
     hr_active_limit_days,
     matching_blocked_company,
     matching_deal_breaker,
     parse_hr_active_days,
+    parse_monthly_salary_k,
 )
-
 
 _INTERNSHIP_KEYWORDS = ("实习", "intern", "internship", "管培")
 _ANONYMOUS_COMPANY_PATTERN = re.compile(
@@ -95,80 +95,9 @@ def _contains_internship_signal(job: dict) -> bool:
     return any(keyword.lower() in title for keyword in _INTERNSHIP_KEYWORDS)
 
 
-# 日薪/周薪/时薪的时间单位（年由 _YEARLY_RE 单独折算为月薪）。
-# 覆盖半角/全角斜杠、「每小时」「时薪30元」等常见等价写法；「每月/月薪」不在此列。
-_NON_MONTHLY_UNIT_RE = re.compile(
-    r"[/／]\s*(?:天|日|周|星期|小时|时)"
-    r"|每\s*(?:天|日|周|星期|小时|时)"
-    r"|(?:日薪|周薪|时薪)"
-    r"|日结"
-)
-
-
 def _parse_salary_range_k(salary: str) -> tuple[float, float] | None:
-    # 日薪/周薪/时薪不是月薪，无法与 salary_min/max（K/月）直接比较：按“无法解析”
-    # 处理，交给 profile.filter_unparsed_salary（开启“接受实习”时会自动关闭）与 AI
-    # 判断，避免「200-300元/天」被误解析成 0.2-0.3K 后当作低薪岗位拦截。
-    if _NON_MONTHLY_UNIT_RE.search(salary or ""):
-        return None
-
-    range_match = re.search(r"(\d+(?:\.\d+)?)\s*[kK]?\s*-\s*(\d+(?:\.\d+)?)\s*[kK]", salary)
-    if range_match:
-        low = float(range_match.group(1))
-        high = float(range_match.group(2))
-        return low, max(low, high)
-
-    cn_range = _parse_cn_salary_range_k(salary)
-    if cn_range:
-        return cn_range
-
-    single_match = re.search(r"(\d+(?:\.\d+)?)\s*[kK]", salary)
-    if single_match:
-        value = float(single_match.group(1))
-        return value, value
-
-    return None
-
-
-_CN_RANGE_RE = re.compile(
-    r"(\d+(?:\.\d+)?)\s*(千|万|[wW])?\s*[-~—]\s*(\d+(?:\.\d+)?)\s*(千|万|[wW])?\s*元?"
-    r"|(\d+(?:\.\d+)?)\s*(千|万|[wW])?\s*元"
-)
-_YEARLY_RE = re.compile(r"/\s*(?:年|12\s*个月)|年薪")
-
-
-def _cn_amount_to_k(value: str, unit: str | None) -> float:
-    amount = float(value)
-    if unit in ("万", "w", "W"):
-        return amount * 10
-    if unit == "千":
-        return amount
-    return amount / 1000
-
-
-def _parse_cn_salary_range_k(salary: str) -> tuple[float, float] | None:
-    """Parse 元/千/万 monthly ranges used by 智联 and 前程无忧 into K units."""
-    match = _CN_RANGE_RE.search(salary)
-    if not match:
-        return None
-
-    if match.group(1):
-        # 「1-2万」只在末位带单位，首位沿用末位单位。
-        low_unit = match.group(2) or match.group(4)
-        if not (low_unit or match.group(4) or "元" in match.group(0)):
-            # 无单位也无「元」字（如 "15-25"）不足以判断币种，交给 AI 判断。
-            return None
-        low = _cn_amount_to_k(match.group(1), low_unit)
-        high = _cn_amount_to_k(match.group(3), match.group(4))
-    else:
-        low = high = _cn_amount_to_k(match.group(5), match.group(6))
-
-    if low <= 0:
-        return None
-    if _YEARLY_RE.search(salary):
-        low /= 12
-        high /= 12
-    return min(low, high), max(low, high)
+    """Parse salary into monthly K range using the shared multi-platform parser."""
+    return parse_monthly_salary_k(salary)
 
 
 def _as_number(value: object) -> float:
