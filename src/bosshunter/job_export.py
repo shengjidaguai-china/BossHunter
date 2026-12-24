@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from bosshunter.collection.capabilities import PLATFORM_LABELS
+
 import csv
 from copy import copy
 import io
@@ -10,7 +12,7 @@ import sqlite3
 from typing import Any, Iterable
 
 from bosshunter.cities import get_city_code
-from bosshunter.job_filters import city_match_clause, parse_monthly_salary_k
+from bosshunter.job_filters import city_match_clause, job_keyword_match_clause, parse_monthly_salary_k
 
 
 MAX_EXPORT_JOB_IDS = 1000
@@ -88,8 +90,9 @@ def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = No
 	params: list[Any] = []
 	keyword = str(filters.get("q") or filters.get("query") or "").strip()
 	if keyword:
-		conditions.append("(title LIKE ? OR company LIKE ? OR jd LIKE ? OR score_reason LIKE ?)")
-		params.extend([f"%{keyword}%"] * 4)
+		keyword_clause, keyword_params = job_keyword_match_clause(keyword)
+		conditions.append(keyword_clause)
+		params.extend(keyword_params)
 	def values(name: str) -> list[str]:
 		value = filters.get(name)
 		if isinstance(value, list):
@@ -109,7 +112,7 @@ def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = No
 		params.extend(status_values)
 	source_platforms = values("source_platform")
 	if source_platforms:
-		if any(value not in {"boss", "zhilian", "51job", "liepin"} for value in source_platforms):
+		if any(value not in PLATFORM_LABELS for value in source_platforms):
 			raise ValueError("source_platform 参数无效")
 		placeholders = ",".join("?" for _ in source_platforms)
 		conditions.append(f"COALESCE(source_platform, 'boss') IN ({placeholders})")
@@ -237,13 +240,12 @@ def _greeting_failure_reason(job: dict[str, Any]) -> str:
 
 def _row_values(job: dict[str, Any]) -> list[Any]:
 	platform = str(job.get("source_platform") or "boss").strip() or "boss"
-	platform_labels = {"boss": "BOSS 直聘", "zhilian": "智联招聘", "51job": "前程无忧", "liepin": "猎聘"}
 	city_code = str(job.get("source_city_code") or "").strip()
 	if not city_code and platform == "boss":
 		city_code = str(job.get("city_code") or "").strip() or (get_city_code(str(job.get("city") or "")) or "")
 	job = {
 		**job,
-		"source_platform_label": platform_labels.get(platform, platform),
+		"source_platform_label": PLATFORM_LABELS.get(platform, platform),
 		"platform_city_code": city_code,
 		"recruitment_type_label": {"campus": "校招", "experienced": "社招"}.get(
 			str(job.get("recruitment_type") or ""), "未识别"

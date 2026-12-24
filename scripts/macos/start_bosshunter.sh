@@ -63,15 +63,18 @@ fi
 # Locate Google Chrome. `open -na` is the documented launch path; BOSS_HUNTER_CHROME
 # can point to an alternative .app bundle or Chrome binary for non-standard setups.
 CHROME_APP="Google Chrome"
-if [ -n "${BOSS_HUNTER_CHROME:-}" ]; then
-	CHROME_APP="$BOSS_HUNTER_CHROME"
-	if [ ! -e "$CHROME_APP" ]; then
-		echo "[BossHunter] BOSS_HUNTER_CHROME does not exist: $CHROME_APP" >&2
+# --skip-chrome never launches Chrome, so it must not require Chrome to be installed.
+if [ "$SKIP_CHROME" -eq 0 ]; then
+	if [ -n "${BOSS_HUNTER_CHROME:-}" ]; then
+		CHROME_APP="$BOSS_HUNTER_CHROME"
+		if [ ! -e "$CHROME_APP" ]; then
+			echo "[BossHunter] BOSS_HUNTER_CHROME does not exist: $CHROME_APP" >&2
+			exit 1
+		fi
+	elif [ ! -d "/Applications/Google Chrome.app" ] && [ ! -d "$HOME/Applications/Google Chrome.app" ]; then
+		echo "[BossHunter] Could not find Google Chrome. Install Chrome or set BOSS_HUNTER_CHROME to the app path." >&2
 		exit 1
 	fi
-elif [ ! -d "/Applications/Google Chrome.app" ] && [ ! -d "$HOME/Applications/Google Chrome.app" ]; then
-	echo "[BossHunter] Could not find Google Chrome. Install Chrome or set BOSS_HUNTER_CHROME to the app path." >&2
-	exit 1
 fi
 
 launch_chrome() {
@@ -108,12 +111,18 @@ if [ "$SKIP_CHROME" -eq 0 ]; then
 fi
 
 echo "[BossHunter] Starting the Browser Runtime..."
-if ! "${RUNNER[@]}" "${RUNNER_PREFIX[@]}" connect; then
+# `bosshunter` on PATH needs no `-m bosshunter.main` prefix, so RUNNER_PREFIX
+# stays the empty array declared above. macOS ships bash 3.2, and `set -u`
+# treats an empty array expansion as an unbound variable there (fixed only in
+# bash 4.4), which aborted the launcher whenever a venv was activated. The
+# ${name[@]+...} form expands to nothing for the empty array and to the quoted
+# array otherwise, keeping space-containing interpreters intact on bash 4.4+.
+if ! "${RUNNER[@]}" ${RUNNER_PREFIX[@]+"${RUNNER_PREFIX[@]}"} connect; then
 	echo "[BossHunter] Warning: browser connection check failed with ${RUNNER[0]}; the workbench will still be opened." >&2
 fi
 
 echo "[BossHunter] Starting the local workbench..."
-cd "$REPO_ROOT" && nohup "${RUNNER[@]}" "${RUNNER_PREFIX[@]}" web --no-open >/dev/null 2>&1 &
+cd "$REPO_ROOT" && nohup "${RUNNER[@]}" ${RUNNER_PREFIX[@]+"${RUNNER_PREFIX[@]}"} web --no-open >/dev/null 2>&1 &
 
 WEB_READY=0
 for _ in $(seq 1 20); do

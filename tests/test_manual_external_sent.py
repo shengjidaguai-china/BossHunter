@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from bosshunter.collection.capabilities import PLATFORM_LABELS
 from bosshunter.db import (
     JobDeletionConfirmationError,
     JobManualSentConflictError,
@@ -73,26 +74,30 @@ def test_manual_sent_supports_liepin_jobs():
     ]
 
 
-def test_manual_sent_rejects_boss_and_does_not_partially_update_external_jobs():
+@pytest.mark.parametrize(
+    "platform",
+    sorted((PLATFORM_LABELS.keys() | {"unknown"}) - {"zhilian", "51job", "liepin", "yupao"}),
+)
+def test_manual_sent_rejects_unapproved_platforms_atomically(platform):
     with tempfile.TemporaryDirectory() as temporary:
         db = get_db(Path(temporary) / "jobs.db")
         try:
             insert_job(db, _job("external", "51job"))
-            insert_job(db, _job("boss", "boss"))
+            insert_job(db, _job("blocked", platform))
             with pytest.raises(JobManualSentConflictError) as captured:
-                mark_external_jobs_sent(db, ["external", "boss"], confirmed=True)
+                mark_external_jobs_sent(db, ["external", "blocked"], confirmed=True)
             statuses = {
                 row["id"]: row["status"]
-                for row in db.execute("SELECT id, status FROM jobs WHERE id IN ('external', 'boss')").fetchall()
+                for row in db.execute("SELECT id, status FROM jobs WHERE id IN ('external', 'blocked')").fetchall()
             }
         finally:
             db.close()
 
     assert captured.value.blocked == [{
-        "job_id": "boss",
-        "reasons": ["仅智联招聘、前程无忧和猎聘支持手动标记已发送"],
+        "job_id": "blocked",
+        "reasons": ["仅支持在外部招聘平台完成投递后手动标记已发送"],
     }]
-    assert statuses == {"boss": "pending", "external": "pending"}
+    assert statuses == {"blocked": "pending", "external": "pending"}
 
 
 def test_manual_sent_requires_explicit_confirmation():
