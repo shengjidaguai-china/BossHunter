@@ -762,6 +762,71 @@ class ResumePaginationTests(unittest.TestCase):
         self.assertIn("<strong>付费实践</strong>：不到一个月30人", html)
         self.assertNotIn("**", html)
 
+    def test_render_png_via_cdp_passes_resolved_absolute_path(self):
+        from bosshunter.ai.resume import _render_png_via_cdp
+
+        captured = {}
+
+        def fake_screenshot(_target, out_path, **_kw):
+            captured["path"] = out_path
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            original_cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                relative_out = Path("out/resume.png")
+                with (
+                    patch("bosshunter.ai.resume.new_tab", return_value="tab-png") as nt,
+                    patch("bosshunter.ai.resume.evaluate", return_value={"width": 800, "height": 1200, "endInside": True}),
+                    patch("bosshunter.ai.resume.screenshot", side_effect=fake_screenshot),
+                    patch("bosshunter.ai.resume._png_dimensions", return_value=(800, 1200)),
+                    patch("bosshunter.ai.resume.close_tab") as ct,
+                    patch("time.sleep"),
+                ):
+                    self.assertTrue(_render_png_via_cdp("<html></html>", relative_out))
+                self.assertEqual(captured["path"], (Path(tmp) / relative_out).resolve())
+                self.assertTrue(captured["path"].is_absolute())
+                self.assertTrue(nt.call_args.args[0].startswith("file:///"))
+                self.assertFalse(nt.call_args.args[0].startswith("file:////"))
+                ct.assert_called_once_with("tab-png")
+            finally:
+                os.chdir(original_cwd)
+
+    def test_render_pdf_via_cdp_uses_encoded_unique_file_uri(self):
+        from bosshunter.ai.resume import _render_pdf_via_cdp
+
+        opened_urls = []
+
+        def fake_new_tab(url, background=True):
+            opened_urls.append(url)
+            return "tab-pdf"
+
+        def fake_print_pdf(_target, out_path):
+            out_path.write_bytes(b"%PDF-1.4\n")
+            return True
+
+        with tempfile.TemporaryDirectory(prefix="resume dir #1 ") as tmp:
+            out_path = Path(tmp) / "resume.pdf"
+            with (
+                patch("tempfile.gettempdir", return_value=tmp),
+                patch("bosshunter.ai.resume.new_tab", side_effect=fake_new_tab),
+                patch("bosshunter.ai.resume.wait_for_load", return_value=True),
+                patch("bosshunter.ai.resume._balance_pdf_pages"),
+                patch("bosshunter.ai.resume.print_pdf", side_effect=fake_print_pdf),
+                patch("bosshunter.ai.resume.close_tab"),
+            ):
+                self.assertTrue(_render_pdf_via_cdp("<html></html>", out_path))
+                self.assertTrue(_render_pdf_via_cdp("<html></html>", out_path))
+
+        self.assertEqual(len(opened_urls), 2)
+        for url in opened_urls:
+            self.assertTrue(url.startswith("file:///"))
+            self.assertFalse(url.startswith("file:////"))
+            self.assertIn("%23", url)
+            self.assertIn("%20", url)
+        self.assertNotEqual(opened_urls[0], opened_urls[1])
+
 
 if __name__ == "__main__":
     unittest.main()

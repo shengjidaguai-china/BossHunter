@@ -64,10 +64,11 @@ export default function ConfigPage() {
   const { config, schema, loading, saving, dirty, error, message, updateConfig, saveConfig, resetConfig } = useConfig()
   const windowError = config ? sendWindowsError(config.throttle?.send_windows ?? ['09:00-16:00']) : null
   const requestedSection = new URLSearchParams(window.location.search).get('section')
+  const sectionAlias = requestedSection === 'throttle' ? 'collection' : requestedSection
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(() => ({
     profile: true,
     search: true,
-    ...(requestedSection ? { [requestedSection]: true } : {}),
+    ...(sectionAlias ? { [sectionAlias]: true } : {}),
   }))
   const [aiTest, setAiTest] = useState<{ testing: boolean; ok?: boolean; message?: string }>({ testing: false })
   const [localAiBusy, setLocalAiBusy] = useState(false)

@@ -286,3 +286,22 @@ it('points the guide at the platform switch when no search platform is enabled',
   expect(document.querySelector('[data-tour="search-keywords"]')?.contains(bossSwitch)).toBe(true)
   expect(document.querySelector('[data-tour="search-city"]')?.contains(bossSwitch)).toBe(true)
 })
+
+it('expands anti-monitoring section when navigated with ?section=throttle', async () => {
+  const originalUrl = window.location.href
+  window.history.replaceState({}, '', '/config?section=throttle')
+  try {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      const body = url === '/api/config'
+        ? { throttle: { daily_limit: 25 } }
+        : url.startsWith('/api/cities') ? { cities: [] } : {}
+      return new Response(JSON.stringify(body), { status: 200 })
+    }))
+    render(<ConfigPage />)
+    expect(await screen.findByText('每日发送上限')).toBeTruthy()
+    expect((screen.getByDisplayValue('25') as HTMLInputElement).value).toBe('25')
+  } finally {
+    window.history.replaceState({}, '', originalUrl)
+  }
+})
