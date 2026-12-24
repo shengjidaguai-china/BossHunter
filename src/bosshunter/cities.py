@@ -15,6 +15,7 @@ import httpx
 
 CITY_SOURCE_URL = "https://www.zhipin.com/wapi/zpCommon/data/cityGroup.json"
 _BUNDLED_SNAPSHOT = Path(__file__).parent / "data" / "boss_cities.json"
+_NATIONAL_CITY = {"name": "全国", "code": "100010000", "first_char": "Q", "hot": True}
 _REQUIRED_CITY_CODES = {
 	"北京": "101010100",
 	"上海": "101020100",
@@ -129,6 +130,20 @@ def _cache_path(base_dir: Path | str | None = None, cache_path: Path | str | Non
 	return (Path(base_dir) if base_dir is not None else Path.cwd()) / "data" / "cities.cache.json"
 
 
+def _ensure_national_city(snapshot: dict[str, Any]) -> dict[str, Any]:
+	"""BOSS 全国搜索编码不在官方城市接口返回中，读取和刷新快照时均保留该选项。"""
+	cities = snapshot.get("cities")
+	if not isinstance(cities, list):
+		return snapshot
+	if any(item.get("name") == _NATIONAL_CITY["name"] or item.get("code") == _NATIONAL_CITY["code"] for item in cities):
+		return snapshot
+	snapshot["cities"] = sorted(
+		[*cities, dict(_NATIONAL_CITY)],
+		key=lambda item: (not item["hot"], item["first_char"], item["name"]),
+	)
+	return snapshot
+
+
 def load_city_snapshot(
 	base_dir: Path | str | None = None,
 	*,
@@ -137,11 +152,13 @@ def load_city_snapshot(
 	"""Load a valid user cache, otherwise the bundled snapshot, without network."""
 	cache = _read_snapshot(_cache_path(base_dir, cache_path))
 	if cache:
+		_ensure_national_city(cache)
 		cache["source"] = "cache"
 		return cache
 	bundled = _read_snapshot(_BUNDLED_SNAPSHOT)
 	if not bundled:
 		raise RuntimeError("内置城市快照不可用")
+	_ensure_national_city(bundled)
 	bundled["source"] = "bundled"
 	return bundled
 
@@ -230,6 +247,7 @@ def refresh_city_cache(
 		raise
 	except (httpx.HTTPError, OSError, ValueError, TypeError) as exc:
 		raise CityRefreshError("城市列表刷新失败，继续使用本地城市列表") from exc
+	_ensure_national_city(snapshot)
 	_atomic_write(path, snapshot)
 	snapshot["source"] = "cache"
 	return snapshot
