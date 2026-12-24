@@ -18,9 +18,12 @@ class ScraperBackgroundTests(unittest.TestCase):
     def test_legacy_activity_filter_waits_for_detail_and_counts_skips(self):
         db = MagicMock()
         inserted_ids = []
-        config = {"profile": {"hr_active_within_days": 3, "hr_active_keep_unknown": False}}
+        config = {"profile": {"hr_active_max_days": 3, "hr_active_keep_unknown": False}}
 
         def collect(_request, hooks):
+            tracker = MagicMock()
+            tracker.elapsed_ms.return_value = 12
+            hooks.on_city_start("北京", tracker)
             for source_id, activity in (("stale", "近7天活跃"), ("unknown", ""), ("recent", "今日活跃")):
                 candidate = JobCandidate(platform="boss", source_job_id=source_id, title="Engineer", company="Example")
                 # List cards have no activity: they must still reach the detail callback.
@@ -32,7 +35,7 @@ class ScraperBackgroundTests(unittest.TestCase):
         with patch("bosshunter.scraper.jobs.get_db", return_value=db), \
              patch("bosshunter.scraper.jobs.job_exists", return_value=False), \
              patch("bosshunter.scraper.jobs.BossCollector") as collector, \
-             patch("bosshunter.scraper.jobs.insert_job", side_effect=lambda _, job: inserted_ids.append(job["id"])):
+             patch("bosshunter.scraper.jobs.insert_job", side_effect=lambda _, job, *, rules: inserted_ids.append(job["id"])):
             collector.return_value.collect.side_effect = collect
             count = scrape_jobs(config, ["Engineer"])
         self.assertEqual(count, 1)
