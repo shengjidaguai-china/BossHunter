@@ -2114,7 +2114,17 @@ def api_workbench_deliver():
 				return _json_response(queued_payload)
 
 			if waiting_task:
-				waiting_task.context["confirmed_job_ids"] = job_ids
+				# Merge instead of overwrite: a second confirmation landing
+				# before the waiting task wakes must not drop the first
+				# batch, whose jobs are already marked approved above.
+				existing_ids = [
+					str(job_id)
+					for job_id in waiting_task.context.get("confirmed_job_ids") or []
+					if str(job_id)
+				]
+				waiting_task.context["confirmed_job_ids"] = list(
+					dict.fromkeys([*existing_ids, *job_ids])
+				)
 				waiting_task.context["delivery_requested"] = True
 				confirmation_event = waiting_task.context.get("confirmation_event")
 				if isinstance(confirmation_event, Event):
