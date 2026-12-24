@@ -179,6 +179,24 @@ def _restrict_agent_to_local_requests():
 		)
 
 
+@app.hook("after_request")
+def _set_clickjacking_headers():
+	"""Block cross-origin framing while keeping the same-origin PDF preview.
+
+	SAMEORIGIN / frame-ancestors 'self' (not DENY / 'none') so the frontend
+	can still embed its own resume PDF in an iframe. The CSP carries only
+	this directive; any policy a route already set is preserved.
+	"""
+	response.set_header("X-Frame-Options", "SAMEORIGIN")
+	csp = response.get_header("Content-Security-Policy")
+	if csp is None:
+		response.set_header("Content-Security-Policy", "frame-ancestors 'self'")
+	elif "frame-ancestors" not in csp:
+		response.set_header(
+			"Content-Security-Policy", f"{csp.rstrip('; ')}; frame-ancestors 'self'"
+		)
+
+
 class ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
 	"""Handle Chrome preconnect sockets without blocking other requests."""
 
@@ -3649,6 +3667,9 @@ def error404(error):
 
 @app.error(500)
 def error500(error):
+	# Bottle builds this HTTPError after after_request ran and overwrites
+	# response headers, so re-apply the clickjacking headers here.
+	_set_clickjacking_headers()
 	response.content_type = "application/json; charset=utf-8"
 	return json.dumps({"error": str(error.body)}, ensure_ascii=False)
 
