@@ -205,6 +205,17 @@ class FontFetchGuardTest(TestCase):
             "https://2130706433/font.woff2",
             "https://0x7f000001/font.woff2",
             "https://0177.0.0.1/font.woff2",
+            # IDNA/UTS46 folding must not smuggle loopback past the check:
+            # full-width digits, U+3002 dots and full-width localhost all
+            # normalize to 127.0.0.1/localhost inside httpx.
+            "https://１２７.0.0.1/font.woff2",
+            "https://127。0。0。1/font.woff2",
+            "https://ｌｏｃａｌｈｏｓｔ/font.woff2",
+            "https://%31%32%37.0.0.1/font.woff2",
+            "https://printer.local/font.woff2",
+            # Transition prefixes embedding a private IPv4 address.
+            "https://[64:ff9b::7f00:1]/font.woff2",
+            "https://[2002:7f00:1::]/font.woff2",
             "https:///font.woff2",
             "",
         ]

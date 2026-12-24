@@ -8,7 +8,7 @@ import random
 import re
 import socket
 import time
-from ipaddress import ip_address
+from ipaddress import IPv6Address, IPv6Network, ip_address
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
@@ -110,7 +110,13 @@ def _is_public_https_url(url: str) -> bool:
         return False
     if parsed.scheme.lower() != "https" or not host:
         return False
-    if host == "localhost" or host.endswith(".localhost"):
+    # Reject non-ASCII and percent-encoded hosts outright: httpx applies
+    # UTS46/IDNA normalization, so e.g. full-width digits or U+3002 dots
+    # would be folded back to "127.0.0.1"/"localhost" after this check.
+    # Real CDN font hosts are plain ASCII, and failure degrades gracefully.
+    if not host.isascii() or "%" in host:
+        return False
+    if host == "localhost" or host.endswith((".localhost", ".local")):
         return False
     try:
         address = ip_address(host)
@@ -124,6 +130,19 @@ def _is_public_https_url(url: str) -> bool:
     mapped = getattr(address, "ipv4_mapped", None)
     if mapped is not None:
         address = mapped
+    # Transition prefixes embed an IPv4 address (NAT64/6to4/Teredo) and some
+    # report is_global even when the embedded address is private; a font CDN
+    # is never reached via a literal transition address, so reject them.
+    if isinstance(address, IPv6Address) and any(
+        address in network
+        for network in (
+            IPv6Network("64:ff9b::/96"),
+            IPv6Network("64:ff9b:1::/48"),
+            IPv6Network("2002::/16"),
+            IPv6Network("2001::/32"),
+        )
+    ):
+        return False
     return address.is_global and not address.is_multicast
 
 
@@ -139,7 +158,9 @@ def _fetch_font_asset(url: str, max_bytes: int) -> bytes | None:
     if not _is_public_https_url(url):
         return None
     try:
-        with httpx.stream("GET", url, timeout=10, trust_env=False, headers=_FONT_FETCH_HEADERS) as response:
+        with httpx.stream(
+            "GET", url, timeout=10, trust_env=False, follow_redirects=False, headers=_FONT_FETCH_HEADERS
+        ) as response:
             if response.status_code != 200:
                 return None
             body = bytearray()
