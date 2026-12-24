@@ -25,6 +25,16 @@ class RiskTest(unittest.TestCase):
         for statement in ("DELETE FROM jobs", "ALTER TABLE jobs ADD COLUMN name TEXT", "DROP TABLE jobs"):
             self.assertTrue(risky(review.DB, sql, sql.replace("SELECT count(*) FROM jobs", statement)))
 
+    def test_unknown_queries_are_not_treated_as_reports(self):
+        before = 'def get_stats(conn, query):\n    return conn.execute("SELECT 1").fetchone()\n'
+        self.assertTrue(risky(review.DB, before, before.replace('"SELECT 1"', 'query')))
+        self.assertTrue(risky(review.DB, before, before.replace("SELECT 1", "VACUUM")))
+
+    def test_edit_to_indirect_sql_is_unclassified(self):
+        before = 'def get_stats(conn):\n    sql = "SELECT 1"\n    return conn.execute(sql).fetchone()\n'
+        for change in ("VACUUM", "other_sql"):
+            self.assertTrue(risky(review.DB, before, before.replace("SELECT 1", change)))
+
     def test_migrations_and_writes_are_sensitive_even_on_removal(self):
         before = "def _migrate(conn):\n    validate(conn)\n    return 1\n"
         self.assertTrue(risky(review.DB, before, before.replace("    validate(conn)\n", "")))
@@ -55,6 +65,43 @@ class RiskTest(unittest.TestCase):
         msg = 'def check_browser_connection():\n    message = "ok"\n'
         self.assertTrue(risky(review.PREFLIGHT, msg, msg.replace('"ok"', 'start_task()')))
         self.assertTrue(risky(review.PREFLIGHT, msg, msg + "    return True\n"))
+
+    def test_feedback_cannot_remove_or_move_preflight(self):
+        call = "await runPreflight(preflightMode)\n"
+        start = "startTask()\n"
+        self.assertTrue(risky(review.DASHBOARD, call + start, start))
+        self.assertTrue(risky(review.DASHBOARD, call + start, start + call))
+        self.assertTrue(risky(review.DASHBOARD, call + start, call + call + start))
+
+    def test_retry_must_keep_the_save_and_raise_on_final_failure(self):
+        original = """def _write_yaml_atomic():
+    os.replace(temporary_path, path)
+    temporary_path = None
+"""
+        retry = """def _write_yaml_atomic():
+    for attempt in range(6):
+        try:
+            os.replace(temporary_path, path)
+            temporary_path = None
+            break
+        except PermissionError:
+            if attempt == 5:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+"""
+        self.assertFalse(risky(review.CONFIG, original, retry))
+        for change in ("range(0)", "range(3)"):
+            self.assertTrue(risky(review.CONFIG, retry, retry.replace("range(6)", change)))
+        self.assertTrue(risky(review.CONFIG, retry, retry.replace("raise", "break")))
+        self.assertTrue(risky(review.CONFIG, retry, retry.replace("time.sleep(0.05 * (attempt + 1))", "break")))
+        self.assertTrue(risky(review.CONFIG, original, original.replace("os.replace(temporary_path, path)", "")))
+
+    def test_config_read_must_be_preserved(self):
+        direct = "def _load_yaml_mapping(f):\n    content = yaml.safe_load(f) or {}\n    return content\n"
+        buffered = direct.replace("content = yaml.safe_load(f)", "text = f.read()\n    content = yaml.safe_load(text)")
+        self.assertFalse(risky(review.CONFIG, direct, buffered))
+        self.assertTrue(risky(review.CONFIG, buffered, buffered.replace("text = f.read()", "")))
+        self.assertTrue(risky(review.CONFIG, direct, direct.replace("content = yaml.safe_load(f) or {}", "")))
 
     def test_config_literals_only(self):
         old = 'CITY_CODES = {\n    "X": "1000",\n}\n'
@@ -108,6 +155,25 @@ class ReviewTest(unittest.TestCase):
             with patch.object(review, "clean_sync", return_value=clean) as sync:
                 self.assertEqual(review.eligible(self.pr, "new", self.pool), expected)
                 sync.assert_called_once_with("change", "base")
+
+    def test_missing_pr_author_stops_counting(self):
+        self.pr["author"] = None
+        with self.assertRaisesRegex(ValueError, "无法确认 PR 作者"):
+            review.eligible(self.pr, "new", self.pool)
+
+    def test_unlinked_author_warns_except_for_clean_sync(self):
+        commit = self.pr["commits"]["nodes"][0]["commit"]
+        commit["authors"] = connection({"user": None}, {"user": {"login": "two"}})
+        for clean in (False, True):
+            with patch.object(review, "clean_sync", return_value=clean), patch("builtins.print") as log:
+                votes = review.eligible(self.pr, "new", self.pool)
+                if clean:
+                    self.assertEqual(votes, {"one", "two"})
+                    log.assert_not_called()
+                else:
+                    self.assertEqual(votes, {"one"})
+                    self.assertIn("::warning::", log.call_args.args[0])
+                    self.assertIn("change", log.call_args.args[0])
 
     def test_stale_or_incomplete_data(self):
         with self.assertRaises(ValueError):

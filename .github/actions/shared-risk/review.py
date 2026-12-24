@@ -22,7 +22,7 @@ SENSITIVE = re.compile(
     r"credential|api[_-]?key|password|secret|token|local_cli|bearer|cookie|resume|upload|export|"
     r"authorization|base_url|throttle|send|cooldown|confirm|deliver|quota|rate_limit|retry_task|"
     r"fetch\s*\(|requests\.|urlopen|subprocess|\b(?:exec|eval|__import__|print|open)\s*\(|"
-    r"\b(?:alter|drop|delete|truncate|update|insert|replace|attach|pragma|create)\b|"
+    r"\b(?:alter|drop|delete|truncate|update|insert|replace|attach|detach|vacuum|reindex|pragma|create)\b|"
     r"\b(?:executescript|executemany|commit|rollback)\s*\(|"
     r"密钥|凭据|验证码|永久删除|批量删除|自动发送|确认投递|附件|简历", re.I,
 )
@@ -40,9 +40,9 @@ def git(*args):
     return subprocess.check_output(["git", *args]).decode("utf-8")
 
 
-def scopes(source):
+def scopes(tree):
     result = {}
-    for node in ast.parse(source).body:
+    for node in tree.body:
         if isinstance(node, ast.FunctionDef):
             name = node.name
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
@@ -67,7 +67,7 @@ def ordinary(path, scope, line):
             return True
         return (re.fullmatch(r"setNotice\(.*\);?", text) is not None
                 and not re.search(r"\w+\s*\(|=>|;.+|(?<![=])=(?!=)|\+\+|--", text[len("setNotice("):]))
-    if text.startswith("#") and path != DB:
+    if text.startswith("#"):
         return True
     # Atomic file replacement is not SQL REPLACE. Only allow the original destination.
     if path == CONFIG and scope == "_write_yaml_atomic" and text == "os.replace(temporary_path, path)":
@@ -110,12 +110,92 @@ def ordinary(path, scope, line):
     return False
 
 
+def dashboard_flow(source):
+    # Changing the feedback text or capturing a result must not move or remove a check.
+    flow = []
+    for line in source.splitlines():
+        text = line.strip()
+        if not text or re.fullmatch(r"setNotice\(.*\);?", text):
+            continue
+        if PREFLIGHT_CALL.fullmatch(text):
+            line = line[:len(line) - len(line.lstrip())] + "await runPreflight(preflightMode)"
+        flow.append(line)
+    return flow
+
+
+def config_operations(tree):
+    """Preserve reads and atomic saves, including the final failure of any retry loop."""
+    operations = []
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        if fn.name == "_load_yaml_mapping":
+            calls = [ast.unparse(n) for n in ast.walk(fn) if isinstance(n, ast.Call)]
+            if "yaml.safe_load(text)" in calls and "f.read()" not in calls:
+                raise ValueError("Missing configuration read")
+            operations.extend("read" for c in calls if c.startswith("yaml.safe_load("))
+        if fn.name != "_write_yaml_atomic":
+            continue
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "os.replace":
+                operations.append(ast.unparse(node))
+            if not isinstance(node, ast.For) or ast.unparse(node.target) != "attempt":
+                continue
+            limit = re.fullmatch(r"range\(([1-9]\d?)\)", ast.unparse(node.iter))
+            if not limit or len(node.body) != 1 or not isinstance(node.body[0], ast.Try):
+                raise ValueError("Unrecognized retry loop")
+            attempt = node.body[0]
+            if [ast.unparse(stmt) for stmt in attempt.body] != [
+                "os.replace(temporary_path, path)", "temporary_path = None", "break"
+            ] or len(attempt.handlers) != 1:
+                raise ValueError("Changed atomic save")
+            handler = attempt.handlers[0].body
+            if (len(handler) != 2 or not isinstance(handler[0], ast.If) or handler[0].orelse
+                    or not ast.unparse(handler[1]).startswith("time.sleep(")
+                    or not ast.unparse(handler[0].test).endswith(f"attempt == {int(limit[1]) - 1}")
+                    or [ast.unparse(stmt) for stmt in handler[0].body] != ["raise"]):
+                raise ValueError("Final failure must be raised")
+    return operations
+
+
+def report_scopes(tree):
+    """Only allow changes within direct, literal reporting queries, not SQL variables."""
+    result = {}
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef) or fn.name not in READ_ONLY:
+            continue
+        for node in ast.walk(fn):
+            if not isinstance(node, ast.Call) or ast.unparse(node.func) != "conn.execute":
+                continue
+            sql = node.args[0] if node.args else None
+            if (isinstance(sql, ast.Constant) and isinstance(sql.value, str)
+                    and re.match(r"\s*SELECT\b", sql.value, re.I)
+                    and ";" not in sql.value.strip().removesuffix(";")
+                    and not SENSITIVE.search(sql.value)):
+                result.update(dict.fromkeys(range(node.lineno, node.end_lineno + 1), fn.name))
+        # A conditional containing only these reports may move with its queries.
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.If) and not node.orelse and isinstance(node.test, ast.Name)
+                    and all(isinstance(stmt, ast.Assign) and stmt.lineno in result for stmt in node.body)):
+                result[node.lineno] = fn.name
+    return result
+
+
 def needs_two(path, before, after, patch):
     """Inspect deleted lines in their original scope as well as added lines in the new scope."""
     if not before or not after or "\x00" in before + after:
         return True
     try:
-        old, new = ({}, {}) if path == DASHBOARD else (scopes(before), scopes(after))
+        if path == DASHBOARD:
+            if dashboard_flow(before) != dashboard_flow(after):
+                return True
+            old, new = {}, {}
+        else:
+            left, right = ast.parse(before), ast.parse(after)
+            if path == CONFIG and config_operations(left) != config_operations(right):
+                return True
+            classify = report_scopes if path == DB else scopes
+            old, new = classify(left), classify(right)
     except (SyntaxError, ValueError, RecursionError):
         return True
     hunks = re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", patch, re.M)
@@ -175,12 +255,26 @@ def eligible(pr, head, maintainers):
         if r["state"] == "APPROVED" and r["author"] and r["author"]["__typename"] == "User"
         and r["commit"] and r["commit"]["oid"] == head
     }
-    reviewers = approvals.intersection(maintainers) - {pr["author"]["login"]}
+    author = (pr["author"] or {}).get("login")
+    if not author:
+        raise ValueError("无法确认 PR 作者，暂停计票。请先核对作者身份。")
+    reviewers = approvals.intersection(maintainers) - {author}
+    unknown = []
     for item in nodes(pr["commits"]):
         commit = item["commit"]
-        authors = {a["user"]["login"] for a in nodes(commit["authors"]) if a["user"]}
-        if authors & reviewers and not clean_sync(commit["oid"], pr["baseRef"]["target"]["oid"]):
-            reviewers -= authors
+        actors = nodes(commit["authors"])
+        authors = {a["user"]["login"] for a in actors if a["user"]}
+        unlinked = not actors or any(not a["user"] for a in actors)
+        if not unlinked and authors.isdisjoint(reviewers):
+            continue
+        if clean_sync(commit["oid"], pr["baseRef"]["target"]["oid"]):
+            continue
+        reviewers -= authors
+        if unlinked:
+            unknown.append(commit["oid"][:8])
+    if unknown:
+        print("::warning::以下提交存在未关联账号的作者，合并人须人工核对其与批准人无重合。提交为 "
+              + ", ".join(unknown))
     return reviewers
 
 
@@ -232,7 +326,7 @@ def main():
         raise ValueError("Base changed. Sync with main before review.")
     tip = current["baseRef"]["target"]["oid"]
     reviewers = eligible(current, head, roster(git("show", f"{tip}:MAINTAINERS.md")))
-    print(f"当前提交独立批准人数 {len(reviewers)}/2。合并前仍需核对安全检查记录及参与编写者。")
+    print(f"当前提交按已关联账号计票 {len(reviewers)}/2。合并前仍需核对安全检查记录及参与编写者。")
     if len(reviewers) < 2:
         print("::error::请由两名未参与编写的正式维护者批准当前提交。提交或撤销审核后会重新检查。")
         return 1
@@ -240,4 +334,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except ValueError as exc:
+        print(f"::error::{exc}")
+        sys.exit(1)
