@@ -370,18 +370,22 @@ class LiepinCollector:
                 target_id = self.browser.new_tab(initial_url, background=True)
                 if not target_id:
                     return PlatformCollectionResult(self.platform, "failed", "browser_disconnected", "无法打开猎聘搜索页")
-                if not self._navigate(hooks, target_id, search_url, "猎聘搜索页"):
-                    return PlatformCollectionResult(self.platform, "failed", "browser_disconnected", "猎聘搜索页导航失败")
                 try:
+                    if not self._navigate(hooks, target_id, search_url, "猎聘搜索页"):
+                        if hooks.stop_event is not None and hooks.stop_event.is_set():
+                            return PlatformCollectionResult(self.platform, "stopped", "user_stopped", "用户已停止")
+                        return PlatformCollectionResult(self.platform, "failed", "browser_disconnected", "猎聘搜索页导航失败")
                     for page in range(start_page, request.max_pages + 1):
                         if hooks.stop_event is not None and hooks.stop_event.is_set():
                             return PlatformCollectionResult(self.platform, "stopped", "user_stopped", "用户已停止")
-                        if page > 1:
+                        if page > start_page:
                             detail_req = self.uniform(*self.page_delay_range)
                             hooks.on_event(phase="pacing", keyword=keyword, city=city, page=page, message=f"翻页安全间隔 {detail_req:.1f} 秒")
                             if self._wait(hooks, detail_req):
                                 return PlatformCollectionResult(self.platform, "stopped", "user_stopped", "用户已停止")
                             if not self._navigate(hooks, target_id, self.build_search_url(request, city, keyword, page=page), "猎聘翻页"):
+                                if hooks.stop_event is not None and hooks.stop_event.is_set():
+                                    return PlatformCollectionResult(self.platform, "stopped", "user_stopped", "用户已停止")
                                 return PlatformCollectionResult(self.platform, "failed", "browser_disconnected", "猎聘翻页导航失败")
                         hooks.on_event(phase="loading_list", keyword=keyword, city=city, page=page)
                         self.browser.wait_for_load(target_id, timeout=15)
