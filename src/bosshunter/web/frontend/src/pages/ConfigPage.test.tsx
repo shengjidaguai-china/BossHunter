@@ -301,6 +301,8 @@ it('saves independent platform safety limits and defaults, blocking invalid valu
   vi.stubGlobal('fetch', fetchMock)
   const page = render(<ConfigPage />)
   fireEvent.click(await screen.findByRole('button', { name: '安全设置' }))
+  // Avoid traversing the entire accessibility tree for every invalid edit.
+  const saveButton = screen.getByRole('button', { name: '保存' }) as HTMLButtonElement
   const fields = ['单日搜索页上限', '单日详情页上限', '单日页面访问总上限', '单日投递上限']
   for (const [p, platform] of ['智联招聘', '前程无忧', '猎聘'].entries()) {
     for (const [i, field] of fields.entries()) {
@@ -308,13 +310,14 @@ it('saves independent platform safety limits and defaults, blocking invalid valu
       expect(input.value).toBe(String(p === 0 && i === 3 ? 7 : [20, 50, 80, 10][i]))
       for (const value of ['', '0', '-1', '1.5']) {
         fireEvent.change(input, { target: { value } })
-        expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true)
+        expect(saveButton.isConnected).toBe(true)
+        expect(saveButton.disabled).toBe(true)
       }
       fireEvent.change(input, { target: { value: String(21 + p + i) } })
     }
   }
   expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
-  fireEvent.click(screen.getByRole('button', { name: '保存' }))
+  fireEvent.click(saveButton)
   await screen.findByText('配置已保存')
   for (const [i, platform] of ['zhilian', '51job', 'liepin'].entries()) {
     expect(saved.platforms[platform].safety).toMatchObject({ daily_search_page_limit: 21 + i, daily_detail_page_limit: 22 + i, daily_platform_page_limit: 23 + i, daily_delivery_limit: 24 + i })
