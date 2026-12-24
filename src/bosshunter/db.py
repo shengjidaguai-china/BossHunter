@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from bosshunter.collection.capabilities import PLATFORM_LABELS
+from bosshunter.employment import BOSS_INTERNSHIP_CARD
 from bosshunter.outsourcing import (
     OUTSOURCING_COMPANIES,
     OUTSOURCING_KEYWORDS_HARD,
@@ -27,7 +29,9 @@ MANUAL_STATUS_PROTECTED = {"sent", "replied", "resume_sent", "needs_resume", "fo
 DELETION_PROTECTED_HISTORY_ACTIONS = {
     "sent", "manual_sent", "replied", "resume_sent", "needs_resume", "follow_up_sent", "reply_pending", "auto_replied",
 }
-EXTERNAL_MANUAL_SEND_PLATFORMS = {"zhilian", "51job", "liepin"}
+EXTERNAL_PLATFORM_LABELS = {code: label for code, label in PLATFORM_LABELS.items() if code != "boss"}
+# A display label alone must never grant permission to change delivery status.
+EXTERNAL_MANUAL_SEND_PLATFORMS = frozenset({"zhilian", "51job", "liepin", "yupao"})
 
 
 def _default_outsourcing_rules() -> Rules:
@@ -173,6 +177,7 @@ def _init_tables(conn: sqlite3.Connection) -> None:
     _migrate_v1_5(conn)
     _migrate_outsourcing(conn)
     _migrate_platform_access_events(conn)
+    _migrate_employment_source(conn)
     _init_scoring_runs(conn)
     _init_collection_runs(conn)
     _init_collect_progress(conn)
@@ -300,10 +305,15 @@ def _history_protection_reasons(conn: sqlite3.Connection, job_id: str) -> list[s
     return ["历史中存在发送或回复证据"] if actions & DELETION_PROTECTED_HISTORY_ACTIONS else []
 
 
-def _scoring_run_conflicts(conn: sqlite3.Connection, job_ids: set[str]) -> list[dict[str, Any]]:
+def _scoring_run_conflicts(
+    conn: sqlite3.Connection, job_ids: set[str], *, include_paused: bool = True
+) -> list[dict[str, Any]]:
     conflicts: list[dict[str, Any]] = []
+    statuses = ('pending', 'running', 'stopping', 'paused') if include_paused else ('pending', 'running', 'stopping')
+    placeholders = ','.join('?' for _ in statuses)
     rows = conn.execute(
-        "SELECT id, status, remaining_job_ids_json FROM scoring_runs WHERE status IN ('running', 'paused')"
+        f"SELECT id, status, remaining_job_ids_json FROM scoring_runs WHERE status IN ({placeholders})",
+        statuses,
     ).fetchall()
     for row in rows:
         try:
@@ -330,7 +340,8 @@ def soft_delete_jobs(
     if confirmed is not True:
         raise JobDeletionConfirmationError("移入回收站需要 confirmed=true")
     ids = _normalize_job_ids(job_ids, required=True)
-    run_conflicts = _scoring_run_conflicts(conn, set(ids))
+    # Paused runs have no writer; resume reselects jobs and skips recycled records.
+    run_conflicts = _scoring_run_conflicts(conn, set(ids), include_paused=False)
     if run_conflicts:
         raise JobDeletionConflictError("岗位仍被评分任务引用，请先结束该评分任务", blocked=run_conflicts)
     rows = _job_rows_by_ids(conn, ids)
@@ -405,7 +416,7 @@ def mark_external_jobs_sent(conn: sqlite3.Connection, job_ids: Any, *, confirmed
         if row.get("deleted_at") is not None:
             reasons.append("岗位已进入回收站")
         if platform not in EXTERNAL_MANUAL_SEND_PLATFORMS:
-            reasons.append("仅智联招聘、前程无忧和猎聘支持手动标记已发送")
+            reasons.append("仅支持在外部招聘平台完成投递后手动标记已发送")
         if reasons:
             blocked.append({"job_id": job_id, "reasons": reasons})
         elif str(row.get("status") or "") in completed_statuses:
@@ -415,12 +426,11 @@ def mark_external_jobs_sent(conn: sqlite3.Connection, job_ids: Any, *, confirmed
     if blocked:
         raise JobManualSentConflictError("存在不允许手动标记的岗位，批量操作已整体拒绝", blocked=blocked)
 
-    platform_labels = {"zhilian": "智联招聘", "51job": "前程无忧", "liepin": "猎聘"}
     with conn:
         for row in pending_rows:
             job_id = str(row["id"])
             platform = str(row.get("source_platform") or "")
-            platform_label = platform_labels.get(platform, platform)
+            platform_label = EXTERNAL_PLATFORM_LABELS.get(platform, platform)
             detail = f"用户在{platform_label}完成投递后手动标记"
             conn.execute(
                 "UPDATE jobs SET status = 'sent', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL",
@@ -520,6 +530,12 @@ def insert_job_if_new(
         "source_job_id": str(job.get("source_job_id") or "") or None,
         "source_keyword": job.get("source_keyword", ""),
         "source_city_code": job.get("source_city_code", ""),
+        "employment_source": (
+            BOSS_INTERNSHIP_CARD
+            if str(job.get("source_platform") or "boss") == "boss"
+            and job.get("employment_source") == BOSS_INTERNSHIP_CARD
+            else None
+        ),
     }
     os_columns = compute_outsourcing_columns(values, rules or _default_outsourcing_rules())
     values.update({
@@ -535,13 +551,13 @@ def insert_job_if_new(
         INSERT OR IGNORE INTO jobs (
             id, title, company, salary, city, experience, education, recruitment_type, jd,
             hr_name, hr_title, hr_active, company_size, company_industry, url,
-            source_platform, source_job_id, source_keyword, source_city_code,
+            source_platform, source_job_id, source_keyword, source_city_code, employment_source,
             outsourcing_level, outsourcing_confirmed, outsourcing_matches,
             outsourcing_layers, outsourcing_updated_at, outsourcing_rules_version
         ) VALUES (
             :id, :title, :company, :salary, :city, :experience, :education, :recruitment_type, :jd,
             :hr_name, :hr_title, :hr_active, :company_size, :company_industry, :url,
-            :source_platform, :source_job_id, :source_keyword, :source_city_code,
+            :source_platform, :source_job_id, :source_keyword, :source_city_code, :employment_source,
             :outsourcing_level, :outsourcing_confirmed, :outsourcing_matches,
             :outsourcing_layers, :outsourcing_updated_at, :outsourcing_rules_version
         )
@@ -951,32 +967,33 @@ def update_job_status(conn: sqlite3.Connection, job_id: str, status: str) -> Non
 
 
 def update_jobs_manual_status(conn: sqlite3.Connection, job_ids: Any, status: str) -> dict[str, Any]:
-    """Apply a safe, user-selected status to active jobs and record history."""
+    """Update active jobs atomically, preserving concurrent send/reply changes."""
     ids = _normalize_job_ids(job_ids, required=True)
     target = str(status or "").strip()
     if target not in MANUAL_STATUS_TARGETS:
         raise ValueError("不支持的手动岗位状态")
-    rows = _job_rows_by_ids(conn, ids)
-    by_id = {str(row["id"]): row for row in rows}
-    not_found = [job_id for job_id in ids if job_id not in by_id]
-    blocked = []
-    for job_id in ids:
-        row = by_id.get(job_id)
-        if row is None:
-            continue
-        current = str(row.get("status") or "")
-        if current in MANUAL_STATUS_PROTECTED:
-            blocked.append({"job_id": job_id, "reasons": ["已发送或已有回复记录的岗位不可手动回退"]})
-    if not_found or blocked:
-        raise ValueError("存在不能手动修改状态的岗位")
-    changed = [job_id for job_id in ids if str(by_id[job_id].get("status") or "") != target]
     with conn:
+        # The web lock cannot exclude separate CLI/monitor database connections.
+        conn.execute("BEGIN IMMEDIATE")
+        rows = _job_rows_by_ids(conn, ids)
+        by_id = {str(row["id"]): row for row in rows}
+        if any(
+            job_id not in by_id
+            or by_id[job_id].get("deleted_at") is not None
+            or str(by_id[job_id].get("status") or "") in MANUAL_STATUS_PROTECTED
+            for job_id in ids
+        ):
+            raise ValueError("存在不能手动修改状态的岗位")
+        changed = [job_id for job_id in ids if str(by_id[job_id].get("status") or "") != target]
         for job_id in changed:
             previous = str(by_id[job_id].get("status") or "")
-            conn.execute(
-                "UPDATE jobs SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL",
-                (target, job_id),
+            cursor = conn.execute(
+                "UPDATE jobs SET status = ?, updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND deleted_at IS NULL AND COALESCE(status, '') = ?",
+                (target, job_id, previous),
             )
+            if cursor.rowcount != 1:
+                raise ValueError("岗位状态已变化，手动修改已回滚")
             conn.execute(
                 "INSERT INTO history (job_id, action, detail) VALUES (?, 'status_changed', ?)",
                 (job_id, f"用户手动将状态从 {previous or '未知'} 修改为 {target}"),
@@ -1277,6 +1294,23 @@ def _migrate_platform_access_events(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_employment_source(conn: sqlite3.Connection) -> None:
+    """Persist collector-only employment evidence (#308)."""
+    def column_names() -> set[str]:
+        return {row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+
+    if "employment_source" not in column_names():
+        try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN employment_source TEXT NULL")
+        except sqlite3.OperationalError as exc:
+            # Two connections can both observe the missing column and then add it.
+            # Keep going only when this column is now present. Any other migration
+            # error, including a duplicate of a different column, still propagates.
+            if "duplicate column name" not in str(exc).lower() or "employment_source" not in column_names():
+                raise
+    conn.commit()
+
+
 def _init_scoring_runs(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
@@ -1505,6 +1539,17 @@ def get_funnel_stats(conn: sqlite3.Connection, *, today: bool = False) -> dict[s
     """).fetchone()["cnt"]
     approved = conn.execute(f"SELECT COUNT(*) as cnt FROM jobs WHERE {scope} AND status IN ('approved', 'sent', 'replied', 'resume_sent', 'needs_resume', 'follow_up_sent')").fetchone()["cnt"]
     sent = conn.execute(f"SELECT COUNT(*) as cnt FROM jobs WHERE {scope} AND status IN ('sent', 'replied', 'resume_sent', 'needs_resume', 'follow_up_sent')").fetchone()["cnt"]
+    if today:
+        # 今日投递按实际发送事件计算。jobs.created_at 是采集时间，用它会把
+        # “昨天采集、今天投递”的岗位漏掉，导致今日已投递一直是 0。
+        sent = conn.execute("""
+            SELECT COUNT(DISTINCT h.job_id) as cnt
+            FROM history h
+            JOIN jobs j ON j.id = h.job_id
+            WHERE j.deleted_at IS NULL
+              AND h.action IN ('sent', 'manual_sent')
+              AND datetime(h.created_at, 'localtime') >= datetime('now', 'localtime', 'start of day')
+        """).fetchone()["cnt"]
     replied = conn.execute(f"SELECT COUNT(*) as cnt FROM jobs WHERE {scope} AND status IN ('replied', 'resume_sent', 'needs_resume')").fetchone()["cnt"]
     resume_sent = conn.execute(f"SELECT COUNT(*) as cnt FROM jobs WHERE {scope} AND status = 'resume_sent'").fetchone()["cnt"]
     needs_resume = conn.execute(f"SELECT COUNT(*) as cnt FROM jobs WHERE {scope} AND status = 'needs_resume'").fetchone()["cnt"]
@@ -1515,16 +1560,20 @@ def get_funnel_stats(conn: sqlite3.Connection, *, today: bool = False) -> dict[s
 
 
 def get_daily_activity(conn: sqlite3.Connection, days: int = 7) -> list[dict]:
-    """Get daily activity for last N days."""
+    """Get activity for N UTC calendar days ending today (0 also selects today)."""
+    if days < 0:
+        return []
+    days_back = max(days - 1, 0)
     rows = conn.execute("""
         SELECT date(h.created_at) as day, h.action, COUNT(*) as cnt
         FROM history h
         JOIN jobs j ON h.job_id = j.id
         WHERE h.created_at >= date('now', ?)
+          AND h.created_at < date('now', '+1 day')
           AND j.deleted_at IS NULL
         GROUP BY date(h.created_at), h.action
         ORDER BY day DESC
-    """, (f"-{days} days",)).fetchall()
+    """, (f"-{days_back} days",)).fetchall()
     return [dict(row) for row in rows]
 
 

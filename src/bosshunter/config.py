@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,8 @@ import yaml
 
 # BOSS直聘城市编码映射
 CITY_CODES: dict[str, str] = {
+    # BOSS直聘全国搜索（站点城市选择器未展示，但搜索接口支持该编码）
+    "全国": "100010000",
     "北京": "101010100",
     "上海": "101020100",
     "深圳": "101280600",
@@ -42,18 +45,21 @@ AI_SERVICE_PRESETS: dict[str, dict[str, object]] = {
         "label": "Claude / Anthropic",
         "base_url": "",
         "key_env": "ANTHROPIC_API_KEY",
+        "missing_model": "inherit",
     },
     "deepseek": {
         "provider": "openai_compatible",
         "label": "DeepSeek",
         "base_url": "https://api.deepseek.com",
         "key_env": "DEEPSEEK_API_KEY",
+        "missing_model": "inherit",
     },
     "doubao": {
         "provider": "openai_compatible",
         "label": "豆包 / 火山方舟",
         "base_url": "https://ark.cn-beijing.volces.com/api/v3",
         "key_env": "ARK_API_KEY",
+        "missing_model": "inherit",
     },
     "opencode_go": {
         "provider": "openai_compatible",
@@ -69,6 +75,7 @@ AI_SERVICE_PRESETS: dict[str, dict[str, object]] = {
         "label": "自定义服务（任意兼容模型）",
         "base_url": "",
         "key_env": "OPENAI_API_KEY",
+        "missing_model": "inherit",
     },
 }
 
@@ -117,6 +124,7 @@ DEFAULTS: dict[str, Any] = {
         "salary_max": 0,
         "salary_ceil_ratio": 1.5,
         "filter_unparsed_salary": True,
+        "hr_active_max_days": 0,
         "allow_internship": False,
         "deal_breakers": [],
         "jd_deal_breakers": [],
@@ -174,6 +182,10 @@ DEFAULTS: dict[str, Any] = {
                 "max_pages": 1,
                 "sort": "default",
             },
+        },
+        "yupao": {
+            "enabled": False,
+            "search": {"keywords": [], "cities": [], "city_codes": {}, "max_pages": 1, "sort": "default"},
         },
         "liepin": {
             "enabled": False,
@@ -272,12 +284,11 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
     if user_cfg:
         _deep_merge(cfg, user_cfg)
     _normalize_config_sections(cfg)
-    if (
-        cfg["ai"].get("service") not in {"anthropic", "deepseek", "doubao", "custom"}
-        and "model" not in (user_cfg.get("ai") or {})
-    ):
-        cfg["ai"]["model"] = ""
-    if cfg.get("ai", {}).get("service") in {"codex_cli", "claude_cli"}:
+    preset = AI_SERVICE_PRESETS.get(cfg["ai"].get("service"), {})
+    # Only legacy presets inherit the global model when the field is absent.
+    if preset.get("missing_model") != "inherit" and "model" not in (user_cfg.get("ai") or {}):
+        cfg["ai"]["model"] = preset.get("default_model", "")
+    if preset.get("provider") == "local_cli":
         cfg["_local_ai_config_path"] = str(config_path.resolve())
     if cfg["ai"].get("service") == "custom" and "provider" not in (user_cfg.get("ai") or {}):
         cfg["ai"]["provider"] = "openai_compatible"
@@ -363,7 +374,10 @@ def _load_yaml_mapping(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
     with open(path, encoding="utf-8") as f:
-        content = yaml.safe_load(f) or {}
+        text = f.read()
+    # Release the Windows read handle before parsing so concurrent saves can
+    # atomically replace the file while YAML processing is in progress.
+    content = yaml.safe_load(text) or {}
     return content if isinstance(content, dict) else {}
 
 
@@ -385,8 +399,18 @@ def _write_yaml_atomic(path: Path, data: dict[str, Any]) -> None:
             temporary.flush()
             os.fsync(temporary.fileno())
         os.chmod(temporary_path, 0o600)
-        os.replace(temporary_path, path)
-        temporary_path = None
+        for attempt in range(6):
+            try:
+                os.replace(temporary_path, path)
+                temporary_path = None
+                break
+            except OSError as exc:
+                # Windows readers (including antivirus/indexers) can briefly
+                # prevent replacement. Keep the original intact and retry only
+                # access/sharing/lock errors, with a bounded total wait of 1.15s.
+                if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 5:
+                    raise
+                time.sleep(min(0.05 * 2**attempt, 0.4))
     finally:
         if temporary_path is not None:
             try:

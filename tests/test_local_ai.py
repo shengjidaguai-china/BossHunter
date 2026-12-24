@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -38,7 +39,7 @@ class LocalAiTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        environment_patch = patch.dict("os.environ", {"CODEX_CLI_PATH": ""})
+        environment_patch = patch.dict("os.environ", {"CODEX_CLI_PATH": "", "CODEX_HOME": str(self.root)})
         environment_patch.start()
         self.addCleanup(environment_patch.stop)
         script = self.root / "fake_cli.py"
@@ -87,6 +88,66 @@ class LocalAiTests(unittest.TestCase):
                 self.assertEqual(call_anthropic_text("简历正文", self.config, 100), "简历正文")
                 self.assertIsNone(get_ai_api_key(self.config))
 
+    def test_probe_and_generation_only_inherit_the_selected_cli_login_environment(self):
+        overrides = dict.fromkeys((
+            "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
+            "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY", "AWS_BEARER_TOKEN_BEDROCK", "GOOGLE_APPLICATION_CREDENTIALS",
+            "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_SESSION_ID", "CLAUDECODE",
+            "NODE_OPTIONS", "HTTPS_PROXY", "http_proxy", "ALL_PROXY", "unrelated_secret",
+        ), "test-only")
+        profiles = {"CODEX_HOME": str(self.root / "codex"), "CLAUDE_CONFIG_DIR": str(self.root / "claude")}
+        system = {"PATH": "test-path", "HOME": str(self.root), "USERPROFILE": str(self.root)}
+        for service, profile in (("claude_cli", "CLAUDE_CONFIG_DIR"), ("codex_cli", "CODEX_HOME")):
+            with (
+                self.subTest(service=service),
+                patch.dict(os.environ, {**overrides, **profiles, **system}, clear=True),
+                patch.object(local_cli.subprocess, "Popen") as launch,
+            ):
+                process = launch.return_value
+                process.returncode = 0
+                process.poll.return_value = 0
+
+                def respond(input, timeout):
+                    args = launch.call_args.args[0]
+                    reply = local_cli.PROBE_REPLY if local_cli.PROBE_REPLY in input else input
+                    if "--output-last-message" in args:
+                        Path(args[args.index("--output-last-message") + 1]).write_text(reply, encoding="utf-8")
+                    return json.dumps({"result": reply}), ""
+
+                process.communicate.side_effect = respond
+                self.config["ai"]["service"] = service
+                self.config["ai"]["local_cli_grant"] = local_cli.verify_local_ai(self.config)
+                os.environ["ANTHROPIC_BASE_URL"] = "https://changed.invalid"
+                self.assertEqual(local_cli.call_local_text("hello", self.config), "hello")
+                self.assertEqual(launch.call_count, 2)
+                for call in launch.call_args_list:
+                    self.assertEqual(call.kwargs["env"], {**system, profile: profiles[profile]})
+                self.assertEqual(os.environ["ANTHROPIC_API_KEY"], "test-only")
+                os.environ[profile] = str(self.root / "different-login")
+                self.assertFalse(local_cli.local_ai_authorized(self.config))
+
+    def test_corrupt_config_or_credentials_blocks_an_existing_task(self):
+        self.config["ai"]["local_cli_grant"] = local_cli.verify_local_ai(self.config)
+        for path in (server.CONFIG_PATH, credentials_path_for(server.CONFIG_PATH)):
+            with self.subTest(path=path):
+                save_config(self.config, server.CONFIG_PATH)
+                snapshot = load_config(server.CONFIG_PATH)
+                path.write_text("ai: [", encoding="utf-8")
+                self.assertFalse(local_cli.local_ai_authorized(snapshot))
+                self.assertEqual(_check_ai_connection(snapshot, True)[0]["status"], "error")
+                with patch.object(local_cli, "_invoke") as invoke, self.assertRaises(AIRequestError):
+                    local_cli.call_local_text("blocked", snapshot)
+                invoke.assert_not_called()
+
+    def test_same_size_replacement_with_preserved_mtime_invalidates_grant(self):
+        self.config["ai"]["local_cli_grant"] = local_cli.verify_local_ai(self.config)
+        script = Path(self.command[-1])
+        stat = script.stat()
+        script.write_bytes(script.read_bytes().replace(b"fail", b"oops"))
+        os.utime(script, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertFalse(local_cli.local_ai_authorized(self.config))
+
     def test_unexpected_probe_response_does_not_authorize(self):
         with (
             patch.object(local_cli, "_invoke", return_value="some unrelated text"),
@@ -119,7 +180,7 @@ class LocalAiTests(unittest.TestCase):
             return process
         with patch.object(local_cli.subprocess, "Popen", side_effect=launch):
             with self.assertRaises(AIRequestError):
-                local_cli._invoke("wait", self.config, self.command, 0.1)
+                local_cli._invoke("wait", self.config, local_cli._prepare_launch(self.config), 0.1)
             self.assertIsNotNone(processes[-1].poll())
             event = Event()
             self.config["_workbench_stop_event"] = event
@@ -131,7 +192,7 @@ class LocalAiTests(unittest.TestCase):
                 patch.object(local_cli.subprocess, "Popen", side_effect=cancel_after_start),
                 self.assertRaises(OperationCancelled),
             ):
-                local_cli._invoke("wait", self.config, self.command, 5)
+                local_cli._invoke("wait", self.config, local_cli._prepare_launch(self.config), 5)
             self.assertIsNotNone(processes[-1].poll())
 
     def test_prompt_uses_stdin_and_cli_restrictions_are_enabled(self):
@@ -139,7 +200,8 @@ class LocalAiTests(unittest.TestCase):
         for service in local_cli.LOCAL_SERVICES:
             self.config["ai"]["service"] = service
             with patch.object(local_cli.subprocess, "Popen", wraps=original_popen) as launch:
-                result = local_cli._invoke("private-resume $(echo secret)", self.config, self.command, 5)
+                result = local_cli._invoke("private-resume $(echo secret)", self.config,
+                                           local_cli._prepare_launch(self.config), 5)
             self.assertEqual(result, "private-resume $(echo secret)")
             args = launch.call_args.args[0]
             self.assertFalse(launch.call_args.kwargs["shell"])
@@ -240,7 +302,7 @@ class LocalAiTests(unittest.TestCase):
         original_popen = subprocess.Popen
         with patch.dict("os.environ", {"CODEX_HOME": str(codex_home)}):
             with patch.object(local_cli.subprocess, "Popen", wraps=original_popen) as launch:
-                self.assertEqual(local_cli._invoke("hello", self.config, self.command, 5), "hello")
+                self.assertEqual(local_cli._invoke("hello", self.config, local_cli._prepare_launch(self.config), 5), "hello")
             args = launch.call_args.args[0]
             self.assertEqual(args[args.index("--model") + 1], "account-supported-model")
             self.assertIn("--ignore-user-config", args)
@@ -255,10 +317,10 @@ class LocalAiTests(unittest.TestCase):
         codex_home.mkdir()
         (codex_home / "config.toml").write_text("# no root model\n[profiles.other]\nmodel = 'unselected-model'\n", encoding="utf-8")
         with patch.dict("os.environ", {"CODEX_HOME": str(codex_home)}):
-            self.assertEqual(local_cli._resolved_model(self.config), "")
+            self.assertEqual(local_cli._prepare_launch(self.config).model, "")
             self.config["ai"]["model"] = "explicit-model"
             with patch.object(Path, "open", side_effect=AssertionError("must not read settings")):
-                self.assertEqual(local_cli._resolved_model(self.config), "explicit-model")
+                self.assertEqual(local_cli._prepare_launch(self.config).model, "explicit-model")
 
     def test_desktop_cli_is_preferred_to_an_older_global_npm_install(self):
         bundled = self.root / "codex.exe"

@@ -401,44 +401,43 @@ def get_ai_base_url(config: dict) -> str | None:
             or AI_SERVICE_PRESETS[service]["base_url"] or None)
 
 
-# 请求构造方自己负责的头，配置里的同名项不得覆盖。x-api-key 必须在内：
-# list_ai_models 的 Anthropic 分支用它承载真实 Key，被同名配置头盖住会认证失败。
-_RESERVED_HEADERS = frozenset(
-    {"authorization", "content-type", "content-length", "host", "x-api-key", "anthropic-version"}
-)
+# Only non-secret routing hints belong here. Credentials stay with the client.
+_RESERVED_HEADERS = frozenset({
+    "authorization", "proxy-authorization", "cookie", "set-cookie", "content-type",
+    "content-length", "host", "x-api-key", "anthropic-version", "transfer-encoding",
+    "connection", "upgrade", "te", "trailer", "proxy-connection", "keep-alive",
+})
 
 
 def get_ai_extra_headers(config: dict) -> dict[str, str]:
-    """Return extra HTTP headers required by the configured AI service/gateway.
-
-    两个来源，优先级由低到高：服务商预设的 required_headers（网关路由等
-    「怎么调用这个端点」的必需知识，例如 opencode.ai 的 x-opencode-session），
-    以及 ai.extra_headers 供用户覆盖。无法安全发送的条目直接跳过而不抛错，
-    避免一条坏配置让所有 AI 任务全部失败。
-    """
-    ai_cfg = config.get("ai", {}) if isinstance(config, dict) else {}
-    merged: dict[str, object] = {}
-    required = AI_SERVICE_PRESETS[get_ai_service(config)].get("required_headers")
-    if isinstance(required, dict):
-        merged.update(required)
-    configured = ai_cfg.get("extra_headers")
-    if isinstance(configured, dict):
-        merged.update(configured)
-
-    headers: dict[str, str] = {}
-    for name, value in merged.items():
-        header = str(name or "").strip()
-        # 头名会直接交给 httpx，拒绝可能注入第二个头或破坏请求行的写法。
-        if (
-            not header
-            or any(ch in header for ch in "\r\n: ")
-            or header.lower() in _RESERVED_HEADERS
-        ):
+    """Never carry a gateway's identifiers to another provider or URL."""
+    ai = config.get("ai") if isinstance(config, dict) else None
+    if not isinstance(ai, dict):
+        return {}
+    service = get_ai_service(config)
+    endpoint = str(get_ai_base_url(config) or "").strip().rstrip("/")
+    preset = AI_SERVICE_PRESETS[service]
+    if not endpoint or preset["provider"] == "local_cli":
+        return {}
+    sources = []
+    if endpoint == str(preset.get("base_url") or "").rstrip("/"):
+        sources.append(preset.get("required_headers"))
+    scope = ai.get("extra_headers_for")
+    if (isinstance(scope, dict) and scope.get("service") == service
+            and str(scope.get("base_url") or "").strip().rstrip("/") == endpoint):
+        sources.append(ai.get("extra_headers"))
+    headers = {}
+    for source in sources:
+        if not isinstance(source, dict):
             continue
-        text = "" if value is None else str(value)
-        if not text.strip() or any(ch in text for ch in "\r\n"):
-            continue
-        headers[header] = text
+        for name, value in source.items():
+            if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
+                continue
+            key = name.lower()
+            if key in _RESERVED_HEADERS or not isinstance(value, str):
+                continue
+            if value.strip() and value.isascii() and value.isprintable():
+                headers[key] = value.strip()
     return headers
 
 

@@ -90,6 +90,14 @@ platforms:
       max_pages: 1
       sort: default
 
+  yupao:
+    enabled: false
+    search:
+      keywords: []
+      cities: ["上海"]
+      max_pages: 1  # 每个城市、关键词读取公开首屏
+      sort: default
+
 scoring:
   threshold: 70
   max_candidates: 20
@@ -111,7 +119,8 @@ ai:
   # 预设还包括 openai / gemini / qwen / moonshot / zhipu / minimax / siliconflow / openrouter
   # ollama / lmstudio 支持本机或远程部署；原有 deepseek / doubao 和本机 CLI 仍可使用。
   # opencode_go 用于 OpenCode Zen 网关，该网关要求额外的 x-opencode-session 请求头（已在预设内置）。
-  # extra_headers:               # 其他需要额外请求头的网关；不能覆盖 Authorization / x-api-key 等认证头
+  # extra_headers_for: {service: custom, base_url: "https://gateway.example/v1"}
+  # extra_headers:               # 仅限非敏感路由信息，服务和地址必须与上一行完全匹配
   #   x-tenant-id: "team-a"
   # 自定义接口：service=custom，provider=openai_compatible 或 anthropic，填写 base_url 与 model。
   # auth_mode: "api_key"         # none 表示服务无需认证，不会读取保存的 Key 或环境变量凭据

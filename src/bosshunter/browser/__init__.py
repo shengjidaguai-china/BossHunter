@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 from bosshunter.browser.client import RuntimeClient
@@ -152,12 +153,19 @@ def get_page_info(target_id: str) -> dict | None:
     return _client().info(target_id)
 
 
-def wait_for_load(target_id: str, timeout: float = 10.0) -> bool:
+def wait_for_load(target_id: str, timeout: float = 10.0, *, stop_event: Event | None = None) -> bool:
     """Wait for page ready state to become complete."""
-    start = time.time()
-    while time.time() - start < timeout:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if stop_event is not None and stop_event.is_set():
+            return False
         info = get_page_info(target_id)
+        if stop_event is not None and stop_event.is_set():
+            return False
         if info and info.get("ready") == "complete":
             return True
-        time.sleep(0.5)
+        if stop_event is None:
+            time.sleep(0.5)
+        elif stop_event.wait(0.5):
+            return False
     return False

@@ -15,13 +15,15 @@
 
 从 Codex 桌面应用启动时，优先使用应用通过 `CODEX_CLI_PATH` 提供的 CLI，再回退到系统 PATH 中的版本，避免全局旧版本不支持当前账号模型。应用内不升级或修改全局 CLI。默认模型设置变化和 CLI 路径/版本变化都会使旧授权失效，需要重新验证。模型不支持、登录失效、版本参数不兼容等失败会显示对应的脱敏提示。
 
-模型可从接口获取，也可手动填写，大小写与带 `/` 的模型标识会保留（DeepSeek 沿用其原有大小写规范化）。新服务商不继承旧服务的模型 ID 和凭据；请填写当前服务支持的 ID。OpenAI 预设使用 `max_completion_tokens`，其余兼容预设默认 `max_tokens`；可根据模型说明在「输出 Token 参数」切换。使用 `max_completion_tokens` 时不额外传入温度，以兼容固定温度的推理模型。不同地区和账户的服务地址可能不同，请以账户控制台为准。若网关要求额外的路由请求头，可在配置中添加 `ai.extra_headers`；`Authorization`、`x-api-key`、`Content-Type`、`Host` 等由程序负责的认证头不能通过该字段覆盖。OpenCode Go 预设已内置其必需的 `x-opencode-session`。
+模型可从接口获取，也可手动填写，大小写与带 `/` 的模型标识会保留（DeepSeek 沿用其原有大小写规范化）。新服务商不继承旧服务的模型 ID 和凭据；请填写当前服务支持的 ID。OpenAI 预设使用 `max_completion_tokens`，其余兼容预设默认 `max_tokens`；可根据模型说明在「输出 Token 参数」切换。使用 `max_completion_tokens` 时不额外传入温度，以兼容固定温度的推理模型。不同地区和账户的服务地址可能不同，请以账户控制台为准。若网关要求额外的路由请求头，请在本地 YAML 同时设置 ai.extra_headers_for（service 和 base_url）和 ai.extra_headers，仅用于非敏感路由信息，服务或地址不匹配时不会发送，配置导出会移除这些字段；`Authorization`、`x-api-key`、`Content-Type`、`Host` 等由程序负责的认证头不能通过该字段覆盖。OpenCode Go 预设已内置其必需的 `x-opencode-session`。
 
 服务商列表由后端注册表统一提供给配置页和配置 schema，新增预设无需在前端再次维护名单。预设地址参考官方接入文档：[Gemini](https://ai.google.dev/gemini-api/docs/openai)、[通义千问](https://www.alibabacloud.com/help/en/model-studio/regions)、[Kimi](https://platform.kimi.ai/docs/overview)、[智谱](https://docs.bigmodel.cn/cn/guide/develop/openai/introduction)、[MiniMax](https://platform.minimax.io/docs/api-reference/text-openai-api)、[硅基流动](https://docs.siliconflow.cn/docs/userguide/quickstart)、[OpenRouter](https://openrouter.ai/docs/quickstart)、[Ollama](https://docs.ollama.com/api/openai-compatibility)、[LM Studio](https://lmstudio.ai/docs/developer/openai-compat)。
 
 验证会发送一条简短请求并消耗少量额度，收到正确回复后才保存授权。授权涵盖岗位评分、招呼语、简历生成和回复建议所需的文本调用：相关简历和岗位文本会交给所选工具，并可能发送至工具使用的模型服务。「本机」指通过本机 CLI 接入，不代表离线推理。BossHunter 不读取或复制这些工具的 OAuth、Cookie、会话 Token 或 Keychain 登录凭据。
 
-授权记录保存在 `.config.credentials.yaml`，不包含在普通配置、浏览器响应或配置下载中。切换工具或模型、安装文件变化后需要重新授权。点击「撤销授权」会阻止后续调用（已启动的请求可用任务停止按钮取消）。工具登录失效或额度不足时会提示调用失败，不会自动切换到其他服务。本机模式下「测试连接」只检查本地授权和安装标识，实时模型可用性由「验证并授权」请求及实际任务检查。
+验证与任务调用都使用所选工具自身的登录状态。子进程只接收启动和定位登录目录所需的系统变量，以及对应工具的 `CODEX_HOME` 或 `CLAUDE_CONFIG_DIR`。启动 BossHunter 时设置的 API Key、认证令牌、模型服务地址、云服务开关和网络代理变量不会传入本机 CLI。若网络依赖环境变量代理，CLI 可能无法连接。需要指定 API Key 或网关地址时，请选择对应的模型服务或「自定义服务」。
+
+授权记录保存在 `.config.credentials.yaml`，不包含在普通配置、浏览器响应或配置下载中。升级到启用环境隔离的版本后需重新验证一次。工具、模型、登录目录或启动文件内容变更后也需要重新授权。BossHunter 不检查登录目录内的账号身份，在同一目录切换账号后请主动撤销并重新授权。点击「撤销授权」会阻止后续调用（已启动的请求可用任务停止按钮取消）。工具登录失效或额度不足时会提示调用失败，不会自动切换到其他服务。本机模式下「测试连接」只检查本地授权和安装标识，实时模型可用性由「验证并授权」请求及实际任务检查。
 
 调用从临时工作目录启动，任务文本经标准输入传入，不作为命令行参数。Codex 使用非交互、只读沙箱和临时会话，关闭命令执行与联网搜索；Claude Code 禁用内置工具、MCP、用户/项目设置、Hook 和会话持久化。需要支持这些参数的 CLI 版本；旧版本不兼容时应升级后重新验证。
 
@@ -33,7 +35,7 @@
 |---|---|---|
 | `profile` | `resume_path`, `salary_min/max`, `deal_breakers` | 简历、期望薪资与排除条件 |
 | `search` | `keywords`, `cities`, `max_pages` | 默认搜索策略 |
-| `platforms` | `boss`, `zhilian`, `51job`, `liepin` | 各平台开关与独立搜索条件 |
+| `platforms` | `boss`, `zhilian`, `51job`, `liepin`, `yupao` | 各平台开关与独立搜索条件 |
 | `collection` | `daily_search_page_limit`, `risk_pause_*` | 采集额度与风险暂停策略 |
 | `scoring` | `threshold`, `max_candidates` | 评分阈值与候选数量 |
 | `throttle` | `daily_limit`, `interval_min/max`, `send_windows` | 低频发送策略 |
@@ -90,9 +92,16 @@ bosshunter ai-status
   若未开启接受实习却选择仅实习，启动时会明确报配置冲突，不打开浏览器或入库。
   即使没有仅实习筛选，BOSS 详情明确为实习且未开启接受实习时，详情后和发送前仍会拦截。
 - 采集器同时核对搜索 URL 与页面选中项。若无法确认筛选已生效，会停止该平台本轮采集，
-  提示人工核对，不悄悄退回不带筛选的搜索。
-- 列表缺少类型时继续读详情；依据标题与 JD 中明确的职位类型判断。
-  「校招」「日薪」「有实习经历优先」不单独构成实习证据。冲突或无法判断的岗位会被过滤。
-- AI 预筛和发送前再次核对，因此旧岗位记录也不能绕过仅实习限制。
+  提示人工核对，不悄悄退回不带筛选的搜索。滚动加载每一批新岗位前会再次做同样的只读核对。
+- 列表缺少类型时继续读详情。实习判定看标题与 JD 中明确的职位类型；仅实习筛选已确认生效时，
+  BOSS 卡片上的「X天/周」或「X个月」标签会记为 `employment_source=boss_internship_card`，
+  作为一条实习证据。该证据只在来源平台为 BOSS 且值精确匹配时生效。
+  「校招」「日薪」「有实习经历优先」不单独构成实习证据。标题或 JD 出现全职、兼职，
+  或「非实习」「不招实习」「不接受实习」等冲突信号时，岗位仍会被过滤。
+- AI 预筛、面板展示和发送前会从数据库重新核对，因此只存在于当次采集内存中的标签不能代替已保存的证据；
+  没有该证据的旧岗位仍按原规则拦截。
   原有人工确认、薪资/排除词规则、发送额度、节流、验证码及风险暂停机制保持不变。
-- 页面展示独立的职位类型和待核实原因；不修改已有记录中的校招/社招字段，也不做数据库迁移。
+- 页面展示独立的职位类型和待核实原因；不修改已有记录中的校招/社招字段。
+  `jobs` 表通过幂等迁移新增可空列 `employment_source`。旧行保持 NULL，重复初始化不会重写已有证据或校招/社招字段。
+
+鱼泡直聘默认关闭。在工作台「采集岗位」勾选渠道，填写城市和关键词。鱼泡每个城市、关键词读取一页公开列表。投递后可在岗位池手动标记已发送。

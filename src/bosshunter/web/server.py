@@ -36,6 +36,7 @@ from bosshunter.ai.credentials import AIRequestError, ai_uses_no_auth, get_ai_ap
 from bosshunter.ai.local_cli import is_local_ai, local_ai_authorized, verify_local_ai
 from bosshunter.ai.scorer import sanitize_score_trace
 from bosshunter.cities import CityRefreshError, get_city_map, load_city_snapshot, refresh_city_cache
+from bosshunter.portable_launcher import instance_id as workbench_instance_id
 from bosshunter.config import (
 	AI_SERVICE_PRESETS,
 	load_config,
@@ -80,10 +81,11 @@ from bosshunter.db import (
 	update_job_status,
 	update_jobs_manual_status,
 )
-from bosshunter.collection.capabilities import platform_supports
+from bosshunter.collection.capabilities import PLATFORM_LABELS, platform_supports
 from bosshunter.collection.orchestrator import CollectionOrchestrator, normalize_collection_options
 from bosshunter.collection.platforms.zhilian import load_zhilian_city_snapshot
 from bosshunter.collection.platforms.job51 import load_51job_city_snapshot
+from bosshunter.collection.platforms.yupao import YUPAO_CITIES
 from bosshunter.collection.platforms.liepin import load_liepin_city_snapshot
 from bosshunter.collection_run_store import (
 	boss_resume_options,
@@ -91,7 +93,13 @@ from bosshunter.collection_run_store import (
 	list_collection_runs,
 	mark_orphaned_collection_runs_stopped,
 )
-from bosshunter.job_filters import city_base_name, city_match_clause, matching_blocked_company, parse_monthly_salary_k
+from bosshunter.job_filters import (
+	city_base_name,
+	city_match_clause,
+	job_keyword_match_clause,
+	matching_blocked_company,
+	parse_monthly_salary_k,
+)
 from bosshunter.job_export import InvalidJobSelectionError, export_jobs, export_row_count
 from bosshunter.scoring_run_store import (
 	create_scoring_run,
@@ -625,6 +633,14 @@ def _execute_score(task: WorkbenchTask, config: dict) -> None:
 	except Exception as exc:
 		update_scoring_run(db_path, run_id, status="failed", error=str(exc)[:1000])
 		raise
+	finally:
+		latest = get_scoring_run(db_path, run_id)
+		if latest and latest.get("status") == "stopping":
+			# Release references only after the scorer has finished writing.
+			update_scoring_run(db_path, run_id, status="stopped", pause_reason="用户结束独立评分，已完成结果和剩余清单保留")
+		elif latest and latest.get("status") in {"pending", "running"}:
+			# Early returns (e.g. no eligible jobs) must also settle the record.
+			update_scoring_run(db_path, run_id, status="paused", pause_reason="评分已退出，可继续或结束剩余任务")
 
 
 def _queue_monitor_delivery(
@@ -1126,7 +1142,9 @@ task_runner._executors.update({
 
 @app.route("/api/health")
 def health():
-	return _json_response({"status": "ok", "version": __version__})
+	# instance identifies the runtime directory so portable launchers never
+	# mistake another workbench for their own package instance.
+	return _json_response({"status": "ok", "version": __version__, "instance": workbench_instance_id(BASE_DIR)})
 
 
 # ─── Dashboard APIs ──────────────────────────────────────
@@ -1274,9 +1292,9 @@ def api_job_search():
 	keyword = (request.query.getunicode("q") or "").strip()
 	status_filters = _query_values("status")
 	if keyword:
-		conditions.append("(title LIKE ? OR company LIKE ? OR jd LIKE ? OR score_reason LIKE ?)")
-		keyword_param = f"%{keyword}%"
-		params.extend([keyword_param] * 4)
+		keyword_clause, keyword_params = job_keyword_match_clause(keyword)
+		conditions.append(keyword_clause)
+		params.extend(keyword_params)
 	if minimum_score is not None:
 		conditions.append("score >= ?")
 		params.append(minimum_score)
@@ -1286,7 +1304,7 @@ def api_job_search():
 		params.extend(status_filters)
 	source_platforms = _query_values("source_platform")
 	if source_platforms:
-		if any(value not in {"boss", "zhilian", "51job", "liepin"} for value in source_platforms):
+		if any(value not in PLATFORM_LABELS for value in source_platforms):
 			return _json_response({"error": "source_platform 参数无效"}, 400)
 		placeholders = ",".join("?" for _ in source_platforms)
 		conditions.append(f"COALESCE(source_platform, 'boss') IN ({placeholders})")
@@ -1630,6 +1648,12 @@ def api_scoring_preview():
 
 @app.route("/api/scoring/start", method="POST")
 def api_scoring_start():
+	with job_mutation_lock:
+		return _api_scoring_start()
+
+
+def _api_scoring_start():
+	_settle_ended_scoring_runs()
 	run_id = str(uuid4())
 	db_path = DATA_DIR / "bosshunter.db"
 	try:
@@ -1644,8 +1668,8 @@ def api_scoring_start():
 		messages = _preflight_messages("rescore", config)
 		if messages:
 			return _json_response({"error": "请先处理评分启动检查", "messages": messages}, 400)
-		active_runs = [run for run in list_scoring_runs(db_path, limit=100) if run.get("status") in {"running", "paused"}]
-		running_runs = [run for run in active_runs if run.get("status") == "running"]
+		active_runs = [run for run in list_scoring_runs(db_path, limit=None) if run.get("status") in {"pending", "running", "stopping", "paused"}]
+		running_runs = [run for run in active_runs if run.get("status") != "paused"]
 		paused_runs = [run for run in active_runs if run.get("status") == "paused"]
 		if running_runs:
 			return _json_response({"error": "已有独立评分任务正在运行，请等待其结束或先停止该任务"}, 409)
@@ -1677,12 +1701,11 @@ def api_scoring_start():
 		}
 		create_scoring_run(db_path, run_id=run_id, options=stored_options, job_ids=job_ids)
 		runtime_options = {"job_ids": job_ids, "force_rescore": options["force_rescore"]}
-		with job_mutation_lock:
-			update_scoring_run(db_path, run_id, status="running")
-			task = task_runner.start("score", _task_config({
-				"_score_run_id": run_id,
-				"_score_options": runtime_options,
-			}))
+		update_scoring_run(db_path, run_id, status="running")
+		task = task_runner.start("score", _task_config({
+			"_score_run_id": run_id,
+			"_score_options": runtime_options,
+		}))
 		update_scoring_run(db_path, run_id, task_id=str(task["id"]))
 		return _json_response({"run": get_scoring_run(db_path, run_id), "task": task})
 	except TaskAlreadyRunningError as exc:
@@ -1695,13 +1718,30 @@ def api_scoring_start():
 		return _json_response({"error": "启动评分失败"}, 500)
 
 
+def _settle_ended_scoring_runs():
+	"""Close an end request that raced with the worker's final callback."""
+	db_path = DATA_DIR / "bosshunter.db"
+	active = task_runner.status().get("active")
+	for run in list_scoring_runs(db_path, limit=None, status="stopping"):
+		if active and (active.get("id") == run.get("task_id") or active.get("mode") == "score"):
+			continue
+		update_scoring_run(db_path, run["id"], status="stopped", pause_reason="评分处理已退出，历史结果和剩余清单保留")
+
+
 @app.route("/api/scoring/runs")
 def api_scoring_runs():
-	return _json_response(list_scoring_runs(DATA_DIR / "bosshunter.db"))
+	with job_mutation_lock:
+		_settle_ended_scoring_runs()
+		return _json_response(list_scoring_runs(DATA_DIR / "bosshunter.db"))
 
 
 @app.route("/api/scoring/runs/<run_id>/pause", method="POST")
 def api_scoring_pause(run_id):
+	with job_mutation_lock:
+		return _api_scoring_pause(run_id)
+
+
+def _api_scoring_pause(run_id):
 	db_path = DATA_DIR / "bosshunter.db"
 	run = get_scoring_run(db_path, run_id)
 	if not run:
@@ -1720,6 +1760,11 @@ def api_scoring_pause(run_id):
 
 @app.route("/api/scoring/runs/<run_id>/resume", method="POST")
 def api_scoring_resume(run_id):
+	with job_mutation_lock:
+		return _api_scoring_resume(run_id)
+
+
+def _api_scoring_resume(run_id):
 	db_path = DATA_DIR / "bosshunter.db"
 	run = get_scoring_run(db_path, run_id)
 	if not run:
@@ -1750,12 +1795,11 @@ def api_scoring_resume(run_id):
 		completed = update_scoring_run(db_path, run_id, status="completed", remaining_job_ids=[])
 		return _json_response(completed)
 	try:
-		with job_mutation_lock:
-			update_scoring_run(db_path, run_id, status="running", remaining_job_ids=remaining)
-			task = task_runner.start("score", _task_config({
-				"_score_run_id": run_id,
-				"_score_options": {"job_ids": remaining, "force_rescore": force_rescore},
-			}))
+		update_scoring_run(db_path, run_id, status="running", remaining_job_ids=remaining)
+		task = task_runner.start("score", _task_config({
+			"_score_run_id": run_id,
+			"_score_options": {"job_ids": remaining, "force_rescore": force_rescore},
+		}))
 		update_scoring_run(db_path, run_id, task_id=str(task["id"]))
 		return _json_response({"run": get_scoring_run(db_path, run_id), "task": task})
 	except TaskAlreadyRunningError as exc:
@@ -1765,16 +1809,32 @@ def api_scoring_resume(run_id):
 
 @app.route("/api/scoring/runs/<run_id>/end", method="POST")
 def api_scoring_end(run_id):
+	with job_mutation_lock:
+		return _end_scoring_run(run_id)
+
+
+def _end_scoring_run(run_id):
 	db_path = DATA_DIR / "bosshunter.db"
 	run = get_scoring_run(db_path, run_id)
 	if not run:
 		return _json_response({"error": "评分任务不存在"}, 404)
-	if run.get("status") == "running" and run.get("task_id"):
+	if run.get("status") in {"completed", "completed_with_errors", "failed", "stopped"}:
+		return _json_response(run)
+	# Paused checkpoints may be emitted while the worker is still unwinding.
+	active = task_runner.status().get("active")
+	if active and active.get("id") == run.get("task_id"):
+		update_scoring_run(db_path, run_id, status="stopping")
 		try:
-			task_runner.stop(str(run["task_id"]), "用户结束独立评分")
+			task_runner.stop(str(active["id"]), "用户结束独立评分")
 		except KeyError:
 			pass
-	ended = update_scoring_run(db_path, run_id, status="stopped", remaining_job_ids=[])
+		latest = get_scoring_run(db_path, run_id)
+		if latest and latest.get("status") == "stopping":
+			# _execute_score finalizes this after it has stopped writing.
+			return _json_response(latest, 202)
+		return _json_response(latest)
+	# Keep the checkpoint as an audit trail; status alone releases references.
+	ended = update_scoring_run(db_path, run_id, status="stopped", pause_reason="用户结束失效或暂停的独立评分，历史结果保留")
 	return _json_response(ended)
 
 
@@ -1847,7 +1907,7 @@ def api_workbench_task_start():
 					"enabled": platform in selected_platforms,
 					"search": value,
 				}
-			for platform in ("boss", "zhilian", "51job", "liepin"):
+			for platform in PLATFORM_LABELS:
 				if platform not in selected_platforms and isinstance(platform_configs.get(platform), dict):
 					platform_configs[platform]["enabled"] = False
 			base_config["platforms"] = platform_configs
@@ -2870,7 +2930,7 @@ def api_agent_onboarding():
 		if not (_agent_has_saved_string_list(saved_search, "cities") or _agent_has_saved_string_list(saved_profile, "target_cities")):
 			missing.append({"key": "cities", "prompt": "你希望在哪些城市求职？"})
 		if not preferences["platform_order"]:
-			missing.append({"key": "platform_order", "prompt": "默认使用 BOSS 直聘，是否还要加入智联、51job 或猎聘？"})
+			missing.append({"key": "platform_order", "prompt": "默认使用 BOSS 直聘，是否还要加入智联、51job、猎聘或鱼泡直聘？"})
 
 		return _json_response({
 			"api_version": AGENT_API_VERSION,
@@ -3093,7 +3153,7 @@ def api_agent_task_start():
 				]
 				if collection_only:
 					return _json_response({
-						"error": "智联、前程无忧和猎聘只能单独采集，不能进入投递全流程",
+						"error": "外部招聘平台请使用岗位采集，投递全流程仅支持 BOSS 直聘",
 						"collection_only_platforms": collection_only,
 					}, 400)
 				options["auto_score"] = True
@@ -3161,6 +3221,9 @@ def api_city_snapshot():
 			"note": snapshot.get("note", ""),
 			"cities": snapshot["cities"],
 		})
+	if platform == "yupao":
+		cities = [{"name": name, "code": code} for name, code in YUPAO_CITIES.items()]
+		return _json_response({"ok": True, "source": "bundled", "count": len(cities), "cities": cities})
 	if platform == "liepin":
 		snapshot = load_liepin_city_snapshot()
 		return _json_response({
@@ -3192,8 +3255,8 @@ def api_city_snapshot():
 @app.route("/api/cities/refresh", method="POST")
 def api_city_refresh():
 	platform = request.params.get("platform", "").strip().lower()
-	if platform in {"zhilian", "51job", "liepin"}:
-		label = "智联" if platform == "zhilian" else "51job" if platform == "51job" else "猎聘"
+	if platform in PLATFORM_LABELS and platform != "boss":
+		label = PLATFORM_LABELS[platform]
 		return _json_response({
 			"ok": False,
 			"source": "local",
@@ -3298,6 +3361,7 @@ def api_jobs_soft_delete():
 			conflict = _active_task_mutation_error()
 			if conflict is not None:
 				return conflict
+			_settle_ended_scoring_runs()
 			result = soft_delete_jobs(
 				db,
 				job_ids,

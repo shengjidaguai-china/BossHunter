@@ -11,7 +11,7 @@ from unittest.mock import patch
 import httpx
 
 from bosshunter.ai import credentials, scorer
-from bosshunter.config import AI_SERVICE_PRESETS, load_config, save_config
+from bosshunter.config import AI_SERVICE_PRESETS, DEFAULTS, load_config, save_config
 from bosshunter.web import server
 from bosshunter.web.preflight import check_ai_connection
 
@@ -83,6 +83,19 @@ class ProviderRegistryTests(unittest.TestCase):
                     self.assertEqual(payload["max_completion_tokens"], 256)
                     self.assertNotIn("max_tokens", payload)
                     self.assertNotIn("temperature", payload)
+
+    def test_missing_model_uses_preset_policy_without_overriding_explicit_values(self):
+        for service in AI_SERVICE_PRESETS:
+            with self.subTest(service=service):
+                save_config({"ai": {"service": service}}, server.CONFIG_PATH)
+                legacy = service in {"anthropic", "deepseek", "doubao", "custom"}
+                expected = DEFAULTS["ai"]["model"] if legacy else AI_SERVICE_PRESETS[service]["default_model"]
+                self.assertEqual(load_config(server.CONFIG_PATH)["ai"]["model"], expected)
+        with patch.dict(AI_SERVICE_PRESETS["gemini"], {"default_model": "provider-model"}):
+            save_config({"ai": {"service": "gemini"}}, server.CONFIG_PATH)
+            self.assertEqual(load_config(server.CONFIG_PATH)["ai"]["model"], "provider-model")
+            save_config({"ai": {"service": "gemini", "model": ""}}, server.CONFIG_PATH)
+            self.assertEqual(load_config(server.CONFIG_PATH)["ai"]["model"], "")
 
     def test_new_cloud_service_never_inherits_another_providers_environment_key(self):
         with patch.dict("os.environ", {"OPENAI_API_KEY": "unrelated", "ANTHROPIC_API_KEY": "also-unrelated"}, clear=True):
@@ -220,6 +233,7 @@ class ProviderRegistryTests(unittest.TestCase):
             "ai": {
                 "service": "custom", "provider": "anthropic", "api_key": "real-key",
                 "base_url": "https://gateway.example/v1",
+                "extra_headers_for": {"service": "custom", "base_url": "https://gateway.example/v1"},
                 "extra_headers": {"x-api-key": "attacker", "Authorization": "Bearer attacker",
                                   "anthropic-version": "1999-01-01"},
             }
@@ -236,6 +250,7 @@ class ProviderRegistryTests(unittest.TestCase):
             "ai": {
                 "service": "deepseek", "model": "vendor-model", "api_key": "real-key",
                 "thinking": "off",
+                "extra_headers_for": {"service": "deepseek", "base_url": AI_SERVICE_PRESETS["deepseek"]["base_url"]},
                 "extra_headers": {"Authorization": "Bearer attacker", "x-trace": "keep-me"},
             }
         }
@@ -249,6 +264,7 @@ class ProviderRegistryTests(unittest.TestCase):
         config = {
             "ai": {
                 "service": "opencode_go",
+                "extra_headers_for": {"service": "opencode_go", "base_url": AI_SERVICE_PRESETS["opencode_go"]["base_url"]},
                 "extra_headers": {
                     "Host": "evil.example", "x-empty": "   ", "x-inject": "v\r\nX-Evil: 1",
                     "x-blank-name": None, "": "no-name", "x-good": "ok",
@@ -259,6 +275,32 @@ class ProviderRegistryTests(unittest.TestCase):
             credentials.get_ai_extra_headers(config),
             {"x-opencode-session": "bosshunter", "x-good": "ok"},
         )
+
+    def test_gateway_headers_are_bound_and_case_insensitive(self):
+        endpoint = AI_SERVICE_PRESETS["opencode_go"]["base_url"]
+        ai = {"service": "opencode_go", "base_url": endpoint,
+              "extra_headers_for": {"service": "opencode_go", "base_url": endpoint},
+              "extra_headers": {"X-OpenCode-Session": "override", "X-Tenant-Id": "team", "Cookie": "blocked"}}
+        self.assertEqual(credentials.get_ai_extra_headers({"ai": ai}),
+                         {"x-opencode-session": "override", "x-tenant-id": "team"})
+        for changes in [{"service": "custom"}, {"base_url": "https://other.invalid/v1"}]:
+            self.assertEqual(credentials.get_ai_extra_headers({"ai": {**ai, **changes}}), {})
+
+    def test_browser_cannot_export_or_forward_stale_routing_headers(self):
+        ai = {"service": "custom", "provider": "openai_compatible", "base_url": "https://one.invalid/v1",
+              "extra_headers": {"x-tenant-id": "one"},
+              "extra_headers_for": {"service": "custom", "base_url": "https://one.invalid/v1"}}
+        save_config({"ai": ai}, server.CONFIG_PATH)
+        self.assertNotIn("extra_headers", server._redact_config_for_response({"ai": ai})["ai"])
+        for changes in [{"service": "deepseek"}, {"base_url": "https://two.invalid/v1"}]:
+            draft = server._sanitize_config_for_write({"ai": {**ai, **changes}})
+            self.assertNotIn("extra_headers", draft["ai"])
+            self.assertNotIn("extra_headers_for", draft["ai"])
+
+    def test_opencode_model_missing_and_explicitly_empty(self):
+        for fields, expected in [({}, "deepseek-v4.1-flash"), ({"model": ""}, "")]:
+            save_config({"ai": {"service": "opencode_go", **fields}}, server.CONFIG_PATH)
+            self.assertEqual(load_config(server.CONFIG_PATH)["ai"]["model"], expected)
 
     def test_services_without_required_headers_add_none(self):
         for service in ("deepseek", "doubao", "anthropic", "custom", "gemini"):
