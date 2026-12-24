@@ -992,3 +992,114 @@ class Job51FilterRegressionTests(TestCase):
             conn = get_db(db_path)
             self.assertEqual(conn.execute("select count(*) from jobs").fetchone()[0], 5)
             conn.close()
+
+
+class Job51ResumeTTLAndStitchGapTests(TestCase):
+    def _hooks(self):
+        return CollectorHooks(
+            stop_event=None,
+            on_list_candidate=lambda _c: True,
+            on_candidate=lambda _c: True,
+            on_parse_failed=lambda _r: None,
+            on_event=lambda **_kw: None,
+        )
+
+    def test_expired_page_progress_resets_to_page_one(self):
+        import tempfile
+        from pathlib import Path
+        from bosshunter.db import get_db, upsert_page_progress
+
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = get_db(Path(tmp) / "job51_ttl.db")
+            try:
+                upsert_page_progress(conn, "51job", "上海", "AI", 2)
+                conn.execute(
+                    "UPDATE collect_progress_page SET finished_at = datetime('now', '-48 hours') "
+                    "WHERE source = '51job' AND city = '上海' AND keyword = 'AI'"
+                )
+                conn.commit()
+                collector = Job51Collector(safety_conn=conn)
+                request = PlatformCollectionRequest("51job", ["AI"], ["上海"], {"上海": "020000"}, max_pages=2)
+                limiter = _ApiRateLimiter(total_requests=20, no_burst=True)
+                with (
+                    patch("bosshunter.collection.platforms.job51.mark_combo_collected") as mark_done,
+                    patch("bosshunter.collection.platforms.job51._wait_or_stop", return_value=False),
+                    patch.object(collector, "_plan_probe_pages", return_value=[1]),
+                    patch.object(collector, "_fetch_page", return_value={"ok": True, "jobs": [], "total": 0}),
+                    patch.object(limiter, "wait_before_request", return_value=True),
+                ):
+                    collector._collect_keyword(
+                        request, self._hooks(), "host", limiter,
+                        city="上海", area="020000", kw="AI", max_pages=2,
+                        deal_breakers=[], jd_deal_breakers=[], blocked_companies=[],
+                        allow_internship=False, salary_min=0, salary_max=0,
+                    )
+                mark_done.assert_called_once()
+            finally:
+                conn.close()
+
+    def test_expired_page_progress_is_ignored_when_reading_start_page(self):
+        import tempfile
+        from pathlib import Path
+        from bosshunter.db import get_db, upsert_page_progress
+
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = get_db(Path(tmp) / "job51_ttl_start.db")
+            try:
+                upsert_page_progress(conn, "51job", "上海", "AI", 2)
+                conn.execute(
+                    "UPDATE collect_progress_page SET finished_at = datetime('now', '-48 hours') "
+                    "WHERE source = '51job' AND city = '上海' AND keyword = 'AI'"
+                )
+                conn.commit()
+                collector = Job51Collector(safety_conn=conn)
+                request = PlatformCollectionRequest("51job", ["AI"], ["上海"], {"上海": "020000"}, max_pages=5)
+                limiter = _ApiRateLimiter(total_requests=20, no_burst=True)
+                with (
+                    patch("bosshunter.collection.platforms.job51._wait_or_stop", return_value=False),
+                    patch.object(collector, "_plan_probe_pages", return_value=[]) as plan,
+                    patch.object(collector, "_fetch_page", return_value={"ok": True, "jobs": [], "total": 0}),
+                    patch.object(limiter, "wait_before_request", return_value=True),
+                ):
+                    collector._collect_keyword(
+                        request, self._hooks(), "host", limiter,
+                        city="上海", area="020000", kw="AI", max_pages=5,
+                        deal_breakers=[], jd_deal_breakers=[], blocked_companies=[],
+                        allow_internship=False, salary_min=0, salary_max=0,
+                    )
+                self.assertEqual(plan.call_args.args[0], 1)
+            finally:
+                conn.close()
+
+    def test_stitch_gap_includes_page_two_when_start_page_is_one(self):
+        collector = Job51Collector()
+        request = PlatformCollectionRequest("51job", ["AI"], ["上海"], {"上海": "020000"}, max_pages=10)
+        limiter = _ApiRateLimiter(total_requests=50, no_burst=True)
+        fetched_pages = []
+        hit_item = {"jobId": "9001", "jobName": "AI 工程师", "provideSalaryString": "15-20K", "fullCompanyName": "示例公司"}
+        full_old_page = [
+            {"jobId": f"old-{i}", "jobName": "AI 工程师", "provideSalaryString": "5-8K", "fullCompanyName": "示例公司"}
+            for i in range(API_PAGE_SIZE)
+        ]
+
+        def fake_fetch(_target, _kw, _area, page):
+            fetched_pages.append(page)
+            # Probe page 1 is full (so scan continues) with no matching jobs; only page 10 hits,
+            # leaving page 2 outside [7..10] unless stitch_gap adds start_page + 1 = 2.
+            jobs = [hit_item] if page == 10 else full_old_page
+            return {"ok": True, "jobs": jobs, "total": 500}
+
+        with (
+            patch("bosshunter.collection.platforms.job51.random.choice", return_value=6),
+            patch("bosshunter.collection.platforms.job51._wait_or_stop", return_value=False),
+            patch.object(collector, "_plan_probe_pages", return_value=[1, 10]),
+            patch.object(collector, "_fetch_page", side_effect=fake_fetch),
+            patch.object(limiter, "wait_before_request", return_value=True),
+        ):
+            collector._collect_keyword(
+                request, self._hooks(), "host", limiter,
+                city="上海", area="020000", kw="AI", max_pages=10,
+                deal_breakers=[], jd_deal_breakers=[], blocked_companies=[],
+                allow_internship=False, salary_min=15, salary_max=20,
+            )
+        self.assertIn(2, fetched_pages)
