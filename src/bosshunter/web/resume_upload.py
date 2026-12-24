@@ -15,6 +15,8 @@ from pypdf.errors import PdfReadError
 from bosshunter.web.resume_text import sanitize_resume_text
 
 MAX_DOCX_XML_SIZE = 20 * 1024 * 1024
+MAX_PDF_PAGES = 50
+MAX_PDF_TEXT_CHARS = 200_000
 SUPPORTED_RESUME_EXTENSIONS = {".md", ".docx", ".pdf"}
 _WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _W = f"{{{_WORD_NAMESPACE}}}"
@@ -70,7 +72,16 @@ def pdf_to_markdown(content: bytes) -> str:
 		reader = PdfReader(BytesIO(content))
 		if reader.is_encrypted:
 			raise ResumeUploadError("PDF 已加密，请上传未加密的简历")
-		pages = [page.extract_text() or "" for page in reader.pages]
+		if len(reader.pages) > MAX_PDF_PAGES:
+			raise ResumeUploadError(f"PDF 页数超过 {MAX_PDF_PAGES} 页限制，请上传精简后的简历")
+		pages = []
+		total_chars = 0
+		for page in reader.pages:
+			page_text = page.extract_text() or ""
+			total_chars += len(page_text)
+			if total_chars > MAX_PDF_TEXT_CHARS:
+				raise ResumeUploadError(f"PDF 提取文字超过 {MAX_PDF_TEXT_CHARS} 字符限制，请上传精简后的简历")
+			pages.append(page_text)
 	except ResumeUploadError:
 		raise
 	except (KeyError, OSError, PdfReadError, TypeError, ValueError) as exc:
