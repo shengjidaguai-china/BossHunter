@@ -1245,6 +1245,43 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertEqual(payload["limit"], 15)
         self.assertEqual(payload["offset"], 0)
 
+    def test_job_search_handles_multi_platform_salaries_and_safe_city_filters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                samples = [
+                    ("zhilian-yuan", "zhilian", "8000-15000元", "北京·朝阳区"),
+                    ("job51-wan", "51job", "8千-1.2万", "上海·浦东新区"),
+                    ("yupao-wan", "yupao", "1.5-2万/月", "深圳"),
+                    ("annual", "51job", "24-30万/年", "杭州"),
+                    ("daily-k", "boss", "1.5k/天", "北京"),
+                    ("low-yuan", "zhilian", "5000-7000元", "北京"),
+                ]
+                for job_id, platform, salary, city in samples:
+                    job = _job(job_id)
+                    job.update({"source_platform": platform, "salary": salary, "city": city})
+                    insert_job(db, job)
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            status, _, body = self._request("/api/jobs/search?salary_min=10&salary_max=18")
+            self.assertTrue(status.startswith("200"), body)
+            payload = json.loads(body)
+            self.assertEqual(
+                {job["id"] for job in payload["items"]},
+                {"zhilian-yuan", "job51-wan", "yupao-wan"},
+            )
+
+            sep_status, _, sep_body = self._request(f"/api/jobs/search?city={quote('·', safe='')}")
+            self.assertTrue(sep_status.startswith("200"), sep_body)
+            self.assertEqual(json.loads(sep_body)["items"], [])
+
+            wild_status, _, wild_body = self._request(f"/api/jobs/search?city={quote('%', safe='')}")
+            self.assertTrue(wild_status.startswith("200"), wild_body)
+            self.assertEqual(json.loads(wild_body)["items"], [])
+
     def test_job_search_and_filtered_export_match_literal_keywords(self):
         cases = [
             ("%", "100% remote", "1000 remote"),
