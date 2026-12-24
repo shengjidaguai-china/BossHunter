@@ -205,11 +205,12 @@ def _script(job: dict, click: bool = False, *, resume_name: str = "", resume_act
         if (!preference || !visible(preference) || norm(preference.innerText)!=='每次投递默认发送该简历')
           return result('resume_selection_required');
         if (spec.resumeAction==='prepare') {
+          // A one-time application never authorizes changing the account default.
+          if (remembered() && !selected()) return result('resume_selection_required');
           if (!selected()) item.click();
-          if (!remembered()) preference.click();
           return result('resume_preparing');
         }
-        if (!selected() || !remembered()) return result('resume_preparing');
+        if (!selected()) return result('resume_preparing');
         const submit=Array.from(dialog.querySelectorAll('.a-attachment-select__action-btn__delivery')).filter(visible)
           .filter(el=>norm(el.innerText)==='投递简历');
         if (submit.length!==1) return result('resume_selection_required');
@@ -311,8 +312,38 @@ def _chooser_reopen_authorized(db, job, resume_name):
     attempt = db.execute("SELECT max(id) FROM history WHERE job_id=? AND action='delivery_attempt'", (job["id"],)).fetchone()[0]
     approval = db.execute("SELECT max(id) FROM history WHERE job_id=? AND action='approved'", (job["id"],)).fetchone()[0]
     pause = db.execute("SELECT id,detail FROM history WHERE job_id=? AND action='delivery_paused' ORDER BY id DESC LIMIT 1", (job["id"],)).fetchone()
-    return bool(attempt is not None and approval is not None and approval > attempt and pause is not None
-                and pause["id"] > attempt and pause["detail"] == "resume_selection_required")
+    last_reopen = db.execute("SELECT max(id) FROM history WHERE job_id=? AND action='delivery_chooser_reopened'",
+                             (job["id"],)).fetchone()[0]
+    return bool(attempt is not None and approval is not None and pause is not None
+                and approval > pause["id"] > attempt and approval > (last_reopen or 0)
+                and pause["detail"] == "resume_selection_required")
+
+
+def _claim_reopen(db, job, config, resume_name, daily_limit):
+    """Re-read the selection and consume the most recent confirmation once."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        row = db.execute("SELECT * FROM jobs WHERE id=? AND deleted_at IS NULL", (job["id"],)).fetchone()
+        selected = {str(x) for x in config.get("_workbench_job_ids", [])}
+        if row is None or not _approved(db, dict(row), selected):
+            raise PlatformSafetyStop("delivery_confirmation_required")
+        if any(row[k] != job.get(k) for k in ("source_platform", "source_job_id", "url", "title", "company")):
+            raise PlatformSafetyStop("job_identity_changed")
+        if not _chooser_reopen_authorized(db, job, resume_name):
+            raise PlatformSafetyStop("delivery_attempt_requires_review")
+        today = db.execute("SELECT 1 FROM history WHERE job_id=? AND action='delivery_attempt' "
+                           "AND date(created_at)=date('now')", (job["id"],)).fetchone()
+        if not today:
+            if delivery_count(db) >= _limit(config.get("throttle", {}).get("daily_limit", 30), 30):
+                raise PlatformSafetyStop("daily_limit")
+            if delivery_count(db, job["source_platform"]) >= daily_limit:
+                raise PlatformSafetyStop("daily_delivery_limit")
+        db.execute("INSERT INTO history(job_id,action,detail) VALUES (?, 'delivery_chooser_reopened', ?)",
+                   (job["id"], "fresh_confirmation_after_known_chooser_stop"))
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
 
 
 def _resume_recovery_target(db, job, resume_name):
@@ -322,6 +353,10 @@ def _resume_recovery_target(db, job, resume_name):
     attempt = db.execute("SELECT max(id) FROM history WHERE job_id=? AND action='delivery_attempt'", (job["id"],)).fetchone()[0]
     approval = db.execute("SELECT max(id) FROM history WHERE job_id=? AND action='approved'", (job["id"],)).fetchone()[0]
     if attempt is None or approval is None or approval <= attempt:
+        return None
+    pause = db.execute("SELECT id,detail FROM history WHERE job_id=? AND action='delivery_paused' "
+                       "ORDER BY id DESC LIMIT 1", (job["id"],)).fetchone()
+    if pause and pause["id"] > attempt and not _chooser_reopen_authorized(db, job, resume_name):
         return None
     tabs = [t for t in get_page_targets() if valid_job_url(job["source_platform"], str(t.get("url") or ""), str(job["source_job_id"]))]
     if len(tabs) != 1:
@@ -439,9 +474,7 @@ def send_platform_delivery(job: dict, config: dict, db, throttle_config: dict) -
         elif reopen_chooser and not recovery:
             # Reuse the already-budgeted application intent; count the new page
             # access above, and retain history instead of clearing a retry fence.
-            db.execute("INSERT INTO history(job_id,action,detail) VALUES (?, 'delivery_chooser_reopened', ?)",
-                       (job["id"], "fresh_confirmation_after_known_chooser_stop"))
-            db.commit()
+            _claim_reopen(db, job, config, resume_name, daily_limit)
         attempted = True
         boundary()
         clicked = "clicked" if recovery else _state(target, job, click=True)
