@@ -28,15 +28,16 @@ def normalize_city_policy(value: Any = None, *, default_enabled: bool = True) ->
 
 
 class CityYieldTracker:
-    def __init__(self, policy: dict, restored: dict | None = None, *, clock: Callable = time.monotonic):
+    def __init__(self, policy: dict | None, restored: dict | None = None, *, clock: Callable = time.monotonic):
         self.policy = normalize_city_policy(policy)
         self.clock = clock
         self.started = clock()
         self.state = deepcopy(restored or {})
+        warmup_ms = self.policy["warmup_minutes"] * 60000
         if self.state.get("reason_code") == "timing_gap":
-            self.state.update(active_elapsed_ms=0, window_events=[], next_check_ms=policy["warmup_minutes"] * 60000)
+            self.state.update(active_elapsed_ms=0, window_events=[], next_check_ms=warmup_ms)
         self.offset = int(self.state.get("active_elapsed_ms", 0))
-        self.state.setdefault("next_check_ms", policy["warmup_minutes"] * 60000)
+        self.state.setdefault("next_check_ms", warmup_ms)
         self.state.setdefault("new_total", 0)
         self.state.setdefault("window_events", [])
         self.state.update(status="running", reason_code="")

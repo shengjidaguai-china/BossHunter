@@ -3,6 +3,7 @@
 import hashlib
 import os
 import re
+import threading
 
 import httpx
 
@@ -10,6 +11,12 @@ from bosshunter.config import AI_SERVICE_PRESETS
 
 
 _MODEL_RESOLVE_CACHE: dict[tuple[str, str, str], str] = {}
+# (base_url, model, credential fingerprint) combinations whose gateway rejected the
+# probing ``thinking`` parameter. Only ``auto`` mode consults it, so an explicit
+# ``disabled``/``enabled`` choice is never silently skipped (issue #316).
+_THINKING_REJECTED_CACHE: set[tuple[str, str, str]] = set()
+_THINKING_REJECTED_CACHE_LOCK = threading.Lock()
+_THINKING_REJECTED_CACHE_MAX = 256
 _THINKING_MODES = {"auto", "disabled", "enabled", "off"}
 
 
@@ -636,7 +643,10 @@ def call_openai_compatible_text(
     mode, budget = resolve_thinking_options(config, purpose)
     strategies = _openai_thinking_strategies(mode, budget, max_tokens)
     request_timeout = _coerce_timeout(timeout if timeout is not None else ai_cfg.get("timeout_seconds", 60))
-    thinking_rejected = False
+    thinking_cache_key = (base_url.rstrip("/"), model, _credential_fingerprint(api_key or ""))
+    with _THINKING_REJECTED_CACHE_LOCK:
+        thinking_cached = mode == "auto" and thinking_cache_key in _THINKING_REJECTED_CACHE
+    thinking_rejected = thinking_cached
     compatibility_error: Exception | None = None
     output_truncated = False
     token_field = ai_cfg.get("token_limit_field") or AI_SERVICE_PRESETS[get_ai_service(config)]["token_limit_field"]
@@ -665,10 +675,24 @@ def call_openai_compatible_text(
             response.raise_for_status()
         except Exception as exc:
             if _is_thinking_compatibility_error(exc, response):
+                if thinking_cached:
+                    # The remembered fallback no longer works; probe again next time.
+                    with _THINKING_REJECTED_CACHE_LOCK:
+                        _THINKING_REJECTED_CACHE.discard(thinking_cache_key)
+                    thinking_cached = False
                 thinking_rejected = True
                 compatibility_error = exc
                 continue
             raise normalize_ai_error(exc, response) from exc
+
+        def accept_text(value: str) -> str:
+            # Only a usable, complete response confirms that the fallback worked.
+            if mode == "auto" and thinking_rejected and not thinking_cached and "thinking" not in overrides:
+                with _THINKING_REJECTED_CACHE_LOCK:
+                    if len(_THINKING_REJECTED_CACHE) >= _THINKING_REJECTED_CACHE_MAX:
+                        _THINKING_REJECTED_CACHE.clear()
+                    _THINKING_REJECTED_CACHE.add(thinking_cache_key)
+            return value
 
         payload_data = response.json()
         choices = payload_data.get("choices", []) if isinstance(payload_data, dict) else []
@@ -676,7 +700,7 @@ def call_openai_compatible_text(
             if isinstance(payload_data, dict):
                 direct_text = _extract_text_content(payload_data.get("output_text"))
                 if direct_text:
-                    return direct_text
+                    return accept_text(direct_text)
             continue
         choice = choices[0] if isinstance(choices[0], dict) else {}
         if choice.get("finish_reason") in {"length", "max_tokens"}:
@@ -688,7 +712,7 @@ def call_openai_compatible_text(
         if not text:
             text = _extract_text_content(choice.get("text"))
         if text:
-            return text
+            return accept_text(text)
     if output_truncated:
         raise AIRequestError("output_truncated", "AI 返回内容因输出 Token 上限被截断")
     if compatibility_error is not None:

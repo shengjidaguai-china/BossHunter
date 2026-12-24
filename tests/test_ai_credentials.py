@@ -10,6 +10,7 @@ class AnthropicCredentialTests(unittest.TestCase):
         cache = getattr(credentials, "_MODEL_RESOLVE_CACHE", None)
         if cache is not None:
             cache.clear()
+        credentials._THINKING_REJECTED_CACHE.clear()
 
     def test_config_api_key_takes_precedence_over_env_vars(self):
         with patch.dict(
@@ -753,6 +754,7 @@ class AnthropicCredentialTests(unittest.TestCase):
         request = httpx.Request("POST", "https://gateway.example/v1/chat/completions")
         for parameter in ("reasoning effort", "reasoning_effort"):
             with self.subTest(parameter=parameter):
+                credentials._THINKING_REJECTED_CACHE.clear()
                 rejected = httpx.Response(
                     400,
                     request=request,
@@ -833,6 +835,113 @@ class AnthropicCredentialTests(unittest.TestCase):
         payload = post.call_args.kwargs["json"]
         self.assertNotIn("thinking", payload)
         self.assertEqual(payload["max_tokens"], 3072)
+
+
+class ThinkingRejectionCacheTests(unittest.TestCase):
+    """Issue #316: remember that a gateway rejects the probing ``thinking`` parameter."""
+
+    URL = "https://gateway.example/v1/chat/completions"
+
+    def setUp(self):
+        credentials._THINKING_REJECTED_CACHE.clear()
+        self.addCleanup(credentials._THINKING_REJECTED_CACHE.clear)
+        import httpx
+
+        self.request = httpx.Request("POST", self.URL)
+        self.httpx = httpx
+
+    def config(self, **ai):
+        return {"ai": {
+            "provider": "openai_compatible", "service": "custom", "base_url": "https://gateway.example/v1",
+            "model": "reasoning-model", "api_key": "local-secret", "thinking": "auto", **ai,
+        }}
+
+    def rejected(self, message='model does not support reasoning_effort "none"'):
+        return self.httpx.Response(400, request=self.request, json={"error": {"message": message}})
+
+    def ok(self, text="ok"):
+        return self.httpx.Response(
+            200, request=self.request,
+            json={"choices": [{"finish_reason": "stop", "message": {"content": text}}]},
+        )
+
+    def call(self, config, responses):
+        with patch("bosshunter.ai.credentials.httpx.post", side_effect=responses) as post:
+            result = credentials.call_openai_compatible_text("prompt", config, 256)
+        return result, post
+
+    def test_incomplete_fallback_does_not_disable_next_probe(self):
+        for data in ({"choices": []}, {"choices": [{"finish_reason": "length"}]}):
+            with self.subTest(data=data):
+                credentials._THINKING_REJECTED_CACHE.clear()
+                fallback = self.httpx.Response(200, request=self.request, json=data)
+                with self.assertRaises(credentials.AIRequestError):
+                    self.call(self.config(), [self.rejected(), fallback])
+                self.assertFalse(credentials._THINKING_REJECTED_CACHE)
+                _, post = self.call(self.config(), [self.ok()])
+                self.assertIn("thinking", post.call_args.kwargs["json"])
+
+    def test_direct_text_fallback_also_skips_next_probe(self):
+        fallback = self.httpx.Response(200, request=self.request, json={"output_text": "ok"})
+        self.assertEqual(self.call(self.config(), [self.rejected(), fallback])[0], "ok")
+        _, post = self.call(self.config(), [self.ok()])
+        self.assertNotIn("thinking", post.call_args.kwargs["json"])
+
+    def test_later_requests_skip_the_rejected_probe(self):
+        config = self.config()
+
+        first, post = self.call(config, [self.rejected(), self.ok("first")])
+        second, second_post = self.call(config, [self.ok("second")])
+
+        self.assertEqual((first, second), ("first", "second"))
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(second_post.call_count, 1)
+        self.assertNotIn("thinking", second_post.call_args.kwargs["json"])
+
+    def test_cache_is_written_only_after_the_fallback_succeeds(self):
+        config = self.config()
+
+        with self.assertRaises(credentials.AIRequestError):
+            self.call(config, [self.rejected(), self.rejected("unsupported parameter: temperature")])
+
+        self.assertFalse(credentials._THINKING_REJECTED_CACHE)
+        _, post = self.call(config, [self.ok()])
+        self.assertEqual(post.call_args.kwargs["json"]["thinking"], {"type": "disabled"})
+
+    def test_cache_is_scoped_to_endpoint_model_and_credential(self):
+        self.call(self.config(), [self.rejected(), self.ok()])
+
+        variants = (
+            self.config(model="other-model"),
+            self.config(api_key="other-secret"),
+            self.config(base_url="https://other.example/v1"),
+        )
+        for config in variants:
+            with self.subTest(config=config["ai"]):
+                _, post = self.call(config, [self.ok()])
+                self.assertEqual(post.call_args.kwargs["json"]["thinking"], {"type": "disabled"})
+
+        for entry in credentials._THINKING_REJECTED_CACHE:
+            self.assertNotIn("local-secret", entry)
+
+    def test_explicit_disabled_mode_ignores_the_cache(self):
+        self.call(self.config(), [self.rejected(), self.ok()])
+
+        result, post = self.call(self.config(thinking="disabled"), [self.ok("explicit")])
+
+        self.assertEqual(result, "explicit")
+        self.assertEqual(post.call_args.kwargs["json"]["thinking"], {"type": "disabled"})
+
+    def test_failed_cached_fallback_is_evicted_and_probed_again(self):
+        config = self.config()
+        self.call(config, [self.rejected(), self.ok()])
+
+        with self.assertRaises(credentials.AIRequestError):
+            self.call(config, [self.rejected("unsupported parameter: foo")])
+        self.assertFalse(credentials._THINKING_REJECTED_CACHE)
+
+        _, post = self.call(config, [self.ok()])
+        self.assertEqual(post.call_args.kwargs["json"]["thinking"], {"type": "disabled"})
 
 
 if __name__ == "__main__":

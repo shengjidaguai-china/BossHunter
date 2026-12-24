@@ -184,19 +184,25 @@ export function CollectJobsDialog({ open, mode = 'collect', activeTask, onClose,
   }
 
   const togglePlatform = (platform: PlatformId, enabled: boolean) => {
+    const nextOrder = enabled
+      ? [...order.filter(item => item !== platform), platform]
+      : order.filter(item => item !== platform)
+    const nextEnabled = nextOrder.filter(item => (item === platform ? enabled : drafts[item].enabled))
     updateDraft(platform, 'enabled', enabled)
-    setOrder(previous => enabled
-      ? [...previous.filter(item => item !== platform), platform]
-      : previous.filter(item => item !== platform))
+    setOrder(nextOrder)
+    if (nextEnabled.join(',') !== 'boss') setContinuous(false)
   }
 
   const move = (platform: PlatformId, direction: -1 | 1) => {
     setOrder(previous => {
-      const index = previous.indexOf(platform)
-      const target = index + direction
-      if (index < 0 || target < 0 || target >= previous.length) return previous
+      const enabled = previous.filter(item => drafts[item].enabled)
+      const enabledIndex = enabled.indexOf(platform)
+      const targetEnabledIndex = enabledIndex + direction
+      if (enabledIndex < 0 || targetEnabledIndex < 0 || targetEnabledIndex >= enabled.length) return previous
+      const first = previous.indexOf(enabled[enabledIndex])
+      const second = previous.indexOf(enabled[targetEnabledIndex])
       const next = [...previous]
-      ;[next[index], next[target]] = [next[target], next[index]]
+      ;[next[first], next[second]] = [next[second], next[first]]
       return next
     })
   }
