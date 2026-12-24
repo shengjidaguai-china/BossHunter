@@ -343,31 +343,59 @@ def ai_uses_no_auth(config: dict) -> bool:
 
 
 def _key_env_names(config: dict) -> tuple[str, ...]:
-    service = get_ai_service(config)
-    legacy = {
-        "deepseek": ("DEEPSEEK_API_KEY", "OPENAI_API_KEY"),
-        "doubao": ("ARK_API_KEY", "OPENAI_API_KEY"),
-        "custom": ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"),
-        "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
-    }
-    if service == "custom" and get_ai_provider(config) == "anthropic":
-        return legacy["anthropic"]
-    name = AI_SERVICE_PRESETS[service]["key_env"]
-    return legacy.get(service, (name,) if name else ())
+    """Env vars that may supply this service's key.
+
+    Only the service's own family is listed. The former cross-family
+    fallbacks (OPENAI_API_KEY for DeepSeek/Doubao, ANTHROPIC_API_KEY for a
+    custom OpenAI-compatible service) sent one provider's key to another
+    provider's preset host whenever the dedicated variable was absent.
+    """
+    if get_ai_provider(config) == "anthropic":
+        return ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+    name = AI_SERVICE_PRESETS[get_ai_service(config)]["key_env"]
+    return (name,) if name else ()
+
+
+def _base_url_env_for_key_env(key_env: str) -> str:
+    if key_env == "ANTHROPIC_AUTH_TOKEN":
+        return "ANTHROPIC_BASE_URL"
+    return key_env.replace("_API_KEY", "_BASE_URL")
 
 
 def _base_url_env_names(config: dict) -> tuple[str, ...]:
-    service = get_ai_service(config)
-    legacy = {
-        "deepseek": ("DEEPSEEK_BASE_URL", "OPENAI_BASE_URL"),
-        "doubao": ("ARK_BASE_URL", "OPENAI_BASE_URL"),
-        "custom": ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"),
-        "anthropic": ("ANTHROPIC_BASE_URL",),
-    }
-    if service == "custom" and get_ai_provider(config) == "anthropic":
-        return legacy["anthropic"]
-    key_env = AI_SERVICE_PRESETS[service]["key_env"]
-    return legacy.get(service, (key_env.replace("_API_KEY", "_BASE_URL"),) if key_env else ())
+    """Env vars that may supply this service's base URL (its own family)."""
+    if get_ai_provider(config) == "anthropic":
+        return ("ANTHROPIC_BASE_URL",)
+    key_env = AI_SERVICE_PRESETS[get_ai_service(config)]["key_env"]
+    return (_base_url_env_for_key_env(key_env),) if key_env else ()
+
+
+def _resolved_base_url_env_name(config: dict) -> str | None:
+    """Env var allowed to supply the base URL, bound to the credential source.
+
+    Credential and endpoint must come from the same source: a key saved in
+    local config is never redirected by an ambient ``*_BASE_URL`` variable,
+    and a key taken from one env family only pairs with that family's base
+    URL variable. With no credential at all (including explicit keyless
+    mode) the service's own base URL variable may still supply the endpoint,
+    because there is no secret to send anywhere.
+    """
+    ai_cfg = config.get("ai", {}) if isinstance(config, dict) else {}
+    if get_ai_service(config) in {"codex_cli", "claude_cli"} or ai_cfg.get("base_url"):
+        return None
+    if ai_uses_no_auth(config):
+        candidates = _base_url_env_names(config)
+    elif ai_cfg.get("api_key") or ai_cfg.get("auth_token"):
+        return None
+    else:
+        key_env = next(
+            (name for name in _key_env_names(config) if os.environ.get(name)), None
+        )
+        candidates = (
+            (_base_url_env_for_key_env(key_env),) if key_env
+            else _base_url_env_names(config)
+        )
+    return next((name for name in candidates if os.environ.get(name)), None)
 
 
 def get_ai_api_key(config: dict) -> str | None:
@@ -403,8 +431,9 @@ def get_ai_base_url(config: dict) -> str | None:
     service = get_ai_service(config)
     if service in {"codex_cli", "claude_cli"}:
         return None
+    env_name = _resolved_base_url_env_name(config)
     return (ai_cfg.get("base_url")
-            or next((os.environ[name] for name in _base_url_env_names(config) if os.environ.get(name)), None)
+            or (os.environ[env_name] if env_name else None)
             or AI_SERVICE_PRESETS[service]["base_url"] or None)
 
 
@@ -415,11 +444,10 @@ def get_ai_base_url_source(config: dict) -> str | None:
         return None
     if ai_cfg.get("base_url"):
         return "本地配置"
-    service = get_ai_service(config)
-    for env_name in _base_url_env_names(config):
-        if os.environ.get(env_name):
-            return env_name
-    if AI_SERVICE_PRESETS[service]["base_url"]:
+    env_name = _resolved_base_url_env_name(config)
+    if env_name:
+        return env_name
+    if AI_SERVICE_PRESETS[get_ai_service(config)]["base_url"]:
         return "服务商预设"
     return None
 

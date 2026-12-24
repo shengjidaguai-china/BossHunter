@@ -464,6 +464,81 @@ class AnthropicCredentialTests(unittest.TestCase):
         self.assertEqual(base_url, "https://ark.cn-beijing.volces.com/api/v3")
         self.assertEqual(source, "ARK_API_KEY")
 
+    def test_config_key_is_not_redirected_by_ambient_base_url_env(self):
+        # A key saved in the UI with an empty base_url must go to the preset
+        # host, never to whatever *_BASE_URL happens to be in the environment.
+        config = {"ai": {"service": "deepseek", "provider": "openai_compatible",
+                         "api_key": "fake-config-key", "base_url": ""}}
+        with patch.dict("os.environ", {
+            "OPENAI_BASE_URL": "https://ambient.example/v1",
+            "DEEPSEEK_BASE_URL": "https://also-ambient.example/v1",
+        }, clear=True):
+            self.assertEqual(credentials.get_ai_base_url(config), "https://api.deepseek.com")
+            self.assertEqual(credentials.get_ai_base_url_source(config), "服务商预设")
+
+    def test_env_key_only_pairs_with_same_family_base_url_env(self):
+        config = {"ai": {"service": "deepseek", "provider": "openai_compatible", "base_url": ""}}
+        with patch.dict("os.environ", {
+            "DEEPSEEK_API_KEY": "fake-deepseek-key",
+            "OPENAI_BASE_URL": "https://ambient.example/v1",
+        }, clear=True):
+            self.assertEqual(credentials.get_ai_api_key(config), "fake-deepseek-key")
+            self.assertEqual(credentials.get_ai_base_url(config), "https://api.deepseek.com")
+        with patch.dict("os.environ", {
+            "DEEPSEEK_API_KEY": "fake-deepseek-key",
+            "DEEPSEEK_BASE_URL": "https://gateway.example/v1",
+            "OPENAI_BASE_URL": "https://ambient.example/v1",
+        }, clear=True):
+            self.assertEqual(credentials.get_ai_base_url(config), "https://gateway.example/v1")
+            self.assertEqual(credentials.get_ai_base_url_source(config), "DEEPSEEK_BASE_URL")
+
+    def test_cross_family_env_key_is_not_used_for_another_service(self):
+        # Legacy fallback removed: OPENAI_API_KEY must not be sent to the
+        # DeepSeek/Doubao preset hosts, and ANTHROPIC_API_KEY must not be
+        # sent to a custom OpenAI-compatible endpoint.
+        cases = [
+            ({"ai": {"service": "deepseek", "provider": "openai_compatible"}},
+             {"OPENAI_API_KEY": "fake-openai-key"}),
+            ({"ai": {"service": "doubao", "provider": "openai_compatible"}},
+             {"OPENAI_API_KEY": "fake-openai-key"}),
+            ({"ai": {"service": "custom", "provider": "openai_compatible"}},
+             {"ANTHROPIC_API_KEY": "fake-anthropic-key"}),
+        ]
+        for config, env in cases:
+            with self.subTest(service=config["ai"]["service"]):
+                with patch.dict("os.environ", env, clear=True):
+                    self.assertIsNone(credentials.get_ai_api_key(config))
+                    self.assertIsNone(credentials.get_ai_key_source(config))
+
+    def test_anthropic_config_key_ignores_env_base_url_but_env_token_pairs(self):
+        config = {"ai": {"service": "anthropic", "provider": "anthropic",
+                         "api_key": "fake-config-key", "base_url": ""}}
+        with patch.dict("os.environ", {"ANTHROPIC_BASE_URL": "https://ambient.example"}, clear=True):
+            self.assertIsNone(credentials.get_ai_base_url(config))
+            self.assertNotIn("base_url", credentials.build_anthropic_client_kwargs(config))
+        env_config = {"ai": {"service": "anthropic", "provider": "anthropic", "base_url": ""}}
+        with patch.dict("os.environ", {
+            "ANTHROPIC_AUTH_TOKEN": "fake-token",
+            "ANTHROPIC_BASE_URL": "https://gateway.example",
+        }, clear=True):
+            self.assertEqual(credentials.get_ai_base_url(env_config), "https://gateway.example")
+            self.assertEqual(credentials.get_ai_key_source(env_config), "ANTHROPIC_AUTH_TOKEN")
+
+    def test_keyless_mode_still_uses_service_base_url_env(self):
+        config = {"ai": {"service": "ollama", "provider": "openai_compatible",
+                         "auth_mode": "none", "api_key": "stale-config-key", "base_url": ""}}
+        with patch.dict("os.environ", {"OLLAMA_BASE_URL": "http://192.0.2.10:11434/v1"}, clear=True):
+            self.assertIsNone(credentials.get_ai_api_key(config))
+            self.assertEqual(credentials.get_ai_base_url(config), "http://192.0.2.10:11434/v1")
+
+    def test_explicit_config_base_url_still_pairs_with_env_key(self):
+        config = {"ai": {"service": "deepseek", "provider": "openai_compatible",
+                         "base_url": "https://gateway.example/v1"}}
+        with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "fake-deepseek-key"}, clear=True):
+            self.assertEqual(credentials.get_ai_api_key(config), "fake-deepseek-key")
+            self.assertEqual(credentials.get_ai_base_url(config), "https://gateway.example/v1")
+            self.assertEqual(credentials.get_ai_base_url_source(config), "本地配置")
+
     def test_openai_compatible_call_uses_service_preset_without_exposing_key(self):
         class CompletionResponse:
             def raise_for_status(self):

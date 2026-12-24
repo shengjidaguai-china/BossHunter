@@ -141,7 +141,9 @@ ai:
   greeting_style_suggestions: false  # 可选质量提醒；只检查一次，不拒绝或自动改写文案
   resume_max_pages: 3
   # 建议在本地面板填写 api_key；它会单独保存在忽略提交的本地凭据文件中，不写入 config.yaml
-  # base_url 填写后优先生效；留空时才读取对应环境变量或使用服务商默认地址
+  # base_url 填写后优先生效；留空时使用服务商默认地址。凭据与端点同源：
+  # 本地填写的 api_key 不会被环境变量 *_BASE_URL 改道，环境变量 Key 只配同族 *_BASE_URL；
+  # 需要自定义网关时请把 base_url 与 Key 一起写在本地配置，或成对设置同族环境变量。
   # （ANTHROPIC_API_KEY / DEEPSEEK_API_KEY / ARK_API_KEY / OPENAI_API_KEY）
   # 本机 AI：service 选 codex_cli 或 claude_cli，provider 设 local_cli，model 可留空。
   # 先在终端登录工具，再在面板保存并点击“验证并授权”；不需要复制工具的登录凭据。
