@@ -16,6 +16,13 @@ def test_delivery_requires_local_opt_in_and_existing_space():
         assert not platform_supports("liepin", "monitor", config)
 
 
+def test_collection_only_platform_cannot_opt_in_to_resume_delivery():
+    config = {"delivery": {"ego_task_space_id": 7, "platforms": {"yupao": {"enabled": True}}}}
+    assert platform_supports("yupao", "collect", config)
+    assert not platform_supports("yupao", "deliver", config)
+    assert not delivery_capabilities(config)["yupao"]["enabled"]
+
+
 def test_delivery_capabilities_explain_confirmed_action():
     config = {"delivery": {"ego_task_space_id": 7, "platforms": {"liepin": {"enabled": True}}}}
     caps = delivery_capabilities(config)
