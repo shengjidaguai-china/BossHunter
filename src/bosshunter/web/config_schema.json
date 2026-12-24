@@ -39,7 +39,7 @@
       "label": "岗位采集队列",
       "icon": "ListOrdered",
       "fields": [
-        {"key": "default_order", "label": "默认平台顺序", "type": "multi-select", "options": ["boss", "zhilian", "51job", "liepin", "shixiseng"], "default": ["boss"]},
+        {"key": "default_order", "label": "默认平台顺序", "type": "multi-select", "options": ["boss", "zhilian", "51job", "liepin", "yupao", "shixiseng"], "default": ["boss"]},
         {"key": "auto_score_default", "label": "采集后自动评分", "type": "switch", "default": false}
       ]
     },
@@ -51,6 +51,8 @@
         {"key": "boss", "label": "BOSS 直聘独立设置", "type": "object", "description": "配置页保存 BOSS 的关键词、城市、页数和排序；城市编码由系统管理"},
         {"key": "zhilian", "label": "智联招聘独立设置", "type": "object", "description": "配置页保存智联的关键词、城市、页数和排序；当前默认只开放采集、评分和招呼语生成"},
         {"key": "51job", "label": "前程无忧独立设置", "type": "object", "description": "当前开放已验证的北京、上海采集、评分和招呼语生成；验证码或限流会立即停止"},
+        {"key": "liepin", "label": "猎聘独立设置", "type": "object", "description": "按城市和关键词采集猎聘职位"},
+        {"key": "yupao", "label": "鱼泡直聘独立设置", "type": "object", "description": "按城市和关键词采集公开首屏职位"},
         {"key": "shixiseng", "label": "实习僧独立设置", "type": "object", "description": "通过已登录的 Chrome 按关键词和城市采集实习岗位"}
       ]
     },
@@ -98,10 +100,12 @@
       "label": "AI 设置",
       "icon": "Brain",
       "fields": [
-        {"key": "service", "label": "AI 服务商", "type": "select", "options": ["anthropic", "deepseek", "doubao", "custom"], "default": "anthropic", "description": "支持 Claude、DeepSeek、豆包和其他 OpenAI 兼容接口"},
-        {"key": "provider", "label": "接口协议", "type": "select", "options": ["anthropic", "openai_compatible"], "default": "anthropic", "description": "由服务商预设自动选择"},
+        {"key": "service", "label": "AI 服务商", "type": "select", "options_from": "ai_services", "default": "anthropic", "description": "从服务商注册表读取预设；其他服务通过 custom 接入，模型 ID 和部署设备不受限制"},
+        {"key": "provider", "label": "接口协议", "type": "select", "options": ["anthropic", "openai_compatible", "local_cli"], "default": "anthropic", "description": "由服务商预设自动选择"},
         {"key": "model", "label": "模型名称", "type": "text", "default": "claude-sonnet-4-6"},
         {"key": "api_key", "label": "API Key", "type": "password", "description": "填写后优先生效；留空时才读取环境变量"},
+        {"key": "auth_mode", "label": "认证方式", "type": "select", "options": ["api_key", "none"], "description": "由预设选择默认值；无需认证模式不读取或发送任何 API Key"},
+        {"key": "token_limit_field", "label": "输出 Token 参数", "type": "select", "options": ["max_tokens", "max_completion_tokens"], "description": "由预设选择默认值，也可按模型接口手动设置"},
         {"key": "base_url", "label": "Base URL", "type": "text", "placeholder": "留空使用默认", "default": "", "description": "填写后优先生效；留空时使用环境变量或服务商默认地址"},
         {"key": "thinking", "label": "Thinking 模式", "type": "select", "options": ["auto", "disabled", "enabled", "off"], "default": "auto", "description": "auto 优先关闭推理输出，不兼容时安全回退；off 不发送 thinking 参数"},
         {"key": "thinking_budget", "label": "Thinking 预算", "type": "number", "min": 1024, "max": 32768, "default": 2048, "description": "仅 enabled 模式使用"},

@@ -10,6 +10,8 @@ from uuid import uuid4
 
 from bosshunter.cities import get_city_map
 from bosshunter.collection.base import CollectionError, CollectorHooks
+from bosshunter.collection.capabilities import PLATFORM_LABELS
+from bosshunter.collection.platforms.yupao import YUPAO_CITIES, YupaoCollector
 from bosshunter.collection.city_yield import normalize_city_policy
 from bosshunter.collection.models import (
     CollectionProgress,
@@ -45,12 +47,13 @@ from bosshunter.job_filters import (
 from bosshunter.outsourcing import load_rules
 
 
-SUPPORTED_PLATFORMS = {"boss", "zhilian", "51job", "liepin", "shixiseng"}
+SUPPORTED_PLATFORMS = set(PLATFORM_LABELS)
 SORT_OPTIONS = {
     "boss": {"default", "newest"},
     "zhilian": {"default", "newest"},
     "51job": {"default"},
     "liepin": {"default", "newest"},
+    "yupao": {"default"},
     "shixiseng": {"default"},
 }
 
@@ -92,9 +95,9 @@ def normalize_collection_options(config: dict[str, Any], raw_options: dict[str, 
     ):
         boss_search = dict(legacy_search)
     platforms: dict[str, Any] = {}
-    for platform in SORT_OPTIONS:
-        platform_config = configured_platforms.get(platform)
-        fallback = platform_config.get("search", {}) if isinstance(platform_config, dict) else {}
+    for platform in PLATFORM_LABELS:
+        settings = configured_platforms.get(platform)
+        fallback = settings.get("search", {}) if isinstance(settings, dict) else {}
         if platform == "boss":
             fallback = boss_search
         value = raw_platforms.get(platform) if isinstance(raw_platforms.get(platform), dict) else {}
@@ -172,7 +175,7 @@ def validate_collection_options(options: dict[str, Any]) -> dict[str, Any]:
     if len(order) != len(set(order)):
         raise ValueError("采集平台顺序不能重复")
     if any(platform not in SUPPORTED_PLATFORMS for platform in order):
-        raise ValueError("采集平台只支持 boss、zhilian、51job、liepin 或 shixiseng")
+        raise ValueError("采集平台只支持 " + "、".join(PLATFORM_LABELS))
     if not isinstance(platforms, dict) or set(platforms) != set(order):
         raise ValueError("平台顺序与平台配置不一致")
     if not isinstance(options.get("auto_score", False), bool):
@@ -199,6 +202,13 @@ def validate_collection_options(options: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"{platform} 至少需要一个城市")
         city_codes = value.get("city_codes") if isinstance(value.get("city_codes"), dict) else {}
         city_codes = {str(key).strip(): str(code).strip() for key, code in city_codes.items() if str(key).strip()}
+        if platform == "yupao":
+            city_codes = {}
+            for city in cities:
+                code = YUPAO_CITIES.get(city) or YUPAO_CITIES.get(city.removesuffix("市"))
+                if not code:
+                    raise ValueError(f"{PLATFORM_LABELS[platform]}未收录城市：{city}")
+                city_codes[city] = code
         if platform == "zhilian":
             for city in cities:
                 resolved = get_zhilian_city_code(city)
@@ -233,11 +243,13 @@ def validate_collection_options(options: dict[str, Any]) -> dict[str, Any]:
                 names = "、".join(unsupported_cities)
                 raise ValueError(f"猎聘当前只开放已验证城市：{names} 尚未支持；不会猜测城市编码")
         try:
-            max_pages = int(value.get("max_pages", 3))
+            max_pages = int(value.get("max_pages", 1 if platform == "yupao" else 3))
         except (TypeError, ValueError) as exc:
             raise ValueError(f"{platform} 最大页数必须是整数") from exc
         if not 1 <= max_pages <= 10:
             raise ValueError(f"{platform} 最大页数范围为 1-10")
+        if platform == "yupao" and max_pages != 1:
+            raise ValueError("鱼泡直聘每个城市、关键词仅支持公开首屏，请将最大页数设为 1")
         sort = str(value.get("sort") or "default").strip()
         if sort not in SORT_OPTIONS[platform]:
             raise ValueError(f"{platform} 排序方式无效")
@@ -445,6 +457,7 @@ class CollectionOrchestrator:
             "zhilian": ZhilianCollector,
             "51job": Job51Collector,
             "liepin": LiepinCollector,
+            "yupao": lambda: YupaoCollector(config),
         })
         self.run_id = run_id or str(uuid4())
         self.task_id = task_id
