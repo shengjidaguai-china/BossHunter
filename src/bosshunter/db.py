@@ -1509,6 +1509,25 @@ def get_active_platform_safety_lock(conn: sqlite3.Connection) -> dict[str, str] 
     return {"reason": str(row["reason"]), "locked_until": locked_until.isoformat()}
 
 
+def count_sent_today(conn: sqlite3.Connection) -> int:
+    """Count greetings sent during the current local calendar day.
+
+    history.created_at is stored in UTC (CURRENT_TIMESTAMP), so the day
+    boundary must be evaluated in local time -- the same predicate the
+    dashboard's today funnel uses. Comparing UTC dates instead would keep
+    yesterday evening's sends on today's quota until 08:00 in UTC+8 and
+    then reset the quota mid-morning.
+    """
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS cnt FROM history
+        WHERE action = 'sent'
+          AND datetime(created_at, 'localtime') >= datetime('now', 'localtime', 'start of day')
+        """
+    ).fetchone()
+    return int(row["cnt"] if row else 0)
+
+
 def get_funnel_stats(conn: sqlite3.Connection, *, today: bool = False) -> dict[str, int]:
     """Get cumulative or local-calendar-day funnel counts for dashboard."""
     time_scope = (

@@ -1,4 +1,6 @@
+import os
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -6,6 +8,7 @@ from unittest.mock import patch
 
 from bosshunter.db import (
     add_history,
+    count_sent_today,
     get_db,
     get_funnel_stats,
     get_jobs_pending_confirmation,
@@ -806,6 +809,47 @@ class JobSelectionTests(unittest.TestCase):
         self.assertEqual(today_stats["采集总数"], 0)
         self.assertEqual(today_stats["发送"], 1)
         self.assertEqual(total_stats["发送"], 1)
+
+    def test_count_sent_today_uses_local_calendar_day(self):
+        # history.created_at is UTC. The daily quota must reset at local
+        # midnight, not UTC midnight (08:00 in UTC+8). Force a UTC+8 zone
+        # where tzset exists so the boundary rows below also discriminate
+        # against a UTC-date predicate on UTC CI runners; on Windows
+        # (no tzset) the same assertions still hold in the local zone.
+        previous_tz = os.environ.get("TZ")
+        if hasattr(time, "tzset"):
+            os.environ["TZ"] = "Asia/Shanghai"
+            time.tzset()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                db = get_db(Path(tmp) / "bosshunter.db")
+                try:
+                    insert_job(db, _job("quota-job"))
+                    # Exactly local midnight today (stored back as UTC),
+                    # one second before it, right now, and a non-sent
+                    # action today. Only the first and third count.
+                    for action, created_at in (
+                        ("sent", "datetime('now', 'localtime', 'start of day', 'utc')"),
+                        ("sent", "datetime('now', 'localtime', 'start of day', '-1 second', 'utc')"),
+                        ("sent", "CURRENT_TIMESTAMP"),
+                        ("approved", "CURRENT_TIMESTAMP"),
+                    ):
+                        db.execute(
+                            f"INSERT INTO history (job_id, action, created_at) "
+                            f"VALUES (?, ?, {created_at})",
+                            ("quota-job", action),
+                        )
+                    db.commit()
+                    self.assertEqual(count_sent_today(db), 2)
+                finally:
+                    db.close()
+        finally:
+            if hasattr(time, "tzset"):
+                if previous_tz is None:
+                    os.environ.pop("TZ", None)
+                else:
+                    os.environ["TZ"] = previous_tz
+                time.tzset()
 
     def test_ready_to_send_requires_a_non_empty_greeting(self):
         with tempfile.TemporaryDirectory() as tmp:

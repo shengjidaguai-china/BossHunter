@@ -22,7 +22,7 @@ from bosshunter.browser import (
 )
 from bosshunter.db import (
     get_db, get_jobs_ready_to_send, update_job_status, update_job_last_error,
-    add_history, add_risk_event, set_platform_safety_lock,
+    add_history, add_risk_event, set_platform_safety_lock, count_sent_today,
 )
 from bosshunter.collection.capabilities import platform_supports
 from bosshunter.throttle import RequestThrottle, SendWindowChecker, ProgressiveBackoff, should_take_day_off
@@ -1143,11 +1143,8 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     interval_min = throttle_config.get("interval_min", 60)
     interval_max = throttle_config.get("interval_max", 180)
 
-    # Count today's sent
-    today_sent = db.execute(
-        "SELECT COUNT(*) as cnt FROM history WHERE action='sent' AND date(created_at)=date('now')"
-    ).fetchone()
-    already_sent = today_sent["cnt"] if today_sent else 0
+    # Count today's sent (local calendar day, matching the dashboard)
+    already_sent = count_sent_today(db)
 
     remaining_quota = daily_limit - already_sent
     send_report["already_sent"] = already_sent

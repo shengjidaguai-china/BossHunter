@@ -50,6 +50,7 @@ from bosshunter.db import (
 	JobDeletionConflictError,
 	JobManualSentConflictError,
 	add_history,
+	count_sent_today,
 	count_unresolved_monitor_items,
 	get_active_platform_safety_lock,
 	get_daily_activity,
@@ -1546,10 +1547,7 @@ def api_workbench():
 		config = load_config(CONFIG_PATH)
 		threshold = config.get("scoring", {}).get("threshold", 60)
 		daily_limit = int(config.get("throttle", {}).get("daily_limit", 30) or 30)
-		today_sent_row = db.execute(
-			"SELECT COUNT(*) AS cnt FROM history WHERE action='sent' AND date(created_at)=date('now')"
-		).fetchone()
-		today_sent = int(today_sent_row["cnt"] if today_sent_row else 0)
+		today_sent = count_sent_today(db)
 		status = task_runner.status()
 		return _json_response({
 			"funnel": get_funnel_stats(db),
