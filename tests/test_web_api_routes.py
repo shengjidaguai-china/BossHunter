@@ -778,6 +778,28 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertTrue(headers["Content-Type"].startswith("application/javascript"))
         self.assertIn("console.log", body)
 
+    def test_web_assets_reject_sibling_prefix_traversal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            frontend_dir = Path(tmp)
+            assets_dir = frontend_dir / "assets"
+            secret_dir = frontend_dir / "assets-secret"
+            assets_dir.mkdir()
+            secret_dir.mkdir()
+            (assets_dir / "app.js").write_text("console.log('ok')\n", encoding="utf-8")
+            (secret_dir / "key.txt").write_text("SECRET_TOKEN", encoding="utf-8")
+
+            with patch.object(server, "FRONTEND_DIR", frontend_dir):
+                ok_status, _, ok_body = self._request("/assets/app.js")
+                bad_status, _, bad_body = self._request("/assets/../assets-secret/key.txt")
+                direct = server._serve_static("../assets-secret/key.txt", assets_dir)
+
+        self.assertTrue(ok_status.startswith("200"))
+        self.assertIn("console.log", ok_body)
+        self.assertTrue(bad_status.startswith(("403", "404")), bad_status)
+        self.assertNotIn("SECRET_TOKEN", bad_body)
+        self.assertNotIsInstance(direct, bytes)
+        self.assertIn(direct.status_code, (403, 404))
+
     def test_web_api_workbench_preflight_full_returns_json_payload(self):
         # Arrange
         with tempfile.TemporaryDirectory() as tmp:

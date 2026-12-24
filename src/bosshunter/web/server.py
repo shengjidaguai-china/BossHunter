@@ -3601,7 +3601,7 @@ def _serve_static(filename: str, root: Path):
 	"""
 	file_path = (root / filename).resolve()
 	resolved_root = root.resolve()
-	if str(file_path).startswith(str(resolved_root)):
+	if file_path.is_relative_to(resolved_root):
 		try:
 			data = file_path.read_bytes()
 		except OSError:
