@@ -17,7 +17,7 @@ from bosshunter.web.resume_text import sanitize_resume_text
 MAX_DOCX_XML_SIZE = 20 * 1024 * 1024
 SUPPORTED_RESUME_EXTENSIONS = {".md", ".docx", ".pdf"}
 _WINDOWS_INVALID_CHARS_RE = re.compile(r'[<>:"|?*]')
-_WINDOWS_RESERVED_STEM_RE = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$", re.IGNORECASE)
+_WINDOWS_RESERVED_STEM_RE = re.compile(r"^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])$", re.IGNORECASE)
 _WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _W = f"{{{_WORD_NAMESPACE}}}"
 
@@ -46,13 +46,12 @@ def safe_resume_filename(raw_filename: str) -> str:
 	stem = _WINDOWS_INVALID_CHARS_RE.sub("_", stem).strip().strip(".")
 	if not stem or not stem.strip("_"):
 		stem = "resume"
-	elif _WINDOWS_RESERVED_STEM_RE.match(stem.split(".", 1)[0].rstrip(" ")):
-		stem = f"_{stem}"
 
-	# Keep the final name comfortably below common 255-byte filesystem limits.
-	safe_stem = _truncate_utf8(stem, 200 - len(suffix.encode("utf-8"))).rstrip(" .")
-	if not safe_stem:
-		safe_stem = "resume"
+	# Truncation and removing trailing spaces can expose a device name.
+	budget = 200 - len(suffix.encode("utf-8"))
+	safe_stem = _truncate_utf8(stem, budget).rstrip(" .") or "resume"
+	if _WINDOWS_RESERVED_STEM_RE.fullmatch(safe_stem.split(".", 1)[0].rstrip(" ")):
+		safe_stem = "_" + _truncate_utf8(safe_stem, budget - 1).rstrip(" .")
 	return f"{safe_stem}{suffix}"
 
 
