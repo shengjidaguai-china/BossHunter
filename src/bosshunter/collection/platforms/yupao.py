@@ -10,7 +10,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from bosshunter import browser
-from bosshunter.ai.prefilter import salary_filter_result
+from bosshunter.ai.prefilter import _contains_internship_signal, salary_filter_result
 from bosshunter.collection.base import CollectionError, CollectorHooks
 from bosshunter.collection.models import JobCandidate, PlatformCollectionRequest, PlatformCollectionResult
 from bosshunter.throttle import SendWindowChecker, should_take_day_off
@@ -239,8 +239,8 @@ class YupaoCollector:
             reason = ""
             if city_name != "全国" and not candidate.city.startswith(city_name):
                 reason = "职位地点与搜索城市不符或无法核实"
-            elif not profile.get("allow_internship") and "实习" in candidate.title:
-                reason = "当前设置不接受实习岗位"
+            elif not profile.get("allow_internship") and _contains_internship_signal({"title": candidate.title}):
+                reason = "当前设置不接受实习/管培岗位"
             else:
                 score, message = salary_filter_result(candidate.salary, profile)
                 if not score:
