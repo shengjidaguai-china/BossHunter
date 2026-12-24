@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -432,6 +433,30 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertTrue(payload["success"])
         self.assertEqual(payload["preferences"]["cities"], ["杭州"])
         self.assertNotIn("private-agent-key", apply_body)
+
+    @unittest.skipUnless(os.name == "nt", "Windows sharing semantics")
+    def test_agent_block_company_save_recovers_from_windows_reader(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            config_path = base_dir / "config.yaml"
+            config_path.write_text("profile:\n  blocked_companies: []\n", encoding="utf-8")
+            server.set_base_dir(base_dir)
+            request = {"preferences": {"blocked_companies": ["Test Company"]}}
+            status, _, body = self._request("/api/agent/config/preview", "POST", request)
+            self.assertTrue(status.startswith("200"), body)
+            self.assertEqual(yaml.safe_load(config_path.read_text())["profile"]["blocked_companies"], [])
+
+            with config_path.open(encoding="utf-8") as reader:
+                with patch("bosshunter.config.time.sleep", side_effect=lambda _: reader.close()) as wait:
+                    status, _, body = self._request(
+                        "/api/agent/config/apply", "POST", {**request, "confirm": True}
+                    )
+                wait.assert_called_once()
+
+            self.assertTrue(status.startswith("200"), body)
+            self.assertTrue(json.loads(body)["success"])
+            self.assertEqual(yaml.safe_load(config_path.read_text())["profile"]["blocked_companies"], ["Test Company"])
+            self.assertEqual(list(base_dir.glob("*.tmp")), [])
 
     def test_agent_onboarding_uses_local_preferences_not_platform_history(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -988,6 +1013,43 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertEqual(payload["limit"], 15)
         self.assertEqual(payload["offset"], 0)
 
+    def test_job_search_handles_multi_platform_salaries_and_safe_city_filters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                samples = [
+                    ("zhilian-yuan", "zhilian", "8000-15000元", "北京·朝阳区"),
+                    ("job51-wan", "51job", "8千-1.2万", "上海·浦东新区"),
+                    ("yupao-wan", "yupao", "1.5-2万/月", "深圳"),
+                    ("annual", "51job", "24-30万/年", "杭州"),
+                    ("daily-k", "boss", "1.5k/天", "北京"),
+                    ("low-yuan", "zhilian", "5000-7000元", "北京"),
+                ]
+                for job_id, platform, salary, city in samples:
+                    job = _job(job_id)
+                    job.update({"source_platform": platform, "salary": salary, "city": city})
+                    insert_job(db, job)
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            status, _, body = self._request("/api/jobs/search?salary_min=10&salary_max=18")
+            self.assertTrue(status.startswith("200"), body)
+            payload = json.loads(body)
+            self.assertEqual(
+                {job["id"] for job in payload["items"]},
+                {"zhilian-yuan", "job51-wan", "yupao-wan"},
+            )
+
+            sep_status, _, sep_body = self._request(f"/api/jobs/search?city={quote('·', safe='')}")
+            self.assertTrue(sep_status.startswith("200"), sep_body)
+            self.assertEqual(json.loads(sep_body)["items"], [])
+
+            wild_status, _, wild_body = self._request(f"/api/jobs/search?city={quote('%', safe='')}")
+            self.assertTrue(wild_status.startswith("200"), wild_body)
+            self.assertEqual(json.loads(wild_body)["items"], [])
+
     def test_job_search_and_filtered_export_match_literal_keywords(self):
         cases = [
             ("%", "100% remote", "1000 remote"),
@@ -1514,12 +1576,11 @@ class WebApiRouteTests(unittest.TestCase):
             base_dir = Path(tmp)
             db = get_db(base_dir / "data" / "bosshunter.db")
             try:
-                # Funnel "today" uses the machine's local calendar day. Keep fixtures
-                # in the same clock so this remains stable around local midnight.
-                now = datetime.now()
+                # SQLite stores UTC and converts to local time for the daily funnel.
+                now = datetime.now(UTC)
                 fixtures = (
                     ("today-ready", "ready", now),
-                    ("today-sent", "sent", now - timedelta(hours=1)),
+                    ("today-sent", "sent", now),
                     ("older-sent", "sent", now - timedelta(days=2)),
                 )
                 for job_id, job_status, created_at in fixtures:
@@ -1530,6 +1591,11 @@ class WebApiRouteTests(unittest.TestCase):
                         "UPDATE jobs SET created_at = ? WHERE id = ?",
                         (created_at.strftime("%Y-%m-%d %H:%M:%S"), job_id),
                     )
+                    if job_status == "sent":
+                        db.execute(
+                            "INSERT INTO history (job_id, action, created_at) VALUES (?, 'sent', ?)",
+                            (job_id, created_at.strftime("%Y-%m-%d %H:%M:%S")),
+                        )
                 db.commit()
             finally:
                 db.close()

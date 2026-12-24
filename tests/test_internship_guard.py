@@ -68,7 +68,7 @@ def test_scope_and_legacy_precedence(filters, expected):
     assert internship_only(config) is expected
 
 
-@pytest.mark.parametrize("platform", ["zhilian", "51job", "liepin"])
+@pytest.mark.parametrize("platform", ["zhilian", "51job", "liepin", "yupao"])
 def test_guard_does_not_apply_to_other_platforms(platform):
     assert not internship_rejection({"title": "全职", "source_platform": platform}, CONFIG)
 
@@ -136,7 +136,9 @@ def test_collector_waits_for_detail_then_guards(title, jd, count):
     _, items, events, scripts = collect_fixture(title, jd)
     assert JS_EXTRACT_DETAIL in scripts  # type missing on card must reach JD
     assert len(items) == count
-    assert sum(bool(e.get("increment_filtered")) for e in events) == 1 - count
+    filtered = [e for e in events if e.get("increment_filtered")]
+    assert len(filtered) == 1 - count
+    assert all(isinstance(e.get("filtered_candidate"), JobCandidate) for e in filtered)
 
 
 @pytest.mark.parametrize("applied", [False, None, "true", {}])

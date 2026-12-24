@@ -4,6 +4,7 @@ PLATFORM_CAPABILITIES: dict[str, frozenset[str]] = {
     "boss": frozenset({"collect", "score", "greet", "deliver", "monitor"}),
     "zhilian": frozenset({"collect", "score", "greet"}),
     "51job": frozenset({"collect", "score", "greet"}),
+    "yupao": frozenset({"collect", "score", "greet"}),
     "liepin": frozenset({"collect", "score", "greet"}),
 }
 
@@ -15,7 +16,7 @@ def platform_supports(platform: str, capability: str, config: dict | None = None
         return False
     if capability not in {"deliver", "monitor", "inspect_feedback"}:
         return capability in PLATFORM_CAPABILITIES.get(platform, ())
-    if platform not in PLATFORM_CAPABILITIES:
+    if platform not in {"boss", "zhilian", "51job", "liepin"}:
         return False
     delivery = (config or {}).get("delivery")
     delivery = delivery if isinstance(delivery, dict) else {}
@@ -50,3 +51,9 @@ def delivery_action(config: dict, platform: str) -> str:
         return "greeting"
     options = config.get("delivery", {}).get("platforms", {}).get(platform, {})
     return "greeting" if platform == "liepin" and options.get("action") == "chat" else "apply_resume"
+
+
+PLATFORM_LABELS = {
+    "boss": "BOSS 直聘", "zhilian": "智联招聘", "51job": "前程无忧",
+    "liepin": "猎聘", "yupao": "鱼泡直聘",
+}
