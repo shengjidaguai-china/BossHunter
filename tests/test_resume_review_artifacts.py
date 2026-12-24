@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from bosshunter.db import get_db
 
@@ -128,6 +128,66 @@ class ResumeMasterPolicyTests(unittest.TestCase):
 
         self.assertTrue(result)
         close_tab.assert_called_once_with("target-1")
+
+
+class SafeResumeBasenameTests(unittest.TestCase):
+    def test_job_id_is_sanitized_without_renaming_normal_ids(self):
+        from bosshunter.ai.resume import _safe_resume_basename
+
+        cases = [
+            # Normal Boss ids keep their exact filename.
+            ("abc123XYZ-_", "Example_Engineer_abc123XYZ-_"),
+            # Non-Boss storage ids contain a colon, illegal on Windows.
+            ("zhilian:123", "Example_Engineer_zhilian_123"),
+            ("liepin:abc/def", "Example_Engineer_liepin_abc_def"),
+            # Path traversal collapses to a single inert component.
+            ("x/../../../pwned", "Example_Engineer_x_.._.._.._pwned"),
+            (r"..\..\pwned", "Example_Engineer__.._pwned"),
+            ('a:b*c?d"e<f>g|h', "Example_Engineer_a_b_c_d_e_f_g_h"),
+            ("a\x00b\x1fc\x7fd", "Example_Engineer_a_b_c_d"),
+            (" ..abc.. ", "Example_Engineer_abc"),
+        ]
+        for job_id, expected in cases:
+            with self.subTest(job_id=job_id):
+                basename = _safe_resume_basename(
+                    {"company": "Example", "title": "Engineer", "id": job_id}
+                )
+                self.assertEqual(basename, expected)
+                self.assertNotIn("/", basename)
+                self.assertNotIn("\\", basename)
+                self.assertEqual(Path(basename).name, basename)
+
+    def test_symbol_only_job_id_falls_back_to_stable_hash(self):
+        from bosshunter.ai.resume import _safe_resume_basename
+
+        basenames = {
+            _safe_resume_basename({"company": "Example", "title": "Engineer", "id": job_id})
+            for job_id in ("///", "...", " :*? ", "")
+        }
+        # Each symbol-only id gets its own deterministic hash fallback.
+        self.assertEqual(len(basenames), 4)
+        for basename in basenames:
+            suffix = basename.removeprefix("Example_Engineer_job_")
+            self.assertEqual(len(suffix), 12)
+            int(suffix, 16)  # hex digest
+
+    def test_save_artifacts_with_traversal_id_stays_in_output_dir(self):
+        from bosshunter.ai.resume import _save_resume_artifacts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output_dir = Path(tmp) / "resumes"
+            job = {"company": "Example", "title": "Engineer", "id": "x/../../../pwned"}
+            config = {"profile": {"resume_output_dir": str(output_dir)}}
+            with patch("bosshunter.ai.resume._render_png", return_value=False), patch(
+                "bosshunter.ai.resume._render_pdf", return_value=False
+            ):
+                saved = _save_resume_artifacts(
+                    MagicMock(), job, config, "# Resume\n", source="test"
+                )
+
+            self.assertEqual(saved.resolve().parent, output_dir.resolve())
+            self.assertTrue(saved.is_file())
+            self.assertFalse((Path(tmp) / "pwned.md").exists())
 
 
 class ResumeSchemaTests(unittest.TestCase):
