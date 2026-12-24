@@ -148,6 +148,25 @@ class RecontactTests(unittest.TestCase):
             opened.assert_not_called()
         db.close()
 
+    def test_preexisting_greeting_is_not_a_new_delivery_receipt(self):
+        self.seed("previous")
+        previous = {"success": True, "already_present": True, "verified": True}
+        with (
+            patch.object(recontact, "should_take_day_off", return_value=False),
+            patch("bosshunter.executor.sender._send_greeting_once", return_value=(previous, None)) as check,
+        ):
+            report = recontact.send_recontacts(self.config(["previous"]), db_path=self.path)
+        check.assert_called_once()
+        self.assertEqual(report["sent"], 0)
+        self.assertEqual(report["unverified"], 1)
+        db = get_db(self.path)
+        try:
+            self.assertEqual(db.execute("SELECT status FROM jobs WHERE id='previous'").fetchone()[0], "sent")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM history WHERE action='follow_up_sent'").fetchone()[0], 0)
+            self.assertEqual(recontact.get_recontact_sent_today(db), [])
+        finally:
+            db.close()
+
     def test_success_moves_to_daily_bucket_and_cannot_be_repeated_after_database_reopen(self):
         greeting = self.seed("daily-success")
         report, sent, _ = self.run_worker(["daily-success"], {
