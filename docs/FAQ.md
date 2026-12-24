@@ -15,7 +15,7 @@
 
 ## 支持哪些 AI 服务？
 
-支持官方 Anthropic、Anthropic Messages 兼容接口，以及 OpenAI Chat Completions 兼容接口。DeepSeek、豆包等服务可在本地配置面板中选择；兼容服务需要填写其 Base URL、API Key 和模型名。
+内置预设覆盖 OpenAI、Claude、Gemini、DeepSeek、豆包、通义千问、Kimi、智谱、MiniMax、硅基流动、OpenRouter，以及本地或远程的 Ollama、LM Studio（后两者默认无需认证）。也支持「自定义服务」（OpenAI Chat Completions 或 Anthropic Messages 兼容协议，支持 API Key 或无需认证模式），以及需先在本机登录并显式授权的本机 Codex / Claude Code CLI。详细说明见 [配置指南](CONFIGURATION.md#通用模型与服务商接入)。
 
 ## 简历支持什么格式？
 
