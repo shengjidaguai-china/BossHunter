@@ -4,6 +4,7 @@
 
 | 日期 | 版本号 | 类型 | 更新内容 |
 | --- | --- | --- | --- |
+| 2026-12-30 | v2.5.0 | 多平台采集、AI 配置与工作台体验 | 新增鱼泡直聘只读采集、BOSS 全国搜索与低产切城持续采集、通用模型配置与本机 AI 显式授权、深色模式与首次使用引导；修复薪资字体误杀、多平台采集稳定性、浏览器连接与工作台统计等大量问题。 |
 | 2026-09-09 | v2.4.0 | 采集、AI、简历与工作台 | 汇总近期多平台断点续采、完整简历评分与评分依据、失败重试、定制简历预览确认、首页数据概览和紧凑布局，以及 AI 连接、macOS 面板、前端构建和文档维护改进。 |
 | 2026-09-01 | v2.3.2 | 采集与简历稳定性 | 完成 51job API 只读采集的安全整合和真实环境验证；修复智联详情页被误判为需重新登录、单平台登录问题阻断后续平台以及中文 PDF 简历乱码，并调整页数上限提示位置。 |
 | 2026-08-29 | v2.3.2 | 稳定性与平台适配 | 合入猎聘只读采集后端（前端入口待接入）、BOSS 搜索筛选和安全岗位链接；修复 AI 凭据、错误提示、评分恢复与监测回复，并补齐采集器和运行边界测试。 |
@@ -14,6 +15,74 @@
 | 2026-07-30 | v2.1.0 | 体验优化 | 支持中文名 Markdown 与 Word（`.docx`）简历；新增 DeepSeek、豆包和自定义兼容 API；启动前可明确诊断 Chrome、远程调试与 AI 配置问题。 |
 | 2026-07-27 | v2.0.0 | 功能改进 | 优化定制简历投递和监测恢复流程，并整理公开文档中的隐私内容。 |
 | 2026-06-29 | v2.0.0 | 稳定性 | 修复工作台任务可能卡住的问题；自动跟进默认关闭，把发送决定留给用户。 |
+
+## v2.5.0
+
+本节汇总 2026-09-09 v2.4.0 记录之后合入的功能、修复与维护改动。
+
+### 岗位采集与任务恢复
+
+- 新增鱼泡直聘只读岗位采集渠道（默认关闭）：每组城市和关键词读取公开搜索结果，按职位 ID 去重，保留薪资原文与原始链接；复用评分、筛选、导出和手动标记流程，实际投递由求职者在鱼泡完成。([#338](https://github.com/shengjidaguai-china/BossHunter/pull/338))
+- BOSS 支持全国城市搜索（城市编码 100010000），刷新城市缓存后仍保留该编码。([#331](https://github.com/shengjidaguai-china/BossHunter/pull/331))
+- BOSS 低产自动切城与有期限持续采集：列表不再出现新岗位或分页重复时切换城市而非结束任务；持续采集会话按时间窗口检查新增产出。([#298](https://github.com/shengjidaguai-china/BossHunter/pull/298))
+- BOSS 薪资字体映射改为从页面实际加载的字体重建；字体不可解析时默认保留岗位而非整轮归零。([#225](https://github.com/shengjidaguai-china/BossHunter/pull/225)、[#205](https://github.com/shengjidaguai-china/BossHunter/pull/205))
+- BOSS 实习判定纳入搜索卡片的实习期限标签证据；仅实习模式下被详情阶段守卫剔除的岗位会计入过滤明细。([#315](https://github.com/shengjidaguai-china/BossHunter/pull/315)、[#312](https://github.com/shengjidaguai-china/BossHunter/pull/312))
+- BOSS 采集稳定性：正确识别搜索零结果页并继续同城采集；持续采集不再因负数等待时间中断；搜索地址同步平台最新版式。([#343](https://github.com/shengjidaguai-china/BossHunter/pull/343)、[#342](https://github.com/shengjidaguai-china/BossHunter/pull/342)、[#336](https://github.com/shengjidaguai-china/BossHunter/pull/336))
+- BOSS 风险提示区分「临时暂停」与「已达访问上限」，避免把风险暂停误读为额度耗尽；薪资参数 403 不再误触发风控停止。([#189](https://github.com/shengjidaguai-china/BossHunter/pull/189)、[#247](https://github.com/shengjidaguai-china/BossHunter/pull/247))
+- BOSS 详情页 HR 姓名与在线标签改从 `.job-boss-info` 读取，公司信息与 HR 信息不再混淆。([#295](https://github.com/shengjidaguai-china/BossHunter/pull/295))
+- 智联、猎聘、51job 采集阶段应用薪资预筛，此前这两平台的 salary_min/salary_max 配置不生效。([#252](https://github.com/shengjidaguai-china/BossHunter/pull/252))
+- 薪资解析支持元/千/万年薪与日薪、周薪、时薪格式，修复智联、前程无忧岗位被薪资预筛全量误杀以及实习岗位按月薪误判。([#241](https://github.com/shengjidaguai-china/BossHunter/pull/241)、[#266](https://github.com/shengjidaguai-china/BossHunter/pull/266))
+- 51job 薪资筛选与共享预筛规则统一，兼容标题中的空格；接口无响应时先重试并降频，再按安全等级停止。([#270](https://github.com/shengjidaguai-china/BossHunter/pull/270)、[#288](https://github.com/shengjidaguai-china/BossHunter/pull/288))
+- 智联普通登录提示不再误拦可读岗位列表；实际登录页、验证码与限流仍照常阻断。([#254](https://github.com/shengjidaguai-china/BossHunter/pull/254))
+- 默认详情页上限调整为 900、平台总页面上限调整为 1100，与实际采集规模匹配，避免采集中途触发每日页面预算。([#222](https://github.com/shengjidaguai-china/BossHunter/pull/222))
+- BOSS 区分 CDP 空壳页与真实零结果，反爬空页不再被当作采集完成。([#281](https://github.com/shengjidaguai-china/BossHunter/pull/281))
+- 数据库 v1.4 迁移回填只执行一次，不再每次连接重写整张 jobs 表。([#309](https://github.com/shengjidaguai-china/BossHunter/pull/309))
+
+### AI 评分、筛选与连接诊断
+
+- 支持通用模型配置：自定义 OpenAI / Anthropic 兼容协议与服务地址；本机 Codex、Claude Code 提供显式「验证并授权、撤销授权」流程，供评分、招呼语、简历生成和回复建议使用。([#319](https://github.com/shengjidaguai-china/BossHunter/pull/319))
+- AI 配置页新增「获取模型列表」，用已填写的地址和 Key 在线拉取模型并下拉选择，无需手动查模型 ID。([#212](https://github.com/shengjidaguai-china/BossHunter/pull/212))
+- 兼容拒绝 reasoning effort 参数的自定义网关，修复「连接测试成功但评分失败」。([#303](https://github.com/shengjidaguai-china/BossHunter/pull/303))
+- 独立 AI 评分增加持续可见的进度条（已处理/总数、通过/过滤/失败），岗位列表与计数自动刷新，关闭弹窗后仍可查看本轮进度。([#305](https://github.com/shengjidaguai-china/BossHunter/pull/305))
+- 暂停或重启后的评分残留锁不再阻塞岗位移入回收站；结束评分等待线程安全退出；招呼语中用户提供的作品集链接不再被误判为模型编造。([#324](https://github.com/shengjidaguai-china/BossHunter/pull/324))
+
+### 投递、监测与简历
+
+- 招呼语原文/优化预览与显式选择整合进生成工作流：发送与编辑共用互斥锁，人工编辑后的最终发送版本始终可见且与数据库一致。([#211](https://github.com/shengjidaguai-china/BossHunter/pull/211))
+- 招呼语可控性增强：新增 AI 生成开关，关闭后使用固定文案；固定文案在保存和执行前校验；首次生成即带入岗位要求与真实经历，定制简历不再只换求职标签。([#237](https://github.com/shengjidaguai-china/BossHunter/pull/237))
+- 「单独监测」不再误报浏览器被其他后台任务占用。([#344](https://github.com/shengjidaguai-china/BossHunter/pull/344))
+- 新增仅绑定本机 127.0.0.1:8686 的 Agent Tool API：用自然语言描述求职条件，由本机 Agent 转为受控 JSON 完成配置、采集、评分、候选准备和监测，无需手填表单。([#218](https://github.com/shengjidaguai-china/BossHunter/pull/218))
+- 新增可选的本地面试准备入口与岗位草稿交接（浏览器端薄集成，默认关闭）。([#217](https://github.com/shengjidaguai-china/BossHunter/pull/217))
+
+### 岗位池与工作台体验
+
+- 支持深色模式与浅色/深色/跟随系统主题切换。([#221](https://github.com/shengjidaguai-china/BossHunter/pull/221))
+- 侧边导航支持展开/收起并记忆偏好，中等宽度窗口下内容区获得更多空间。([#330](https://github.com/shengjidaguai-china/BossHunter/pull/330))
+- 岗位池筛选增强：平台、招聘类型、学历、状态支持多选；支持按城市筛选；屏蔽公司操作保存后隐藏匹配岗位，解除后恢复。([#261](https://github.com/shengjidaguai-china/BossHunter/pull/261)、[#269](https://github.com/shengjidaguai-china/BossHunter/pull/269)、[#271](https://github.com/shengjidaguai-china/BossHunter/pull/271))
+- 岗位池新增手动状态修正入口，可在不动数据库的情况下设置 ready / filtered / skipped / rejected。([#259](https://github.com/shengjidaguai-china/BossHunter/pull/259))
+- 修复岗位搜索与筛选导出：关键词中 `%`、`_` 不再作通配符误匹配；纯空格学历统一归入「未识别」；中文筛选参数不再乱码。([#322](https://github.com/shengjidaguai-china/BossHunter/pull/322)、[#273](https://github.com/shengjidaguai-china/BossHunter/pull/273)、[#269](https://github.com/shengjidaguai-china/BossHunter/pull/269))
+- 空工作台提供首次使用交互引导，跨工作台与配置页带用户完成简历、平台、AI 与 Chrome 连接设置。([#276](https://github.com/shengjidaguai-china/BossHunter/pull/276))
+- 运行/采集/评分启动弹窗增加加载态与防抖，成功即关闭、失败在弹窗内提示，不再被遮罩挡住。([#206](https://github.com/shengjidaguai-china/BossHunter/pull/206)、[#226](https://github.com/shengjidaguai-china/BossHunter/pull/226))
+- 采集进度集中展示扫描、新增、重复、过滤、解析失败、保存失败统计与过滤明细。([#278](https://github.com/shengjidaguai-china/BossHunter/pull/278))
+- Windows 新手引导覆盖虚拟环境、前端构建、桌面快捷方式与专用 Chrome 调试；发送时段支持多个开始/结束时间窗口，并修复跨窗口结束后仍提交消息的问题。([#280](https://github.com/shengjidaguai-china/BossHunter/pull/280))
+- 公司名后展示外包/疑似外包徽标（多层检测：公司名、关键词、岗位结构线索）。([#164](https://github.com/shengjidaguai-china/BossHunter/pull/164))
+- 工作台 7 日趋势不再多显示一天；最近活动时间按 UTC 解析后转本地时区显示。([#327](https://github.com/shengjidaguai-china/BossHunter/pull/327)、[#341](https://github.com/shengjidaguai-china/BossHunter/pull/341))
+- XLSX 导出防公式注入：以 `=` 开头的岗位内容不再被 Excel 当公式求值。([#300](https://github.com/shengjidaguai-china/BossHunter/pull/300))
+- 浏览器连接诊断区分「运行组件未启动」与「Chrome 未连接」，预检重试通过时给出成功反馈。([#277](https://github.com/shengjidaguai-china/BossHunter/pull/277))
+
+### 安装、文档与维护
+
+- macOS 一键启动器与安装指南上线；`--skip-chrome` 不再要求本机已安装 Chrome；空 RUNNER_PREFIX 在 macOS 自带 bash 3.2 下不再中断启动。([#238](https://github.com/shengjidaguai-china/BossHunter/pull/238)、[#294](https://github.com/shengjidaguai-china/BossHunter/pull/294)、[#299](https://github.com/shengjidaguai-china/BossHunter/pull/299))
+- Windows 启动器在未激活虚拟环境时回退到仓库 .venv 解释器；屏蔽公司/保存配置时的文件占用错误增加有界重试。([#263](https://github.com/shengjidaguai-china/BossHunter/pull/263)、[#318](https://github.com/shengjidaguai-china/BossHunter/pull/318)、[#331](https://github.com/shengjidaguai-china/BossHunter/pull/331))
+- 文档修正：贡献文档本地安装命令、FAQ 平台列表补齐猎聘。([#250](https://github.com/shengjidaguai-china/BossHunter/pull/250)、[#251](https://github.com/shengjidaguai-china/BossHunter/pull/251))
+- 治理与贡献记录：贡献榜独立计分、证据去重与完整复算并滚动更新；明确维护者完成审核后的合并职责；审批规则调整为普通改动一人审批、重大风险改动两人审批。([#306](https://github.com/shengjidaguai-china/BossHunter/pull/306)、[#340](https://github.com/shengjidaguai-china/BossHunter/pull/340)、[#257](https://github.com/shengjidaguai-china/BossHunter/pull/257)、[#210](https://github.com/shengjidaguai-china/BossHunter/pull/210)、[#200](https://github.com/shengjidaguai-china/BossHunter/pull/200)、[#346](https://github.com/shengjidaguai-china/BossHunter/pull/346)、[#347](https://github.com/shengjidaguai-china/BossHunter/pull/347)、[#348](https://github.com/shengjidaguai-china/BossHunter/pull/348))
+- 测试与工程健壮性：Python 3.10 兼容、测试替身修正、简历测试不再打开真实浏览器标签页、51job/猎聘城市快照补齐元数据。([#220](https://github.com/shengjidaguai-china/BossHunter/pull/220)、[#219](https://github.com/shengjidaguai-china/BossHunter/pull/219)、[#292](https://github.com/shengjidaguai-china/BossHunter/pull/292)、[#262](https://github.com/shengjidaguai-china/BossHunter/pull/262))
+
+### 升级说明
+
+- 从源码更新：先按[完整上手指南](docs/QUICKSTART.md#2-安装)重新构建前端，再安装 Python 包；前端、程序版本、健康检查和侧栏统一为 **v2.5.0**。
+- 新增能力默认关闭：鱼泡直聘采集、面试准备入口、持续采集会话等需在配置中显式开启；现有配置无需迁移。
+- 本机 AI 授权（Codex / Claude Code）需在工作台配置页显式「验证并授权」后生效，不自动继承环境凭据。
 
 ## v2.4.0
 
