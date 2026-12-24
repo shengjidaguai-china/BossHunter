@@ -39,6 +39,19 @@ class WindowsLauncherTests(unittest.TestCase):
 		self.assertIn("-WindowStyle Hidden", text)
 		self.assertNotIn("C:\\Users\\123", text)
 
+	def test_skip_chrome_guards_chrome_discovery(self):
+		text = LAUNCHER.read_text(encoding="utf-8")
+		guard_index = text.index("if (-not $SkipChrome)")
+		discovery_index = text.index("$ChromeCandidates = @()")
+		throw_index = text.index("Could not find Google Chrome.")
+		self.assertLess(guard_index, discovery_index)
+		self.assertLess(guard_index, throw_index)
+
+	def test_user_data_dir_argument_is_quoted_for_spaces(self):
+		text = LAUNCHER.read_text(encoding="utf-8")
+		self.assertEqual(text.count('"--user-data-dir=`"$ChromeProfile`""'), 2)
+		self.assertNotIn('"--user-data-dir=$ChromeProfile"', text)
+
 
 if __name__ == "__main__":
 	unittest.main()
