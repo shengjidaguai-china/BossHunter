@@ -181,7 +181,23 @@ class AnthropicCredentialTests(unittest.TestCase):
         try:
             self.assertIn("http_client", result)
             self.assertFalse(client.trust_env)
-            client_ctor.assert_called_once_with(trust_env=False)
+            client_ctor.assert_called_once_with(trust_env=False, follow_redirects=False)
+        finally:
+            if client is not None:
+                client.close()
+
+    def test_anthropic_client_never_follows_redirects_with_credentials(self):
+        # The SDK default client follows redirects; httpx strips only
+        # Authorization cross-origin, so x-api-key would leak to the
+        # redirect target. Our client must be supplied unconditionally,
+        # not only when ambient proxy variables are present.
+        with patch.dict("os.environ", {}, clear=True):
+            result = credentials.build_anthropic_client_kwargs({"ai": {"api_key": "from-config"}})
+
+        client = result.get("http_client")
+        try:
+            self.assertIsNotNone(client)
+            self.assertFalse(client.follow_redirects)
         finally:
             if client is not None:
                 client.close()
