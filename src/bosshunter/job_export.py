@@ -8,11 +8,12 @@ import csv
 from copy import copy
 import io
 import json
+import math
 import sqlite3
 from typing import Any, Iterable
 
 from bosshunter.cities import get_city_code
-from bosshunter.job_filters import city_match_clause, job_keyword_match_clause, parse_monthly_salary_k
+from bosshunter.job_filters import city_match_clause, job_keyword_match_clause, matches_hr_activity, parse_monthly_salary_k, validate_hr_activity_filter
 
 
 MAX_EXPORT_JOB_IDS = 1000
@@ -84,8 +85,29 @@ def _normalize_export_ids(job_ids: Iterable[Any] | None) -> list[str]:
 	return ids
 
 
+def _finite_filter_number(value: Any, label: str) -> float:
+	"""Parse a numeric export filter, rejecting bools and non-finite values.
+
+	The job-list endpoint already rejects NaN/Infinity via
+	``_optional_float_param``; the export endpoint takes filters from a JSON
+	body, where Python's json parser accepts ``NaN``/``Infinity`` literals.
+	Without this check a NaN salary bound silently matched every job (all
+	comparisons with NaN are false) instead of returning a 400.
+	"""
+	if isinstance(value, bool):
+		raise ValueError(f"{label} 必须是数字")
+	try:
+		number = float(value)
+	except (TypeError, ValueError) as exc:
+		raise ValueError(f"{label} 必须是数字") from exc
+	if not math.isfinite(number):
+		raise ValueError(f"{label} 必须是有限数字")
+	return number
+
+
 def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
 	filters = filters or {}
+	activity_filter = validate_hr_activity_filter(str(filters.get("hr_active_within") or "").strip())
 	conditions: list[str] = ["deleted_at IS NULL"]
 	params: list[Any] = []
 	keyword = str(filters.get("q") or filters.get("query") or "").strip()
@@ -136,10 +158,7 @@ def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = No
 		conditions.append(f"({' OR '.join(education_conditions)})")
 	minimum_score = filters.get("min_score")
 	if minimum_score not in (None, ""):
-		try:
-			minimum_score = float(minimum_score)
-		except (TypeError, ValueError) as exc:
-			raise ValueError("min_score 必须是数字") from exc
+		minimum_score = _finite_filter_number(minimum_score, "min_score")
 		if not 0 <= minimum_score <= 100:
 			raise ValueError("min_score 超出允许范围")
 		conditions.append("score >= ?")
@@ -158,13 +177,16 @@ def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = No
 	query += " ORDER BY created_at DESC, score DESC"
 	rows = [dict(row) for row in conn.execute(query, params).fetchall()]
 
+	rows = [row for row in rows if matches_hr_activity(row.get("hr_active"), activity_filter)]
+
 	salary_min = filters.get("salary_min")
 	salary_max = filters.get("salary_max")
-	try:
-		minimum_salary = None if salary_min in (None, "") else float(salary_min)
-		maximum_salary = None if salary_max in (None, "") else float(salary_max)
-	except (TypeError, ValueError) as exc:
-		raise ValueError("薪资范围必须是数字") from exc
+	minimum_salary = None if salary_min in (None, "") else _finite_filter_number(salary_min, "薪资范围")
+	maximum_salary = None if salary_max in (None, "") else _finite_filter_number(salary_max, "薪资范围")
+	if (minimum_salary is not None and minimum_salary < 0) or (
+		maximum_salary is not None and maximum_salary < 0
+	):
+		raise ValueError("薪资范围不能为负数")
 	if minimum_salary is not None and maximum_salary is not None and minimum_salary > maximum_salary:
 		raise ValueError("最低薪资不能高于最高薪资")
 	if minimum_salary is None and maximum_salary is None:
@@ -261,7 +283,9 @@ _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
 def _is_formula_like(value: Any) -> bool:
-	return isinstance(value, str) and value.lstrip().startswith(_FORMULA_PREFIXES)
+	return isinstance(value, str) and (
+		value.startswith(_FORMULA_PREFIXES) or value.lstrip().startswith(_FORMULA_PREFIXES)
+	)
 
 
 def _csv_safe(value: Any) -> str:
