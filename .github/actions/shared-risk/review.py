@@ -1,6 +1,7 @@
 """Check shared files without importing the application or executing PR code."""
 
 import ast
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import sys
 
 # CI uses an isolated directory containing only files from the trusted base.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from boundaries import evidence  # noqa: E402
 from ordinary import ordinary_python  # noqa: E402
 
 ROOT = "src/bosshunter/"
@@ -32,9 +34,11 @@ MIXED_PYTHON = tuple(ROOT + name for name in (
     "ai/credentials.py", "ai/local_cli.py", "ai/resume.py",
     "pipeline.py", "web/server.py", "web/resume_info.py", "web/resume_upload.py", "job_export.py",
 ))
-SHARED = (DB, CONFIG, PREFLIGHT, CLI, TASKS, *PANELS, *MIXED_PYTHON)
+PROXY = ROOT + "browser/runtime/cdp-proxy.mjs"
+LOCK = ROOT + "browser/ownership.py"
+SHARED = (DB, CONFIG, PREFLIGHT, CLI, TASKS, *PANELS, *MIXED_PYTHON, PROXY, LOCK)
 
-# Only known low-risk scopes are eligible. Unknown scopes require two reviewers.
+# Only proven ordinary changes can skip the manual risk classification.
 READ_ONLY = {"get_stats", "get_funnel_stats", "get_daily_activity", "get_top_companies",
              "get_recent_history", "query_jobs"}
 SENSITIVE = re.compile(
@@ -180,7 +184,8 @@ def python_behavior(path, tree):
     return ast.dump(tree)
 
 
-def presentation_only(path, before, after):
+@lru_cache(maxsize=1)
+def frontend_result(path, before, after):
     # In CI both the parser and this helper live outside the checkout. No PR imports or API token.
     helper = Path(__file__).with_name("presentation.cjs").resolve()
     result = subprocess.run(
@@ -189,8 +194,11 @@ def presentation_only(path, before, after):
         env={k: os.environ[k] for k in ("PATH", "REVIEW_TYPESCRIPT") if k in os.environ},
     )
     if result.returncode:
-        raise RuntimeError("无法运行展示差异检查，请核对可信解析器与检查脚本。")
-    return result.stdout.strip() == "display"
+        raise RuntimeError("无法解析前端或代理差异，请核对源文件及可信解析器。")
+    status = result.stdout.strip()
+    if status not in {"display", "review", "sensitive", "invalid"}:
+        raise ValueError("检查结果不完整，请重新运行。")
+    return status
 
 
 def config_operations(tree):
@@ -261,15 +269,17 @@ def report_scopes(tree):
     return result
 
 
-def needs_two(path, before, after, patch):
+def requires_review(path, before, after, patch):
     """Inspect deleted lines in their original scope as well as added lines in the new scope."""
     hunks = re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", patch, re.M)
     if not before or not after or "\x00" in before + after or not hunks:
         return True
     try:
+        if path == PROXY:
+            return True
         if path in PANELS:
             if path != DASHBOARD or dashboard_flow(before) != dashboard_flow(after):
-                return not presentation_only(path, before, after)
+                return frontend_result(path, before, after) != "display"
             old, new = {}, {}
         else:
             left, right = ast.parse(before.encode()), ast.parse(after.encode())
@@ -298,23 +308,30 @@ def needs_two(path, before, after, patch):
     return False
 
 
-def sensitive_files(base, head):
+def review_files(base, head):
     ancestor = git("merge-base", base, head).strip()
-    result = []
+    result = {}
     for path in SHARED:
         patch = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0", ancestor, head, "--", path)
         if not patch:
             continue
         if re.search(r"^(?:old mode|new mode|deleted file|new file|Binary files)", patch, re.M):
-            result.append(path)
+            result[path] = "共用入口新增、删除、替换或文件权限变化"
         elif path == RECYCLE and git("diff", "--no-renames", "--name-only", ancestor, head, "--",
                                     FRONTEND + "lib/status.ts", FRONTEND + "lib/serverTimestamp.ts"):
             # A formatter is only trusted when its implementation is unchanged.
-            result.append(path)
-        elif needs_two(path, git("show", f"{ancestor}:{path}"), git("show", f"{head}:{path}"), patch):
-            result.append(path)
+            result[path] = "回收站操作与其格式化依赖同时改变"
         else:
-            print("仅识别到展示、文案或已核对的非敏感改动", path)
+            before, after = git("show", f"{ancestor}:{path}"), git("show", f"{head}:{path}")
+            if not requires_review(path, before, after, patch):
+                print("仅识别到展示、文案或已核对的非敏感改动", path)
+            elif path.endswith(".py"):
+                result[path] = evidence(path, before, after)
+            else:
+                status = frontend_result(path, before, after)
+                if status == "invalid":
+                    raise ValueError(f"无法解析 {path}，请修正源文件后重新检查。")
+                result[path] = "浏览器代理控制或前端敏感操作" if status == "sensitive" else None
     return result
 
 
@@ -386,7 +403,7 @@ query($owner:String!, $name:String!, $number:Int!) {
       author { login }
       latestOpinionatedReviews(first:100) {
         pageInfo { hasNextPage }
-        nodes { state author { __typename login } commit { oid } }
+        nodes { state body author { __typename login } commit { oid } }
       }
       commits(first:100) {
         pageInfo { hasNextPage }
@@ -401,17 +418,43 @@ query($owner:String!, $name:String!, $number:Int!) {
 """
 
 
+def decision(pr, head, maintainers, findings):
+    reviewers, independent = eligible(pr, head, maintainers)
+    reviews = nodes(pr["latestOpinionatedReviews"])
+    if any(r["state"] == "CHANGES_REQUESTED" and r["author"]
+           and r["author"]["login"] in maintainers for r in reviews):
+        return False, "仍有维护者要求修改，请先处理。"
+    if meets_double_review(reviewers, independent):
+        return True, "两位维护者已批准，包含独立复核。"
+    # Use the current formal approval itself. A comment, label or an earlier
+    # commit cannot provide the risk assessment for a different revision.
+    signed = [r.get("body") or "" for r in reviews
+              if r["state"] == "APPROVED" and r["commit"] and r["commit"]["oid"] == head
+              and r["author"] and r["author"]["__typename"] == "User"
+              and r["author"]["login"] in independent]
+    if any(findings.values()) or any(re.match(r"高风险[：:]", body) for body in signed):
+        return False, "高风险改动须两位在任维护者批准，其中至少一人未参与编写。"
+    if signed and any(not nodes(item["commit"]["authors"]) or any(
+            not actor["user"] for actor in nodes(item["commit"]["authors"])) for item in nodes(pr["commits"])):
+        return False, "存在无法关联的提交作者，请先核对独立复核资格。"
+    if any(re.match(r"普通复核[：:][ \t]*\S", body) for body in signed):
+        return True, "一位独立维护者已核对完整改动并说明普通风险依据。"
+    return False, ("待一人核实实际影响。若属普通改动，请独立维护者在当前版本的批准首行写"
+                   "“普通复核：”并具体说明改动和未触及的风险。无需另找一人。")
+
+
 def main():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     pr = event["pull_request"]
     base, head = pr["base"]["sha"], pr["head"]["sha"]
     if pr["base"]["ref"] != "main":
         raise ValueError("Expected main as the base branch")
-    risky = sensitive_files(base, head)
-    if not risky:
+    findings = review_files(base, head)
+    if not findings:
         print("共用文件未触发追加审批。仍须满足 GitHub 路径规则和人工风险复核。")
         return 0
-    print("含敏感行为或超出已识别的普通范围，须双审。请核对以下文件的具体差异", *risky)
+    for path, reason in findings.items():
+        print(path, reason or "需维护者按实际影响判定")
     owner, name = os.environ["GITHUB_REPOSITORY"].split("/")
     response = subprocess.check_output([
         "gh", "api", "graphql", "-f", "query=" + QUERY, "-f", "owner=" + owner,
@@ -424,13 +467,9 @@ def main():
     if current["baseRef"]["name"] != "main":
         raise ValueError("Base changed. Sync with main before review.")
     tip = current["baseRef"]["target"]["oid"]
-    reviewers, independent = eligible(current, head, roster(git("show", f"{tip}:MAINTAINERS.md")))
-    print(f"当前提交按已关联账号计票 {len(reviewers)}/2，独立复核 {len(independent)}/1。"
-          "合并前仍需核对安全检查记录及参与编写者。")
-    if not meets_double_review(reviewers, independent):
-        print("::error::当前提交需要两名不同的在任正式维护者批准，其中至少一人未参与编写。PR 发起人不计票。")
-        return 1
-    return 0
+    passed, message = decision(current, head, roster(git("show", f"{tip}:MAINTAINERS.md")), findings)
+    print(("" if passed else "::error::") + message)
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

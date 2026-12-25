@@ -110,7 +110,40 @@ function hookMessage(node, replace) {
   }
 }
 
+// Keep every proxy handler, the health endpoint and the identity check. Only the
+// lifecycle of a local health probe is eligible for a single manual assessment.
+function proxyBoundary(source) {
+  const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  if (file.parseDiagnostics.length) return null
+  const probes = file.statements.filter(s => ts.isFunctionDeclaration(s) && s.name?.text === 'existingRuntimeHealthy')
+  if (probes.length !== 1 || !probes[0].body) return null
+  const body = probes[0].body
+  const endpoints = [], checks = []
+  let unsafe = false
+  function inspect(node) {
+    if (ts.isCallExpression(node)) {
+      const fn = node.expression.getText()
+      const args = node.arguments.map(arg => arg.getText())
+      if (fn === 'http.get') endpoints.push(args.slice(0, 2))
+      else if (fn === 'resolve' || fn === 'finish') {
+        if (args.length !== 1) unsafe = true
+        else if (args[0] !== 'false' && !(fn === 'resolve' && args[0] === 'value')) checks.push(args[0])
+      } else if (!['response.on', 'request.on', 'request.destroy', 'JSON.parse'].includes(fn)
+          && !/^http\.get\([\s\S]*\)\.on$/.test(fn)) unsafe = true
+    }
+    if (ts.isReturnStatement(node) && node.expression && !ts.isAwaitExpression(node.expression)
+        && node.expression.kind !== ts.SyntaxKind.FalseKeyword) unsafe = true
+    ts.forEachChild(node, inspect)
+  }
+  inspect(body)
+  if (unsafe || endpoints.length !== 1 || checks.length !== 1) return null
+  const outside = source.slice(0, body.getStart(file)) + '{}' + source.slice(body.end)
+  const controls = ts.createSourceFile(name, outside, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  return JSON.stringify([ts.createPrinter({ removeComments: true }).printFile(controls), endpoints, checks])
+}
+
 function normalize(source) {
+  if (name === 'cdp-proxy.mjs') return proxyBoundary(source)
   const hook = name === 'useDashboard.ts' || name === 'useConfig.ts'
   const kind = hook ? ts.ScriptKind.TS : ts.ScriptKind.TSX
   const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true, kind)
@@ -136,5 +169,64 @@ function normalize(source) {
   return ts.createPrinter().printFile(normalized)
 }
 
+// Collect protected actions from parsed code. A log line or label that happens
+// to mention a send method must not turn an unrelated change into two votes.
+function protectedActions(source) {
+  const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true,
+    name.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+  if (file.parseDiagnostics.length) return null
+  const actions = []
+  const printer = ts.createPrinter({ removeComments: true })
+  const record = node => actions.push(printer.printNode(ts.EmitHint.Unspecified, node, file))
+  function inspect(node) {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'sendWindowsError') record(node)
+    if (ts.isVariableDeclaration(node) && name === 'SendWindowsInput.tsx'
+        && ['time', 'windowPattern', 'update'].includes(node.name.getText())) record(node)
+    if (ts.isCallExpression(node)) {
+      const method = node.expression.getText().split('.').pop()
+      if (/^(send\w*|deliver\w*|onPermanentDelete|onRestore|runPreflight|startTask|retryTask|confirmDelivery|uploadResume|saveCredentials)$/.test(method)) record(node)
+      if (method === 'fetch') {
+        const target = node.arguments[0]
+        // Ordinary export filters are fields copied from the filter form. Keep
+        // the selection, destination, authorization and computed values intact.
+        if (target && ts.isStringLiteral(target) && target.text === '/api/jobs/export') {
+          const result = ts.transform(node, [context => {
+            function visit(child) {
+              if (ts.isObjectLiteralExpression(child)) {
+                const owner = ts.isConditionalExpression(child.parent) ? child.parent.parent : child.parent
+                if (ts.isPropertyAssignment(owner) && owner.name.getText() === 'filters') {
+                  return ts.factory.updateObjectLiteralExpression(child, child.properties.filter(p =>
+                    !ts.isPropertyAssignment(p) || !ts.isIdentifier(p.name) ||
+                    !ts.isPropertyAccessExpression(p.initializer) || p.initializer.expression.getText() !== 'filters'
+                  ))
+                }
+              }
+              return ts.visitEachChild(child, visit, context)
+            }
+            return visit
+          }])
+          record(result.transformed[0])
+          result.dispose()
+        // Local search, scoring previews and draft generation still require manual review.
+        } else if (!target || !(
+          (ts.isStringLiteral(target) && ['/api/scoring/preview', '/api/workbench/greetings', '/api/jobs/search'].includes(target.text)) ||
+          (ts.isTemplateExpression(target) && target.head.text === '/api/jobs/search?')
+        )) record(node)
+      }
+    }
+    if (ts.isPropertyAssignment(node) && /^(api_key|auth_token|local_cli_grant|send_windows)$/.test(node.name.text)) record(node)
+    ts.forEachChild(node, inspect)
+  }
+  inspect(file)
+  return JSON.stringify(actions)
+}
+
 const left = normalize(before)
-console.log(left !== null && left === normalize(after) ? 'display' : 'review')
+if (left !== null && left === normalize(after)) console.log(name === 'cdp-proxy.mjs' ? 'review' : 'display')
+else if (name === 'cdp-proxy.mjs') console.log('sensitive')
+else {
+  const oldActions = protectedActions(before)
+  const newActions = protectedActions(after)
+  if (oldActions === null || newActions === null) console.log('invalid')
+  else console.log(oldActions === newActions ? 'review' : 'sensitive')
+}
