@@ -694,13 +694,28 @@ def call_openai_compatible_text(
                     _THINKING_REJECTED_CACHE.add(thinking_cache_key)
             return value
 
-        payload_data = response.json()
-        choices = payload_data.get("choices", []) if isinstance(payload_data, dict) else []
+        # A gateway can answer 200 with an HTML error page or a malformed
+        # payload; surface that as a typed AI error instead of leaking a raw
+        # JSONDecodeError/KeyError that aborts the whole calling batch.
+        try:
+            payload_data = response.json()
+        except ValueError:
+            raise AIRequestError(
+                "invalid_response", "AI 接口未返回有效的 JSON，请检查 Base URL 或服务状态"
+            ) from None
+        if not isinstance(payload_data, dict):
+            raise AIRequestError(
+                "invalid_response", "AI 接口返回的数据格式不正确，请检查 Base URL 或服务状态"
+            )
+        choices = payload_data.get("choices", [])
+        if not isinstance(choices, list):
+            raise AIRequestError(
+                "invalid_response", "AI 接口返回的数据格式不正确，请检查 Base URL 或服务状态"
+            )
         if not choices:
-            if isinstance(payload_data, dict):
-                direct_text = _extract_text_content(payload_data.get("output_text"))
-                if direct_text:
-                    return accept_text(direct_text)
+            direct_text = _extract_text_content(payload_data.get("output_text"))
+            if direct_text:
+                return accept_text(direct_text)
             continue
         choice = choices[0] if isinstance(choices[0], dict) else {}
         if choice.get("finish_reason") in {"length", "max_tokens"}:
