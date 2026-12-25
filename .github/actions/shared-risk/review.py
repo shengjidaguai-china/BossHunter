@@ -1,4 +1,4 @@
-"""Check the four shared files without importing the application or executing PR code."""
+"""Check shared files without importing the application or executing PR code."""
 
 import ast
 import json
@@ -12,8 +12,15 @@ ROOT = "src/bosshunter/"
 DB = ROOT + "db.py"
 CONFIG = ROOT + "config.py"
 PREFLIGHT = ROOT + "web/preflight.py"
-DASHBOARD = ROOT + "web/frontend/src/pages/DashboardPage.tsx"
-SHARED = (DB, CONFIG, PREFLIGHT, DASHBOARD)
+CLI = ROOT + "main.py"
+TASKS = ROOT + "web/tasks.py"
+FRONTEND = ROOT + "web/frontend/src/"
+DASHBOARD = FRONTEND + "pages/DashboardPage.tsx"
+RECYCLE = FRONTEND + "components/dashboard/RecycleBinPanel.tsx"
+RESUME = FRONTEND + "components/config/ResumeUploadSection.tsx"
+WINDOWS = FRONTEND + "components/config/SendWindowsInput.tsx"
+PANELS = (DASHBOARD, RECYCLE, RESUME, WINDOWS)
+SHARED = (DB, CONFIG, PREFLIGHT, CLI, TASKS, *PANELS)
 
 # Only known low-risk scopes are eligible. Unknown scopes require two reviewers.
 READ_ONLY = {"get_stats", "get_funnel_stats", "get_daily_activity", "get_top_companies",
@@ -61,6 +68,8 @@ def ordinary(path, scope, line):
     if not text:
         return True
     if path == DASHBOARD:
+        if re.fullmatch(r"""setNotice\((?:'[^'\\]*'|"[^"\\]*")\);?""", text):
+            return True
         if SENSITIVE.search(text):
             return False
         if PREFLIGHT_CALL.fullmatch(text):
@@ -121,6 +130,48 @@ def dashboard_flow(source):
             line = line[:len(line) - len(line.lstrip())] + "await runPreflight(preflightMode)"
         flow.append(line)
     return flow
+
+
+def python_behavior(path, tree):
+    """Mask only literal help text and display names. Keep every key, option and expression."""
+    def mask(value):
+        if isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value.strip():
+            value.value = "<label>"
+
+    for node in tree.body:
+        if path == CLI and isinstance(node, ast.FunctionDef) and node.name in {"cli", "scrape", "score", "status"}:
+            for dec in node.decorator_list:
+                if isinstance(dec, ast.Call) and ast.unparse(dec.func) == "click.option":
+                    for keyword in dec.keywords:
+                        if keyword.arg == "help":
+                            mask(keyword.value)
+        if (path == PREFLIGHT and isinstance(node, ast.FunctionDef)
+                and node.name in {"check_browser_connection", "_python_runtime_checks", "_collection_city_checks"}):
+            for call in ast.walk(node):
+                if isinstance(call, ast.Call) and ast.unparse(call.func) == "_check":
+                    # Display title, message and detail. Preserve the check ID, outcome and remediation.
+                    for index in (1, 3, 4):
+                        if index < len(call.args):
+                            mask(call.args[index])
+        if (path == TASKS and isinstance(node, ast.Assign) and len(node.targets) == 1
+                and ast.unparse(node.targets[0]) == "MODE_LABELS" and isinstance(node.value, ast.Dict)):
+            for key, value in zip(node.value.keys, node.value.values):
+                if isinstance(key, ast.Constant) and key.value in {"collect", "score", "rescore", "greet", "monitor"}:
+                    mask(value)
+    return ast.dump(tree)
+
+
+def presentation_only(path, before, after):
+    # In CI both the parser and this helper live outside the checkout. No PR imports or API token.
+    helper = Path(__file__).with_name("presentation.cjs").resolve()
+    result = subprocess.run(
+        ["node", str(helper)], input=json.dumps([Path(path).name, before, after]), text=True,
+        capture_output=True, timeout=15, cwd=helper.parent,
+        env={k: os.environ[k] for k in ("PATH", "REVIEW_TYPESCRIPT") if k in os.environ},
+    )
+    if result.returncode:
+        raise RuntimeError("无法运行展示差异检查，请核对可信解析器与检查脚本。")
+    return result.stdout.strip() == "display"
 
 
 def config_operations(tree):
@@ -193,23 +244,26 @@ def report_scopes(tree):
 
 def needs_two(path, before, after, patch):
     """Inspect deleted lines in their original scope as well as added lines in the new scope."""
-    if not before or not after or "\x00" in before + after:
+    hunks = re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", patch, re.M)
+    if not before or not after or "\x00" in before + after or not hunks:
         return True
     try:
-        if path == DASHBOARD:
-            if dashboard_flow(before) != dashboard_flow(after):
-                return True
+        if path in PANELS:
+            if path != DASHBOARD or dashboard_flow(before) != dashboard_flow(after):
+                return not presentation_only(path, before, after)
             old, new = {}, {}
         else:
-            left, right = ast.parse(before), ast.parse(after)
+            left, right = ast.parse(before.encode()), ast.parse(after.encode())
+            if path in (CLI, TASKS, PREFLIGHT):
+                if python_behavior(path, left) == python_behavior(path, right):
+                    return False
+                if path != PREFLIGHT:
+                    return True
             if path == CONFIG and config_operations(left) != config_operations(right):
                 return True
             classify = report_scopes if path == DB else scopes
             old, new = classify(left), classify(right)
     except (SyntaxError, ValueError, RecursionError):
-        return True
-    hunks = re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", patch, re.M)
-    if not hunks:
         return True
     for source, mapping, side in ((before, old, 0), (after, new, 2)):
         lines = source.split("\n")
@@ -230,8 +284,14 @@ def sensitive_files(base, head):
             continue
         if re.search(r"^(?:old mode|new mode|deleted file|new file|Binary files)", patch, re.M):
             result.append(path)
+        elif path == RECYCLE and git("diff", "--no-renames", "--name-only", ancestor, head, "--",
+                                    FRONTEND + "lib/status.ts", FRONTEND + "lib/serverTimestamp.ts"):
+            # A formatter is only trusted when its implementation is unchanged.
+            result.append(path)
         elif needs_two(path, git("show", f"{ancestor}:{path}"), git("show", f"{head}:{path}"), patch):
             result.append(path)
+        else:
+            print("仅识别到展示、文案或已核对的非敏感改动", path)
     return result
 
 
@@ -328,7 +388,7 @@ def main():
     if not risky:
         print("共用文件未触发追加审批。仍须满足 GitHub 路径规则和人工风险复核。")
         return 0
-    print("需要双审的共用文件", *risky)
+    print("含敏感行为或超出已识别的普通范围，须双审。请核对以下文件的具体差异", *risky)
     owner, name = os.environ["GITHUB_REPOSITORY"].split("/")
     response = subprocess.check_output([
         "gh", "api", "graphql", "-f", "query=" + QUERY, "-f", "owner=" + owner,

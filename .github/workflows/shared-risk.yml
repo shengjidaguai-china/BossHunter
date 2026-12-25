@@ -26,20 +26,35 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Prepare isolated TSX parser
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Use the version and integrity from main. Never install packages or run scripts from the PR.
+          lock=src/bosshunter/web/frontend/package-lock.json
+          entry=$(git show "$BASE_SHA:$lock" | jq -ce '.packages["node_modules/typescript"]')
+          version=$(jq -er '.version' <<< "$entry")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          archive="$RUNNER_TEMP/typescript.tgz"
+          curl -fsS --retry 2 --max-time 30 "https://registry.npmjs.org/typescript/-/typescript-$version.tgz" -o "$archive"
+          digest=$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)
+          test "sha512-$digest" = "$(jq -er '.integrity' <<< "$entry")"
+          tar -xOf "$archive" package/lib/typescript.js > "$RUNNER_TEMP/typescript.cjs"
+          echo "REVIEW_TYPESCRIPT=$RUNNER_TEMP/typescript.cjs" >> "$GITHUB_ENV"
+
       - name: Check independent reviews on sensitive changes
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           policy=.github/actions/shared-risk/review.py
-          # Run the trusted base policy before PR tests. Bootstrap without any API token.
-          if git cat-file -e "$BASE_SHA:$policy" 2>/dev/null; then
-            git show "$BASE_SHA:$policy" > "$RUNNER_TEMP/review.py"
-            python3 -I "$RUNNER_TEMP/review.py"
-          else
-            unset GH_TOKEN
-            python3 -I "$policy"
+          git show "$BASE_SHA:$policy" > "$RUNNER_TEMP/review.py"
+          helper=.github/actions/shared-risk/presentation.cjs
+          # The base policy predating TSX support does not use this helper.
+          if git cat-file -e "$BASE_SHA:$helper" 2>/dev/null; then
+            git show "$BASE_SHA:$helper" > "$RUNNER_TEMP/presentation.cjs"
           fi
+          python3 -I "$RUNNER_TEMP/review.py"
 
       - name: Test review policy
         run: python3 -I -m unittest discover -s .github/actions/shared-risk
