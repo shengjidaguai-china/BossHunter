@@ -279,7 +279,10 @@ def ensure_runtime(config: dict[str, Any] | None = None, wait_seconds: float = 1
             return False
         _switch_runtime_port(config, browser, fallback_port)
 
-    start_runtime(browser, str(node.get("executable") or "node"))
+    # A healthy BossHunter runtime whose Chrome is not connected yet must
+    # not be spawned again; only wait for its targets to appear.
+    if not (health is not None and health.get("runtime") == "bosshunter"):
+        start_runtime(browser, str(node.get("executable") or "node"))
     deadline = time.time() + wait_seconds
     # Probe at least once even when a short startup window has just expired.
     # Selected from #227; no change to runtime identity or port validation.
