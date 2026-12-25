@@ -355,3 +355,125 @@ def test_xlsx_contains_clickable_job_url():
 		assert url_cell.hyperlink.target == "https://example.com/jobs/xlsx-1"
 	finally:
 		workbook.close()
+
+
+@pytest.mark.parametrize("dangerous", ["\tfoo", "\rfoo", "  =1+1", "\t=1+1", "\r+cmd"])
+def test_csv_and_xlsx_protect_tab_cr_and_leading_space_formula_prefixes(dangerous):
+	job = _job("formula-edge", company=dangerous)
+	csv_text = build_csv([job]).decode("utf-8-sig")
+	assert f"'{dangerous}" in csv_text
+
+	workbook = load_workbook(io.BytesIO(build_xlsx([job])), read_only=False)
+	try:
+		sheet = workbook.active
+		columns = {cell.value: cell.column for cell in sheet[1]}
+		cell = sheet.cell(2, columns["公司"])
+		assert cell.data_type == "s"
+	finally:
+		workbook.close()
+
+
+def _city_api_payload(tmp_path):
+	bundled = load_city_snapshot(cache_path=tmp_path / "missing.json")
+	cities = [city for city in bundled["cities"] if city["name"] != "全国"]
+	return {
+		"code": 0,
+		"zpData": {
+			"cityGroup": [
+				{
+					"firstChar": "A",
+					"cityList": [
+						{"name": city["name"], "code": city["code"], "hot": city.get("hot", False)}
+						for city in cities
+					],
+				}
+			]
+		},
+	}
+
+
+def test_city_refresh_fetcher_disables_redirects_and_env_proxy(tmp_path):
+	seen = {}
+
+	def fetcher(url, **kwargs):
+		seen.update(kwargs)
+		payload = _city_api_payload(tmp_path)
+		return SimpleNamespace(
+			status_code=200,
+			headers={"content-type": "application/json"},
+			text=json.dumps(payload, ensure_ascii=False),
+		)
+
+	refresh_city_cache(tmp_path / "cities.cache.json", fetcher=fetcher)
+
+	assert seen["follow_redirects"] is False
+	assert seen["trust_env"] is False
+
+
+def test_city_refresh_redirect_response_is_rejected(tmp_path):
+	cache_path = tmp_path / "cities.cache.json"
+	response = SimpleNamespace(status_code=302, headers={"location": "https://example.invalid/"}, text="")
+
+	with pytest.raises(CityRefreshError, match="302"):
+		refresh_city_cache(cache_path, fetcher=lambda *args, **kwargs: response)
+
+	assert not cache_path.exists()
+
+
+def test_city_refresh_oversized_fetcher_response_is_rejected(tmp_path):
+	cache_path = tmp_path / "cities.cache.json"
+	response = SimpleNamespace(
+		status_code=200,
+		headers={"content-type": "application/json"},
+		text='{"code":0,"pad":"' + "x" * (5 * 1024 * 1024) + '"}',
+	)
+
+	with pytest.raises(CityRefreshError, match="过大"):
+		refresh_city_cache(cache_path, fetcher=lambda *args, **kwargs: response)
+
+	assert not cache_path.exists()
+
+
+class _FakeCityStream:
+	def __init__(self, chunks, status_code=200):
+		self._chunks = chunks
+		self.status_code = status_code
+		self.headers = {"content-type": "application/json"}
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *exc):
+		return False
+
+	def iter_bytes(self):
+		yield from self._chunks
+
+
+def test_city_refresh_streams_with_cap_and_no_redirects(tmp_path):
+	payload = _city_api_payload(tmp_path)
+	body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+	seen = {}
+
+	def fake_stream(method, url, **kwargs):
+		seen.update(kwargs)
+		return _FakeCityStream([body[:100], body[100:]])
+
+	with patch("bosshunter.cities.httpx.stream", side_effect=fake_stream):
+		refreshed = refresh_city_cache(tmp_path / "cities.cache.json")
+
+	assert len(refreshed["cities"]) >= 300
+	assert seen["follow_redirects"] is False
+	assert seen["trust_env"] is False
+
+
+def test_city_refresh_stream_over_cap_is_rejected(tmp_path):
+	chunk = b"x" * (1024 * 1024)
+	with patch(
+		"bosshunter.cities.httpx.stream",
+		return_value=_FakeCityStream([chunk] * 6),
+	):
+		with pytest.raises(CityRefreshError, match="过大"):
+			refresh_city_cache(tmp_path / "cities.cache.json")
+
+	assert not (tmp_path / "cities.cache.json").exists()

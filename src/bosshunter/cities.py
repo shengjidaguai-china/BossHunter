@@ -14,6 +14,7 @@ import httpx
 
 
 CITY_SOURCE_URL = "https://www.zhipin.com/wapi/zpCommon/data/cityGroup.json"
+_MAX_CITY_RESPONSE_BYTES = 5 * 1024 * 1024
 _BUNDLED_SNAPSHOT = Path(__file__).parent / "data" / "boss_cities.json"
 _NATIONAL_CITY = {"name": "全国", "code": "100010000", "first_char": "Q", "hot": True}
 _REQUIRED_CITY_CODES = {
@@ -195,18 +196,45 @@ def get_city_code(
 	return city_map.get(needle) or city_map.get(needle.removesuffix("市"))
 
 
-def _response_json(response: Any) -> Any:
-	if getattr(response, "status_code", None) != 200:
-		raise CityRefreshError(f"城市接口返回异常状态 {getattr(response, 'status_code', 'unknown')}")
-	content_type = str(getattr(response, "headers", {}).get("content-type", "")).lower()
-	text = str(getattr(response, "text", "") or "")
+def _payload_from_text(status_code: Any, headers: Any, text: str) -> Any:
+	if status_code != 200:
+		raise CityRefreshError(f"城市接口返回异常状态 {status_code if status_code is not None else 'unknown'}")
+	content_type = str((headers or {}).get("content-type", "")).lower()
+	if len(text) > _MAX_CITY_RESPONSE_BYTES or len(text.encode("utf-8", errors="replace")) > _MAX_CITY_RESPONSE_BYTES:
+		raise CityRefreshError("城市接口返回过大，继续使用本地城市列表")
 	if "html" in content_type or text.lstrip().lower().startswith(("<!doctype", "<html")):
 		raise CityRefreshError("城市接口返回 HTML，继续使用本地城市列表")
 	try:
-		payload = response.json()
-	except Exception as exc:
+		return json.loads(text)
+	except (ValueError, TypeError) as exc:
 		raise CityRefreshError("城市接口返回不是合法 JSON，继续使用本地城市列表") from exc
-	return payload
+
+
+def _response_json(response: Any) -> Any:
+	return _payload_from_text(
+		getattr(response, "status_code", None),
+		getattr(response, "headers", {}),
+		str(getattr(response, "text", "") or ""),
+	)
+
+
+def _fetch_city_payload(timeout: float) -> Any:
+	"""Stream the city catalog with a hard size cap; never follow redirects."""
+	chunks: list[bytes] = []
+	total = 0
+	with httpx.stream(
+		"GET", CITY_SOURCE_URL, timeout=timeout, follow_redirects=False, trust_env=False
+	) as response:
+		if response.status_code != 200:
+			raise CityRefreshError(f"城市接口返回异常状态 {response.status_code}")
+		for chunk in response.iter_bytes():
+			total += len(chunk)
+			if total > _MAX_CITY_RESPONSE_BYTES:
+				raise CityRefreshError("城市接口返回过大，继续使用本地城市列表")
+			chunks.append(chunk)
+		return _payload_from_text(
+			response.status_code, response.headers, b"".join(chunks).decode("utf-8", errors="replace")
+		)
 
 
 def _atomic_write(path: Path, payload: dict[str, Any]) -> None:
@@ -238,10 +266,14 @@ def refresh_city_cache(
 ) -> dict[str, Any]:
 	"""Explicitly fetch, validate and atomically replace the local city cache."""
 	path = _cache_path(cache_path=cache_path)
-	fetch = fetcher or httpx.get
 	try:
-		response = fetch(CITY_SOURCE_URL, timeout=timeout, follow_redirects=True)
-		payload = _response_json(response)
+		if fetcher is None:
+			payload = _fetch_city_payload(timeout)
+		else:
+			response = fetcher(
+				CITY_SOURCE_URL, timeout=timeout, follow_redirects=False, trust_env=False
+			)
+			payload = _response_json(response)
 		snapshot = validate_city_payload(payload)
 	except CityRefreshError:
 		raise
