@@ -50,7 +50,17 @@ if (-not $ChromeCandidates) {
 	$SkipChrome = $true
 } else {
 	$Chrome = $ChromeCandidates | Select-Object -First 1
-	$ChromeProfile = Join-Path $env:LOCALAPPDATA "BossHunterChrome"
+	$ChromeProfileBase = $env:LOCALAPPDATA
+	if (-not $ChromeProfileBase) {
+		$ChromeProfileBase = $env:TEMP
+	}
+	if (-not $ChromeProfileBase) {
+		$ChromeProfileBase = $env:USERPROFILE
+	}
+	if (-not $ChromeProfileBase) {
+		throw "Could not determine a directory for the BossHunter Chrome profile: LOCALAPPDATA, TEMP and USERPROFILE are all unset."
+	}
+	$ChromeProfile = Join-Path $ChromeProfileBase "BossHunterChrome"
 }
 
 if (-not $SkipChrome) {

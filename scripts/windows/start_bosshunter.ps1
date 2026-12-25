@@ -57,7 +57,17 @@ if (-not $SkipChrome) {
 	}
 
 	$Chrome = $ChromeCandidates | Select-Object -First 1
-	$ChromeProfile = Join-Path $env:LOCALAPPDATA "BossHunterChrome"
+	$ChromeProfileBase = $env:LOCALAPPDATA
+	if (-not $ChromeProfileBase) {
+		$ChromeProfileBase = $env:TEMP
+	}
+	if (-not $ChromeProfileBase) {
+		$ChromeProfileBase = $env:USERPROFILE
+	}
+	if (-not $ChromeProfileBase) {
+		throw "Could not determine a directory for the BossHunter Chrome profile: LOCALAPPDATA, TEMP and USERPROFILE are all unset."
+	}
+	$ChromeProfile = Join-Path $ChromeProfileBase "BossHunterChrome"
 	$ChromeArguments = @(
 		"--remote-debugging-port=9222",
 		"--user-data-dir=`"$ChromeProfile`"",
@@ -92,14 +102,26 @@ Write-Host "Starting the local workbench..."
 $WebArguments = @($RunnerPrefix) + @("web", "--no-open")
 Start-Process -FilePath $Runner -ArgumentList $WebArguments -WorkingDirectory $RepoRoot -WindowStyle Hidden
 
+# Only report ready once the workbench itself answers its health endpoint.
+# The web process runs in a hidden window, so a startup failure (or another
+# program already listening on port 8686) would otherwise look like success.
+$WebReady = $false
 for ($i = 0; $i -lt 20; $i++) {
 	Start-Sleep -Milliseconds 500
 	try {
-		$null = Invoke-WebRequest -Uri "http://127.0.0.1:8686/" -UseBasicParsing -TimeoutSec 2
-		break
+		$Health = Invoke-RestMethod -Uri "http://127.0.0.1:8686/api/health" -TimeoutSec 2
+		if ($Health.status -eq "ok") {
+			$WebReady = $true
+			break
+		}
 	} catch {
 		# The local server is still starting.
 	}
+}
+
+if (-not $WebReady) {
+	Write-Warning "The local workbench did not become ready within 10 seconds, so it was not opened. Port 8686 may already be in use by another program, or the web process failed to start. Run the web command manually in a visible terminal to see the error."
+	exit 1
 }
 
 if (-not $SkipChrome) {
