@@ -896,6 +896,15 @@ class ZhilianApiAnalyzeTests(TestCase):
         self.assertTrue(r["ok"])
         self.assertEqual(r["signal"], "no_results")
 
+    def test_top_level_array_is_parse_error_not_crash(self):
+        for body in ("[]", '[{"code": 200}]'):
+            with self.subTest(body=body):
+                r = _analyze_api_response(200, "application/json", body)
+                self.assertFalse(r["ok"])
+                self.assertEqual(r["level"], 1)
+                self.assertEqual(r["signal"], "parse_error")
+                self.assertEqual(r["jobs"], [])
+
 
 class ZhilianApiRateLimiterTests(TestCase):
     """_ApiRateLimiter 速率限制器测试。"""

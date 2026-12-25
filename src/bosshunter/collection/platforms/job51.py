@@ -344,6 +344,10 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
         return {"ok": False, "level": 1, "signal": "parse_error",
                 "note": "JSON 解析失败", "jobs": [], "total": 0}
 
+    if not isinstance(data, dict):
+        return {"ok": False, "level": 1, "signal": "parse_error",
+                "note": "JSON 顶层不是对象", "jobs": [], "total": 0}
+
     status = str(data.get("status", data.get("code", "1")))
     message = str(data.get("message") or data.get("msg") or "")
     resultbody = data.get("resultbody")

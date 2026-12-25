@@ -126,6 +126,15 @@ class AnalyzeApiResponseTests(TestCase):
         other = {"signal": "http_error"}
         self.assertEqual(_reason_code_for(other), "rate_limit")
 
+    def test_top_level_array_is_parse_error_not_crash(self):
+        for body in ("[]", '[{"status": 1}]'):
+            with self.subTest(body=body):
+                r = _analyze_api_response(200, "application/json", body)
+                self.assertFalse(r["ok"])
+                self.assertEqual(r["level"], 1)
+                self.assertEqual(r["signal"], "parse_error")
+                self.assertEqual(r["jobs"], [])
+
 
 class RealLastPageTests(TestCase):
     """主动末页判定 — 终止条件。"""
