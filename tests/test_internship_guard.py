@@ -309,10 +309,11 @@ def test_collection_start_rejects_conflicting_effective_filters(source):
     assert normalize_collection_options(config, raw)["platforms"]["boss"]["filters"] == {"job_type": ["实习"]}
 
 
-def test_disabled_acceptance_does_not_block_full_time_or_other_platforms():
+def test_disabled_acceptance_blocks_native_internships_but_not_full_time():
     config = deepcopy(CONFIG)
     config["profile"]["allow_internship"] = False
-    assert not internship_rejection({"title": "实习生", "source_platform": "zhilian"}, config)
+    assert internship_rejection({"title": "实习生", "source_platform": "zhilian"}, config)
+    assert not internship_rejection({"title": "全职工程师", "source_platform": "zhilian"}, config)
     result, items, _, _ = collect_fixture("后端开发", "职位类型：全职", config=config, filters={})
     assert len(items) == 1
 
@@ -600,12 +601,11 @@ def test_scroll_batch_recheck_passes_and_keeps_stamping_evidence():
     (BOSS_INTERNSHIP_CARD, []),
     ("", ["card-evidence"]),
 ])
-def test_sender_knows_persisted_card_evidence(evidence, blocked):
+def test_sender_knows_persisted_card_evidence(evidence, blocked, tmp_path):
     from bosshunter.executor.sender import send_greetings
 
     config = deepcopy(CONFIG)
-    db = MagicMock()
-    db.execute.return_value.fetchone.return_value = {"cnt": 0}
+    db = get_db(tmp_path / "jobs.db")
     with patch("bosshunter.executor.sender.get_db", return_value=db), \
          patch("bosshunter.executor.sender.PlatformAccessGuard"), \
          patch("bosshunter.executor.sender.get_jobs_ready_to_send", return_value=[
