@@ -53,7 +53,11 @@ export function resumeOriginalPreviewSrc(
   const base = info?.original_preview_url || '/api/resume/original'
   const token = info?.cache_buster || info?.uploaded_at
   if (token) {
-    return `${base}?t=${encodeURIComponent(String(token))}`
+    const hashIndex = base.indexOf('#')
+    const pathAndQuery = hashIndex >= 0 ? base.slice(0, hashIndex) : base
+    const hash = hashIndex >= 0 ? base.slice(hashIndex) : ''
+    const separator = pathAndQuery.includes('?') ? '&' : '?'
+    return `${pathAndQuery}${separator}t=${encodeURIComponent(String(token))}${hash}`
   }
   return base
 }
