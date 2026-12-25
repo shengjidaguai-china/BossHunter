@@ -164,6 +164,32 @@ def test_list_scoring_runs_returns_decoded_rows():
     assert rows[0]["remaining_job_ids"] == ["a"]
 
 
+def test_collected_job_ids_merge_ignores_non_list_json():
+    from bosshunter.collection_run_store import append_run_job
+    from bosshunter.db import get_db
+
+    db = _tmp_db()
+    create_collection_run(db, run_id="bad-json", options={}, platform_states={})
+    conn = get_db(db)
+    try:
+        conn.execute("UPDATE collection_runs SET collected_job_ids_json = '123' WHERE id = 'bad-json'")
+        conn.commit()
+    finally:
+        conn.close()
+    update_collection_run(db, "bad-json", collected_job_ids=["j1"])
+    assert get_collection_run(db, "bad-json")["collected_job_ids"] == ["j1"]
+
+    conn = get_db(db)
+    try:
+        conn.execute("UPDATE collection_runs SET collected_job_ids_json = '{}' WHERE id = 'bad-json'")
+        conn.commit()
+        append_run_job(conn, "bad-json", "j2")
+        conn.commit()
+    finally:
+        conn.close()
+    assert get_collection_run(db, "bad-json")["collected_job_ids"] == ["j2"]
+
+
 def test_terminal_run_statuses_are_consistent():
     # 防御性测试：确保 TERMINAL_RUN_STATUSES 与 update 逻辑认知一致，
     # 后续若有人改动常量不会破坏终态判断。
