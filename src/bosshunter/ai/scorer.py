@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from bosshunter.ai.credentials import AIRequestError, ai_uses_no_auth, call_anthropic_text, get_ai_api_key
@@ -271,7 +272,7 @@ def _build_review_prompt(job: dict, resume: str, first: ScoreResult, config: dic
 
 
 def _notify(config: dict, message: str, *, error: bool = False) -> None:
-    console.print(f"[{'red' if error else 'yellow'}]{message}[/{'red' if error else 'yellow'}]")
+    console.print(f"[{'red' if error else 'yellow'}]{escape(message)}[/{'red' if error else 'yellow'}]")
     callback = config.get("_workbench_log")
     if callable(callback):
         callback(message)
