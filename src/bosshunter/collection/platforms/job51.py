@@ -54,6 +54,8 @@ from bosshunter.throttle import SendWindowChecker, should_take_day_off
 SEARCH_URL = "https://we.51job.com/pc/search?jobArea={area}&keyword={keyword}"
 API_SEARCH_URL = "https://we.51job.com/api/job/search-pc"
 API_PAGE_SIZE = 20        # 每页条数（API 上限 20，实测稳定）
+API_RESPONSE_MAX_CHARS = 2 * 1024 * 1024
+API_MAX_RESULTS = API_PAGE_SIZE * 3
 # 接口调用返回空时的兜底阶梯：(等待秒数, 是否先降频)。前两次只是等一等再问；后两次先把采集节奏放慢一档再问；
 # 全部用完仍为空才按 L3 处理。真正的风控信号（HTML/状态码/风控词）不走这里，仍然直接停。
 EMPTY_RESULT_RECOVERY = ((8, False), (20, False), (60, True), (180, True))
@@ -182,11 +184,38 @@ JS_FETCH_API_PAGE = r"""
             headers: { 'Accept': 'application/json, text/plain, */*' },
             credentials: 'include'
         });
-        var text = await resp.text();
+        var MAX_BODY_BYTES = 2 * 1024 * 1024;
+        var text = '';
+        var truncated = false;
+        if (resp.body && resp.body.getReader) {
+            var reader = resp.body.getReader();
+            var decoder = new TextDecoder();
+            var total = 0;
+            while (true) {
+                var part = await reader.read();
+                if (part.done) break;
+                total += part.value.byteLength;
+                text += decoder.decode(part.value, {stream: true});
+                if (total > MAX_BODY_BYTES) {
+                    truncated = true;
+                    text = text.slice(0, MAX_BODY_BYTES);
+                    try { await reader.cancel(); } catch (e) {}
+                    break;
+                }
+            }
+            if (!truncated) text += decoder.decode();
+        } else {
+            text = await resp.text();
+            if (text.length > MAX_BODY_BYTES) {
+                truncated = true;
+                text = text.slice(0, MAX_BODY_BYTES);
+            }
+        }
         return JSON.stringify({
             http_status: resp.status,
             content_type: (resp.headers.get('content-type') || ''),
-            body: text
+            body: text,
+            truncated: truncated
         });
     } catch (e) {
         return JSON.stringify({ error: String(e) });
@@ -327,6 +356,10 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
         return {"ok": False, "level": 3, "signal": "http_error",
                 "note": f"HTTP {http_status}", "jobs": [], "total": 0}
 
+    if body and len(body) > API_RESPONSE_MAX_CHARS:
+        return {"ok": False, "level": 1, "signal": "parse_error",
+                "note": f"响应过大（{len(body)} chars），已拒绝解析", "jobs": [], "total": 0}
+
     stripped = (body or "").strip()
     if not stripped.startswith("{") and not stripped.startswith("["):
         hint = ""
@@ -343,6 +376,9 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
     except (json.JSONDecodeError, TypeError):
         return {"ok": False, "level": 1, "signal": "parse_error",
                 "note": "JSON 解析失败", "jobs": [], "total": 0}
+    if not isinstance(data, dict):
+        return {"ok": False, "level": 1, "signal": "parse_error",
+                "note": "JSON 顶层不是对象", "jobs": [], "total": 0}
 
     status = str(data.get("status", data.get("code", "1")))
     message = str(data.get("message") or data.get("msg") or "")
@@ -355,6 +391,7 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
     items = job_block.get("items")
     if not isinstance(items, list):
         items = []
+    items = items[:API_MAX_RESULTS]
     total = job_block.get("totalCount") or job_block.get("total") or len(items)
 
     if status != "1":
@@ -592,12 +629,14 @@ class Job51Collector:
         item: dict, city: str, code: str, keyword: str
     ) -> JobCandidate | None:
         """把 51job API item 转成平台中立的 JobCandidate（含 jobDescribe 作为 jd）。"""
+        if not isinstance(item, dict):
+            return None
         job_id = str(item.get("jobId") or "").strip()
-        title = (item.get("jobName") or "").strip()
+        title = str(item.get("jobName") or "").strip()
         if not job_id or not title:
             return None
-        year = (item.get("workYearString") or "").strip()
-        degree = (item.get("degreeString") or "").strip()
+        year = str(item.get("workYearString") or "").strip()
+        degree = str(item.get("degreeString") or "").strip()
         experience = (year + "·" + degree) if (year and degree) else (year or degree)
         area_str = str(item.get("jobAreaString") or "").strip()
         resolved_city = (area_str.split("·")[0].strip() if area_str else city)
@@ -605,17 +644,17 @@ class Job51Collector:
             platform="51job",
             source_job_id=job_id,
             title=title,
-            company=(item.get("fullCompanyName") or item.get("companyName") or "").strip(),
-            salary=(item.get("provideSalaryString") or "").strip(),
+            company=str(item.get("fullCompanyName") or item.get("companyName") or "").strip(),
+            salary=str(item.get("provideSalaryString") or "").strip(),
             city=resolved_city,
             city_code=code,
             experience=experience,
-            jd=(item.get("jobDescribe") or "").strip(),
-            hr_name=(item.get("hrName") or "").strip(),
-            hr_title=(item.get("hrPosition") or "").strip(),
-            company_size=(item.get("companySizeString") or "").strip(),
-            company_industry=(item.get("industryType1Str") or "").strip(),
-            url=(item.get("jobHref") or "").strip(),
+            jd=str(item.get("jobDescribe") or "").strip(),
+            hr_name=str(item.get("hrName") or "").strip(),
+            hr_title=str(item.get("hrPosition") or "").strip(),
+            company_size=str(item.get("companySizeString") or "").strip(),
+            company_industry=str(item.get("industryType1Str") or "").strip(),
+            url=str(item.get("jobHref") or "").strip(),
             source_keyword=keyword,
         )
 
@@ -639,7 +678,7 @@ class Job51Collector:
                 if not candidate_target:
                     continue
                 try:
-                    alive_js = JS_FETCH_API_PAGE.replace("__KW__", quote(keyword)).replace("__AREA__", code).replace("__PAGE__", "1")
+                    alive_js = JS_FETCH_API_PAGE.replace("__KW__", quote(keyword)).replace("__AREA__", quote(str(code or ""))).replace("__PAGE__", "1")
                     alive = self.browser.evaluate(candidate_target, alive_js, timeout=8)
                     if alive and "error" not in str(alive):
                         return str(candidate_target), False
@@ -660,7 +699,7 @@ class Job51Collector:
 
     def _fetch_page(self, host_target: str, kw_encoded: str, area: str, page: int) -> dict:
         """在宿主页上下文发一次 API 请求并分析返回，返回 _analyze_api_response 结果。"""
-        js = JS_FETCH_API_PAGE.replace("__KW__", kw_encoded).replace("__AREA__", area).replace("__PAGE__", str(page))
+        js = JS_FETCH_API_PAGE.replace("__KW__", kw_encoded).replace("__AREA__", quote(str(area or ""))).replace("__PAGE__", str(page))
         raw = self.browser.evaluate(host_target, js, timeout=API_FETCH_TIMEOUT)
         # An empty answer is usually a stalled tab or a dropped CDP call, not risk control. Climb down the ladder
         # (wait, wait longer, slow the collection rhythm and wait, slow it again) before treating it as an L3 stop
@@ -681,6 +720,9 @@ class Job51Collector:
         if not isinstance(wrapper, dict) or "error" in wrapper:
             return {"ok": False, "level": 3, "signal": "fetch_error",
                     "note": f"API fetch 执行出错: {str(wrapper)[:120]}", "jobs": [], "total": 0}
+        if wrapper.get("truncated"):
+            return {"ok": False, "level": 1, "signal": "parse_error",
+                    "note": "响应超过大小上限，已截断并拒绝解析", "jobs": [], "total": 0}
         return _analyze_api_response(
             int(wrapper.get("http_status") or 0),
             str(wrapper.get("content_type") or ""),
