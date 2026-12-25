@@ -128,6 +128,9 @@ _CN_RANGE_RE = re.compile(
 _CN_SINGLE_RE = re.compile(
     r"(\d+(?:\.\d+)?)\s*(?:(千|万|[wW](?![A-Za-z0-9_]))\s*元?|元)"
 )
+# 千分位分隔符（半角/全角逗号）：只去掉严格三位分组的逗号，
+# 避免把「15-25K,13薪」之类普通逗号误当数字的一部分。
+_THOUSANDS_COMMA_RE = re.compile(r"(?<=\d)[,，](?=\d{3}(?!\d))")
 
 
 def _cn_amount_to_k(value: str, unit: str | None) -> float:
@@ -160,7 +163,7 @@ def _parse_cn_salary_range_k(salary: str) -> tuple[float, float] | None:
 
 def parse_monthly_salary_k(salary: str) -> tuple[float, float] | None:
     """Parse monthly (or annualized) salary labels across platforms into K/month."""
-    normalized = str(salary or "").strip()
+    normalized = _THOUSANDS_COMMA_RE.sub("", str(salary or "").strip())
     if not normalized or _NON_MONTHLY_UNIT_RE.search(normalized):
         return None
 
