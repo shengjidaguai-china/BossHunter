@@ -104,6 +104,7 @@ from bosshunter.job_filters import (
 	job_keyword_match_clause,
 	matching_blocked_company,
 	parse_monthly_salary_k,
+	matches_hr_activity, parse_hr_active_days, validate_hr_activity_config, validate_hr_activity_filter,
 )
 from bosshunter.job_export import InvalidJobSelectionError, export_jobs, export_row_count
 from bosshunter.scoring_run_store import (
@@ -276,6 +277,7 @@ def _serialize_job(item, *, config=None):
 	record["employment_type"] = classify_employment(record)
 	record["employment_review"] = internship_rejection(record, config if config is not None else load_config(CONFIG_PATH))
 	record["greeting_activity"] = greeting_activity.get(str(record.get("id") or ""))
+	record["hr_active_days"] = parse_hr_active_days(record.get("hr_active"))
 	raw_issues = record.get("greeting_style_issues")
 	if isinstance(raw_issues, str):
 		try:
@@ -1306,6 +1308,7 @@ def _query_values(name: str) -> list[str]:
 @app.route("/api/jobs/search")
 def api_job_search():
 	try:
+		activity_filter = validate_hr_activity_filter(request.params.get("hr_active_within", "").strip())
 		minimum_score = _optional_float_param("min_score", maximum=100)
 		salary_min = _optional_float_param("salary_min")
 		salary_max = _optional_float_param("salary_max")
@@ -1423,6 +1426,7 @@ def api_job_search():
 					continue
 				filtered_rows.append(row)
 			rows = filtered_rows
+		rows = [row for row in rows if matches_hr_activity(row.get("hr_active"), activity_filter)]
 		total = len(rows)
 		return _json_response({
 			"items": [_serialize_job(row, config=config) for row in rows[offset:offset + limit]],
@@ -2871,6 +2875,15 @@ def api_config_post():
 		if profile.get("salary_min", 0) > profile.get("salary_max", 0) and profile.get("salary_max", 0) > 0:
 			return _json_response({"error": "salary_min must be <= salary_max"}, 400)
 
+		try:
+			days = profile.get("hr_active_max_days", 0)
+			unchanged = (
+				type(days) is int and days > 365
+				and load_config(CONFIG_PATH)["profile"].get("hr_active_max_days") == days
+			)
+			validate_hr_activity_config(profile, stored=unchanged)
+		except ValueError as exc:
+			return _json_response({"error": str(exc)}, 400)
 		from bosshunter.ai.greeter import greeting_config_error
 		if error := greeting_config_error(data):
 			return _json_response({"error": error}, 400)

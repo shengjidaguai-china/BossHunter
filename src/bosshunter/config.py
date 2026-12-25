@@ -10,6 +10,8 @@ from typing import Any
 
 import yaml
 
+from bosshunter.job_filters import validate_hr_activity_config
+
 
 _CONFIG_IO_LOCK = threading.RLock()
 
@@ -120,6 +122,7 @@ DEFAULTS: dict[str, Any] = {
         "filter_unparsed_salary": True,
         "hr_active_max_days": 0,
         "allow_internship": False,
+        "hr_active_keep_unknown": True,
         "deal_breakers": [],
         "jd_deal_breakers": [],
         "blocked_companies": [],
@@ -291,6 +294,15 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
     if cfg["ai"].get("service") == "custom" and "provider" not in user_ai:
         cfg["ai"]["provider"] = "openai_compatible"
     _validate_ai_provider(cfg)
+    # Older versions accepted quoted integers and had no upper bound.
+    days = cfg["profile"].get("hr_active_max_days")
+    if isinstance(days, str) and days.strip().isdecimal():
+        days = int(days.strip())
+    if isinstance(days, float) and days.is_integer():
+        days = int(days)
+    # Keep legacy files readable. New UI writes are strictly validated separately.
+    cfg["profile"]["hr_active_max_days"] = max(0, days) if type(days) is int else 0
+    validate_hr_activity_config(cfg["profile"], stored=True)
     validate_config_send_windows(cfg)
     return cfg
 
