@@ -5,6 +5,7 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = REPO_ROOT / "scripts" / "windows" / "start_bosshunter.ps1"
 INSTALLER = REPO_ROOT / "scripts" / "windows" / "install_desktop_shortcut.ps1"
+DIST_LAUNCHER = REPO_ROOT / "scripts" / "dist" / "start_windows.ps1"
 
 
 class WindowsLauncherTests(unittest.TestCase):
@@ -51,6 +52,38 @@ class WindowsLauncherTests(unittest.TestCase):
 		text = LAUNCHER.read_text(encoding="utf-8")
 		self.assertEqual(text.count('"--user-data-dir=`"$ChromeProfile`""'), 2)
 		self.assertNotIn('"--user-data-dir=$ChromeProfile"', text)
+
+	def test_launcher_only_reports_ready_after_health_check(self):
+		text = LAUNCHER.read_text(encoding="utf-8")
+		# The hidden web process must prove it is BossHunter (not another program
+		# on port 8686) before the launcher opens the page or claims success.
+		self.assertIn("$WebReady = $false", text)
+		self.assertIn('Invoke-RestMethod -Uri "http://127.0.0.1:8686/api/health"', text)
+		self.assertIn('$Health.status -eq "ok"', text)
+		self.assertIn("$WebReady = $true", text)
+		self.assertNotIn('Invoke-WebRequest -Uri "http://127.0.0.1:8686/"', text)
+		failure_index = text.index("if (-not $WebReady)")
+		warning_index = text.index("Write-Warning", failure_index)
+		exit_index = text.index("exit 1", failure_index)
+		open_index = text.index('"http://127.0.0.1:8686"', failure_index)
+		ready_index = text.index("BossHunter is ready", failure_index)
+		self.assertLess(warning_index, exit_index)
+		self.assertLess(exit_index, open_index)
+		self.assertLess(exit_index, ready_index)
+
+	def test_chrome_profile_base_falls_back_when_localappdata_is_unset(self):
+		for path in (LAUNCHER, DIST_LAUNCHER):
+			with self.subTest(path=path.name):
+				text = path.read_text(encoding="utf-8-sig")
+				self.assertNotIn('Join-Path $env:LOCALAPPDATA "BossHunterChrome"', text)
+				self.assertIn("$ChromeProfileBase = $env:LOCALAPPDATA", text)
+				local_index = text.index("$ChromeProfileBase = $env:LOCALAPPDATA")
+				temp_index = text.index("$ChromeProfileBase = $env:TEMP")
+				profile_index = text.index("$ChromeProfileBase = $env:USERPROFILE")
+				join_index = text.index('Join-Path $ChromeProfileBase "BossHunterChrome"')
+				self.assertLess(local_index, temp_index)
+				self.assertLess(temp_index, profile_index)
+				self.assertLess(profile_index, join_index)
 
 
 if __name__ == "__main__":
