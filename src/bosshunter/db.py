@@ -1169,30 +1169,52 @@ def get_stats(conn: sqlite3.Connection) -> dict[str, int]:
     return {row["status"]: row["cnt"] for row in rows}
 
 
+def _add_column_if_missing(
+    conn: sqlite3.Connection, table: str, column: str, definition: str
+) -> bool:
+    """Add ``column`` to ``table`` unless it already exists; return True if added.
+
+    Two connections opening the same database for the first time (for example
+    the web workbench and the CLI) can both observe the column missing and
+    then race to add it. The loser gets ``duplicate column name`` even though
+    the schema is now exactly what it wanted, so that case is success, not a
+    startup crash. Any other error, including a duplicate of a different
+    column, still propagates.
+
+    ``table``/``column``/``definition`` are internal migration constants,
+    never user input, so they are interpolated directly.
+    """
+    def column_names() -> set[str]:
+        return {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+    if column in column_names():
+        return False
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column name" not in str(exc).lower() or column not in column_names():
+            raise
+        return False
+    return True
+
+
 def _migrate_v1_1(conn: sqlite3.Connection) -> None:
     """Add v1.1 columns if they don't exist."""
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
-    if "quick_score" not in cols:
-        conn.execute("ALTER TABLE jobs ADD COLUMN quick_score INTEGER DEFAULT 0")
-    if "resume_path" not in cols:
-        conn.execute("ALTER TABLE jobs ADD COLUMN resume_path TEXT DEFAULT NULL")
+    _add_column_if_missing(conn, "jobs", "quick_score", "INTEGER DEFAULT 0")
+    _add_column_if_missing(conn, "jobs", "resume_path", "TEXT DEFAULT NULL")
     conn.commit()
 
 
 def _migrate_v1_2(conn: sqlite3.Connection) -> None:
     """Add recycle-bin metadata without rebuilding or rewriting job rows."""
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
-    if "deleted_at" not in cols:
-        conn.execute("ALTER TABLE jobs ADD COLUMN deleted_at TIMESTAMP NULL")
-    if "deleted_reason" not in cols:
-        conn.execute("ALTER TABLE jobs ADD COLUMN deleted_reason TEXT NULL")
+    _add_column_if_missing(conn, "jobs", "deleted_at", "TIMESTAMP NULL")
+    _add_column_if_missing(conn, "jobs", "deleted_reason", "TEXT NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_deleted_at ON jobs(deleted_at)")
     conn.commit()
 
 
 def _migrate_v1_3(conn: sqlite3.Connection) -> None:
     """Add source identity columns without rewriting existing BOSS ids."""
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
     additions = {
         "source_platform": "TEXT NOT NULL DEFAULT 'boss'",
         "source_job_id": "TEXT NULL",
@@ -1200,8 +1222,7 @@ def _migrate_v1_3(conn: sqlite3.Connection) -> None:
         "source_city_code": "TEXT NULL",
     }
     for name, definition in additions.items():
-        if name not in cols:
-            conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+        _add_column_if_missing(conn, "jobs", name, definition)
     conn.execute(
         """
         CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_source_identity
@@ -1221,11 +1242,8 @@ def _migrate_v1_4(conn: sqlite3.Connection) -> None:
     therefore stay eligible for the WHERE clause forever, so without the one-time
     guard every get_db() call rewrote the whole jobs table.
     """
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
-    if "education" not in cols:
-        conn.execute("ALTER TABLE jobs ADD COLUMN education TEXT")
-    if "recruitment_type" not in cols:
-        conn.execute("ALTER TABLE jobs ADD COLUMN recruitment_type TEXT DEFAULT 'unknown'")
+    _add_column_if_missing(conn, "jobs", "education", "TEXT")
+    _add_column_if_missing(conn, "jobs", "recruitment_type", "TEXT DEFAULT 'unknown'")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_recruitment_type ON jobs(recruitment_type)")
     conn.commit()
     if migration_applied(conn, "v1_4"):
@@ -1257,7 +1275,6 @@ def _migrate_v1_4(conn: sqlite3.Connection) -> None:
 
 def _migrate_v1_5(conn: sqlite3.Connection) -> None:
     """Add failure-reason, resume review, and greeting preview/selection metadata columns (non-destructive)."""
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
     additions = {
         "last_error": "TEXT",
         "last_error_code": "TEXT",
@@ -1274,8 +1291,7 @@ def _migrate_v1_5(conn: sqlite3.Connection) -> None:
         "greeting_reviewed_at": "TIMESTAMP NULL",
     }
     for name, definition in additions.items():
-        if name not in cols:
-            conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+        _add_column_if_missing(conn, "jobs", name, definition)
     conn.commit()
 
 
@@ -1295,8 +1311,7 @@ def _migrate_outsourcing(conn: sqlite3.Connection) -> None:
         "outsourcing_rules_version": "TEXT",
     }
     for name, definition in additions.items():
-        if name not in cols:
-            conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+        _add_column_if_missing(conn, "jobs", name, definition)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_outsourcing_level ON jobs(outsourcing_level)")
     conn.commit()
     if additions.keys() - cols:
@@ -1337,9 +1352,9 @@ def recompute_outsourcing(conn: sqlite3.Connection, rules: Rules) -> int:
 
 def _migrate_platform_access_events(conn: sqlite3.Connection) -> None:
     """Scope PR #66 access counters to a platform without losing old BOSS events."""
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(platform_access_events)").fetchall()}
-    if "platform" not in cols:
-        conn.execute("ALTER TABLE platform_access_events ADD COLUMN platform TEXT NOT NULL DEFAULT 'boss'")
+    _add_column_if_missing(
+        conn, "platform_access_events", "platform", "TEXT NOT NULL DEFAULT 'boss'"
+    )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_platform_access_platform_stage_action "
         "ON platform_access_events(platform, stage, action, created_at)"
@@ -1349,18 +1364,7 @@ def _migrate_platform_access_events(conn: sqlite3.Connection) -> None:
 
 def _migrate_employment_source(conn: sqlite3.Connection) -> None:
     """Persist collector-only employment evidence (#308)."""
-    def column_names() -> set[str]:
-        return {row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
-
-    if "employment_source" not in column_names():
-        try:
-            conn.execute("ALTER TABLE jobs ADD COLUMN employment_source TEXT NULL")
-        except sqlite3.OperationalError as exc:
-            # Two connections can both observe the missing column and then add it.
-            # Keep going only when this column is now present. Any other migration
-            # error, including a duplicate of a different column, still propagates.
-            if "duplicate column name" not in str(exc).lower() or "employment_source" not in column_names():
-                raise
+    _add_column_if_missing(conn, "jobs", "employment_source", "TEXT NULL")
     conn.commit()
 
 
@@ -1406,13 +1410,11 @@ def _init_collection_runs(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_collection_runs_status ON collection_runs(status);
         """
     )
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(collection_runs)")}
-    if "boss_checkpoint_json" not in columns:
-        conn.execute("ALTER TABLE collection_runs ADD COLUMN boss_checkpoint_json TEXT NOT NULL DEFAULT '{}'")
-    if "session_id" not in columns:
-        conn.execute("ALTER TABLE collection_runs ADD COLUMN session_id TEXT")
-    if "session_round" not in columns:
-        conn.execute("ALTER TABLE collection_runs ADD COLUMN session_round INTEGER")
+    _add_column_if_missing(
+        conn, "collection_runs", "boss_checkpoint_json", "TEXT NOT NULL DEFAULT '{}'"
+    )
+    _add_column_if_missing(conn, "collection_runs", "session_id", "TEXT")
+    _add_column_if_missing(conn, "collection_runs", "session_round", "INTEGER")
     conn.executescript("""
         CREATE UNIQUE INDEX IF NOT EXISTS idx_collection_session_round ON collection_runs(session_id, session_round);
         CREATE TABLE IF NOT EXISTS collection_sessions (
