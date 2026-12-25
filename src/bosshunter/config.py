@@ -431,15 +431,20 @@ def remove_retired_collection_settings(config: dict[str, Any]) -> dict[str, Any]
     # These settings existed briefly, but a result-count limit is not a page-access
     # safety control. Ignore stale values so old config files cannot re-enable it or
     # make the removed fields reappear in the Web UI/API.
+    # Sections may be malformed in a hand-edited file or a posted body; only
+    # dict sections can hold retired keys, anything else is left for the
+    # caller's own validation instead of crashing here.
     collection = config.get("collection", {})
-    collection.pop("daily_new_jobs_limit", None)
-    collection.pop("default_target_count", None)
-    if "delivery_cooldown_min_minutes" in collection or "delivery_cooldown_max_minutes" in collection:
-        collection.pop("delivery_cooldown_minutes", None)
+    if isinstance(collection, dict):
+        collection.pop("daily_new_jobs_limit", None)
+        collection.pop("default_target_count", None)
+        if "delivery_cooldown_min_minutes" in collection or "delivery_cooldown_max_minutes" in collection:
+            collection.pop("delivery_cooldown_minutes", None)
     search = config.get("search", {})
-    search.pop("target_count", None)
+    if isinstance(search, dict):
+        search.pop("target_count", None)
     platforms = config.get("platforms", {})
-    for platform_config in platforms.values():
+    for platform_config in platforms.values() if isinstance(platforms, dict) else ():
         if isinstance(platform_config, dict):
             platform_search = platform_config.get("search", {})
             if isinstance(platform_search, dict):
