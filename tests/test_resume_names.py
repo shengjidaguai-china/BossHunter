@@ -166,5 +166,81 @@ class ShouldOverwriteExistingResumeEdgeTests(unittest.TestCase):
 		)
 
 
+class SelectResumeMarkdownFilenameOrphanPdfTests(unittest.TestCase):
+	def test_orphan_pdf_only_blocks_stem_when_another_resume_is_active(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			(root / "resume.pdf").write_bytes(b"%PDF-orphan")
+			active = root / "other.md"
+			active.write_text("# active\n", encoding="utf-8")
+			name = select_resume_markdown_filename(root, "resume.md", b"# new\n", active)
+			self.assertEqual(name, "resume-2.md")
+			self.assertEqual((root / "resume.pdf").read_bytes(), b"%PDF-orphan")
+
+	def test_orphan_pdf_only_is_not_reclaimed_when_nothing_active(self):
+		# DELETE preserves a PDF-only resume as the sole copy, so the
+		# no-active reclaim must not extend to its stem.
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			(root / "resume.pdf").write_bytes(b"%PDF-orphan")
+			name = select_resume_markdown_filename(root, "resume.md", b"# new\n", None)
+			self.assertEqual(name, "resume-2.md")
+
+	def test_orphan_md_and_pdf_block_stem_for_non_pdf_upload(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			(root / "resume.md").write_text("# orphan\n", encoding="utf-8")
+			(root / "resume.pdf").write_bytes(b"%PDF-orphan")
+			name = select_resume_markdown_filename(root, "resume.md", b"# new\n", None)
+			self.assertEqual(name, "resume-2.md")
+
+	def test_identical_pdf_reupload_reuses_orphan_pdf_stem(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			(root / "resume.pdf").write_bytes(b"%PDF-same")
+			active = root / "other.md"
+			active.write_text("# active\n", encoding="utf-8")
+			name = select_resume_markdown_filename(
+				root, "resume.md", b"# new\n", active, original_pdf_bytes=b"%PDF-same"
+			)
+			self.assertEqual(name, "resume.md")
+
+	def test_different_pdf_upload_does_not_overwrite_orphan_pdf(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			(root / "resume.pdf").write_bytes(b"%PDF-orphan")
+			name = select_resume_markdown_filename(
+				root, "resume.md", b"# new\n", None, original_pdf_bytes=b"%PDF-other"
+			)
+			self.assertEqual(name, "resume-2.md")
+
+	def test_same_markdown_but_orphan_pdf_still_blocks_non_pdf_upload(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			(root / "resume.md").write_bytes(b"# new\n")
+			(root / "resume.pdf").write_bytes(b"%PDF-orphan")
+			active = root / "other.md"
+			active.write_text("# active\n", encoding="utf-8")
+			name = select_resume_markdown_filename(root, "resume.md", b"# new\n", active)
+			self.assertEqual(name, "resume-2.md")
+
+	def test_active_stem_with_companion_pdf_is_still_reused(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			active = root / "resume.md"
+			active.write_text("# old\n", encoding="utf-8")
+			(root / "resume.pdf").write_bytes(b"%PDF-active")
+			name = select_resume_markdown_filename(root, "resume.md", b"# new\n", active)
+			self.assertEqual(name, "resume.md")
+
+	def test_second_candidate_orphan_pdf_is_also_skipped(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			(root / "resume.pdf").write_bytes(b"%PDF-orphan")
+			(root / "resume-2.pdf").write_bytes(b"%PDF-orphan-2")
+			name = select_resume_markdown_filename(root, "resume.md", b"# new\n", None)
+			self.assertEqual(name, "resume-3.md")
+
+
 if __name__ == "__main__":
 	unittest.main()
