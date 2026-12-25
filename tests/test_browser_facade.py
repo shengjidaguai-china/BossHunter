@@ -161,5 +161,35 @@ class BrowserFacadeTests(unittest.TestCase):
         self.assertTrue(browser.print_pdf("target-1", "out.pdf"))
 
 
+
+class RuntimeClientMalformedResponseTests(unittest.TestCase):
+    @patch("bosshunter.browser.client.httpx.post")
+    def test_evaluate_non_json_200_returns_none(self, post):
+        from bosshunter.browser.client import RuntimeClient
+
+        post.return_value.status_code = 200
+        post.return_value.content = b"<html>foreign service</html>"
+        post.return_value.json.side_effect = ValueError("not json")
+
+        self.assertIsNone(RuntimeClient({}).evaluate("target-1", "1 + 1"))
+
+    @patch("bosshunter.browser.client.httpx.get")
+    def test_targets_drops_non_object_entries(self, get):
+        from bosshunter.browser.client import RuntimeClient
+
+        get.return_value.status_code = 200
+        get.return_value.json.return_value = [
+            "junk",
+            {"targetId": "1", "url": "https://www.zhipin.com/"},
+            None,
+            42,
+        ]
+
+        self.assertEqual(
+            RuntimeClient({}).targets(),
+            [{"targetId": "1", "url": "https://www.zhipin.com/"}],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
