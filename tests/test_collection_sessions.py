@@ -136,6 +136,31 @@ class SessionTests(TestCase):
         self.assertEqual(result["city_totals"]["北京"], 2)
         self.assertEqual(result["state"]["reason_code"], "session_deadline")
 
+    def test_zero_rounds_use_round_new_not_cumulative_ids(self):
+        original_runner = self.runner
+
+        def runner(config, *, db_path, task_id, run_id):
+            inner = original_runner(config, db_path=db_path, task_id=task_id, run_id=run_id)
+
+            class Runner:
+                def run(self, options):
+                    result = inner.run(options)
+                    # A resumed segment collected nothing new even though the
+                    # run's cumulative IDs are non-empty.
+                    result["collected_job_ids"] = ["from-earlier-segment"]
+                    result["round_new_job_ids"] = []
+                    return result
+
+            return Runner()
+
+        self.sequence = [("search_page_not_advanced", [])]
+        session = CollectionSession(
+            self.config, db_path=self.path, clock=self.time.clock, now=self.time.now,
+            sleep=self.time.sleep, runner_factory=runner,
+        )
+        result = session.run(self.options(minutes=40))
+        self.assertGreaterEqual(result["state"]["zero_rounds"], 1)
+
     def test_zero_yield_backoff_is_thirty_sixty_one_twenty(self):
         result = self.session().run(self.options(minutes=240))
         gaps = [(self.calls[i + 1]["at"] - self.calls[i]["at"]).total_seconds() / 60 for i in range(3)]
