@@ -10,6 +10,7 @@ import io
 import json
 import sqlite3
 from typing import Any, Iterable
+from urllib.parse import urljoin, urlsplit
 
 from bosshunter.cities import get_city_code
 from bosshunter.job_filters import city_match_clause, job_keyword_match_clause, parse_monthly_salary_k
@@ -261,7 +262,9 @@ _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
 def _is_formula_like(value: Any) -> bool:
-	return isinstance(value, str) and value.lstrip().startswith(_FORMULA_PREFIXES)
+	return isinstance(value, str) and (
+		value.startswith(_FORMULA_PREFIXES) or value.lstrip().startswith(_FORMULA_PREFIXES)
+	)
 
 
 def _csv_safe(value: Any) -> str:
@@ -269,6 +272,46 @@ def _csv_safe(value: Any) -> str:
 	if _is_formula_like(text):
 		return "'" + text
 	return text
+
+
+# 与前端 safeJobUrl（web/frontend/src/lib/platforms.ts）保持同一口径的平台域名表。
+_PLATFORM_JOB_DOMAINS = {
+	"boss": "zhipin.com",
+	"zhilian": "zhaopin.com",
+	"51job": "51job.com",
+	"liepin": "liepin.com",
+	"yupao": "yupao.com",
+}
+
+
+def _safe_hyperlink_target(value: Any, platform: Any) -> str:
+	"""Return a clickable XLSX hyperlink target, or "" for plain text.
+
+	岗位链接来自平台采集数据，不能无条件写成 External hyperlink：
+	``file:///``、``javascript:``、``ms-msdt:``、UNC 路径等会被原样写进
+	xlsx 的 rels，用户点击时可能触发本地协议处理。只有与来源平台域名表
+	对齐的 https 链接（点边界子域名、无 userinfo）才设为超链接，其余
+	保留为纯文本。BOSS 入库的是站内相对路径，按前端同样的方式以
+	``https://www.zhipin.com`` 为基准补全后再校验。
+	"""
+	platform_key = str(platform or "boss").strip() or "boss"
+	domain = _PLATFORM_JOB_DOMAINS.get(platform_key)
+	text = str(value or "").strip()
+	if not domain or not text or "\\" in text:
+		return ""
+	if any(ord(char) <= 32 for char in text):
+		return ""
+	candidate = urljoin("https://www.zhipin.com", text) if platform_key == "boss" else text
+	try:
+		parsed = urlsplit(candidate)
+		hostname = parsed.hostname or ""
+	except ValueError:
+		return ""
+	if parsed.scheme != "https" or parsed.username or parsed.password:
+		return ""
+	if hostname == domain or hostname.endswith(f".{domain}"):
+		return candidate
+	return ""
 
 
 def build_csv(rows: list[dict[str, Any]]) -> bytes:
@@ -303,8 +346,12 @@ def build_xlsx(rows: list[dict[str, Any]]) -> bytes:
 				cell.data_type = "s"
 		url_column = next(index for index, (_, key) in enumerate(EXPORT_COLUMNS, start=1) if key == "url")
 		cell = sheet.cell(sheet.max_row, url_column)
-		if cell.value:
-			cell.hyperlink = str(cell.value)
+		# 只有通过平台域名校验的 https 链接才写成 External hyperlink；
+		# file:///javascript:/ms-msdt:/UNC 等一律保留为纯文本，避免点击
+		# 导出文件时触发本地协议处理。
+		target = _safe_hyperlink_target(cell.value, job.get("source_platform"))
+		if target:
+			cell.hyperlink = target
 			cell.style = "Hyperlink"
 	for index, (_, key) in enumerate(EXPORT_COLUMNS, start=1):
 		max_length = max(len(str(sheet.cell(row, index).value or "")) for row in range(1, min(sheet.max_row, 30) + 1))

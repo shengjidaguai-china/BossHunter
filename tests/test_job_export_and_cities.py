@@ -2,6 +2,8 @@ import csv
 import io
 import json
 import tempfile
+import zipfile
+from xml.etree import ElementTree
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -346,12 +348,96 @@ def test_xlsx_keeps_formula_like_values_as_text():
 
 def test_xlsx_contains_clickable_job_url():
 	job = _job("xlsx-1", city="上海")
+	job["url"] = "https://www.zhipin.com/job_detail/xlsx-1.html"
 	workbook = load_workbook(io.BytesIO(build_xlsx([job])), read_only=False)
 	try:
 		sheet = workbook.active
 		url_column = next(cell.column for cell in sheet[1] if cell.value == "岗位链接")
 		url_cell = sheet.cell(2, url_column)
-		assert url_cell.value == "https://example.com/jobs/xlsx-1"
-		assert url_cell.hyperlink.target == "https://example.com/jobs/xlsx-1"
+		assert url_cell.value == "https://www.zhipin.com/job_detail/xlsx-1.html"
+		assert url_cell.hyperlink.target == "https://www.zhipin.com/job_detail/xlsx-1.html"
+	finally:
+		workbook.close()
+
+
+def _xlsx_hyperlink_targets(content: bytes) -> list[str]:
+	"""解包 xlsx，收集 worksheet rels 中的 External hyperlink Target。"""
+	targets = []
+	with zipfile.ZipFile(io.BytesIO(content)) as archive:
+		for name in archive.namelist():
+			if name.startswith("xl/worksheets/_rels/") and name.endswith(".rels"):
+				root = ElementTree.fromstring(archive.read(name))
+				targets.extend(
+					node.get("Target")
+					for node in root
+					if node.get("Type", "").endswith("/hyperlink")
+					and node.get("TargetMode") == "External"
+				)
+	return targets
+
+
+@pytest.mark.parametrize(
+	"platform,url",
+	[
+		("boss", "file:///etc/passwd"),
+		("boss", "javascript:alert(1)"),
+		("boss", "ms-msdt:/id PCWDiagnostic"),
+		("boss", r"\\evil.example\share\job.html"),
+		("boss", "http://www.zhipin.com/job_detail/x.html"),
+		("boss", "https://user:pass@www.zhipin.com/job_detail/x.html"),
+		("boss", "https://fakezhipin.com/job_detail/x.html"),
+		("boss", "https://example.com/jobs/xlsx-1"),
+		("zhilian", "https://www.zhipin.com/job_detail/x.html"),
+		("unknown-platform", "https://www.zhipin.com/job_detail/x.html"),
+	],
+)
+def test_xlsx_unsafe_job_url_stays_plain_text(platform, url):
+	job = _job("xlsx-unsafe")
+	job.update({"source_platform": platform, "url": url})
+	content = build_xlsx([job])
+
+	# rels 中不得出现指向危险/跨平台地址的 External hyperlink。
+	assert _xlsx_hyperlink_targets(content) == []
+
+	workbook = load_workbook(io.BytesIO(content), read_only=False)
+	try:
+		sheet = workbook.active
+		url_column = next(cell.column for cell in sheet[1] if cell.value == "岗位链接")
+		url_cell = sheet.cell(2, url_column)
+		assert url_cell.value == url
+		assert url_cell.hyperlink is None
+	finally:
+		workbook.close()
+
+
+@pytest.mark.parametrize(
+	"platform,url,target",
+	[
+		("boss", "/web/geek/job/abc.html", "https://www.zhipin.com/web/geek/job/abc.html"),
+		("zhilian", "https://www.zhaopin.com/jobdetail/CC1.htm", "https://www.zhaopin.com/jobdetail/CC1.htm"),
+		("51job", "https://jobs.51job.com/shanghai/job-1.html", "https://jobs.51job.com/shanghai/job-1.html"),
+		("liepin", "https://www.liepin.com/job/1.shtml", "https://www.liepin.com/job/1.shtml"),
+		("yupao", "https://www.yupao.com/zhaogong/1.html", "https://www.yupao.com/zhaogong/1.html"),
+	],
+)
+def test_xlsx_platform_job_urls_stay_clickable(platform, url, target):
+	job = _job("xlsx-safe")
+	job.update({"source_platform": platform, "url": url})
+	content = build_xlsx([job])
+	assert _xlsx_hyperlink_targets(content) == [target]
+
+
+@pytest.mark.parametrize("dangerous", ["\tfoo", "\rfoo", "  =1+1", "\t=1+1", "\r+cmd"])
+def test_csv_and_xlsx_protect_tab_cr_and_leading_space_formula_prefixes(dangerous):
+	job = _job("formula-edge", company=dangerous)
+	csv_text = build_csv([job]).decode("utf-8-sig")
+	assert f"'{dangerous}" in csv_text
+
+	workbook = load_workbook(io.BytesIO(build_xlsx([job])), read_only=False)
+	try:
+		sheet = workbook.active
+		columns = {cell.value: cell.column for cell in sheet[1]}
+		cell = sheet.cell(2, columns["公司"])
+		assert cell.data_type == "s"
 	finally:
 		workbook.close()
