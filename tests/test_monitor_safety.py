@@ -643,5 +643,63 @@ class FullFlowMonitorCooldownTests(unittest.TestCase):
         self.assertIn("首次监测冷却已取消", task.logs)
 
 
+class BossChatUrlHostCheckTests(unittest.TestCase):
+    def test_accepts_real_boss_chat_urls(self):
+        from bosshunter.executor.monitor import _is_boss_chat_url
+
+        for url in (
+            "https://www.zhipin.com/web/geek/chat",
+            "https://www.zhipin.com/web/geek/chat?id=123",
+            "https://zhipin.com/web/geek/chat/",
+            "https://www.zhipin.com/web/boss/chat",
+        ):
+            with self.subTest(url=url):
+                self.assertTrue(_is_boss_chat_url(url))
+
+    def test_rejects_substring_spoofs_and_non_chat_pages(self):
+        from bosshunter.executor.monitor import _is_boss_chat_url
+
+        for url in (
+            "https://evil.example/chat?x=zhipin.com",
+            "https://evil.example/?next=https://www.zhipin.com/web/geek/chat",
+            "https://zhipin.com.evil.example/web/geek/chat",
+            "https://evilzhipin.com/web/geek/chat",
+            "https://www.zhipin.com@evil.example/web/geek/chat",
+            "http://www.zhipin.com/web/geek/chat",
+            "https://www.zhipin.com/web/geek/job_detail/abc.html",
+            "https://www.zhipin.com/web/user/?ka=header-login",
+            "https://www.zhipin.com/web/geek/chatroom",
+            "",
+            None,
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(_is_boss_chat_url(url))
+
+    def test_spoofed_chat_url_falls_back_to_chat_list(self):
+        from bosshunter.executor import monitor
+
+        job = {"url": "https://www.zhipin.com/job_detail/abc.html"}
+        with patch.object(monitor, "_open_monitor_tab", return_value="tab-1"), \
+             patch.object(monitor, "_wait_or_stop", return_value=False), \
+             patch.object(monitor, "_wait_for_page_or_stop", return_value=True), \
+             patch.object(monitor, "_inspect_monitor_page"), \
+             patch.object(monitor, "click", return_value=True), \
+             patch.object(
+                 monitor, "get_page_info",
+                 return_value={"url": "https://evil.example/chat?x=zhipin.com"},
+             ), \
+             patch.object(monitor, "close_tab") as close_tab, \
+             patch.object(monitor, "_record_page_failure_unless_stopped"), \
+             patch.object(
+                 monitor, "_open_conversation_from_chat_list",
+                 return_value="chat-list-tab",
+             ) as fallback:
+            result = monitor._open_conversation(job, {})
+
+        self.assertEqual(result, "chat-list-tab")
+        fallback.assert_called_once()
+        self.assertEqual(close_tab.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
