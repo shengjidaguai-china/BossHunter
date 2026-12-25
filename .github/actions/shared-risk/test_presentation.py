@@ -67,6 +67,15 @@ class PanelTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(risky(path, old, new))
 
+    def test_empty_state_caption_keeps_structure_and_events(self):
+        old = '<tbody><tr><td colSpan={6} className="text-sm">回收站为空</td></tr></tbody>'
+        new = old.replace("回收站为空", "暂无已删除岗位")
+        self.assertFalse(risky(review.RECYCLE, old, new))
+        self.assertTrue(risky(review.RECYCLE, old, new.replace("{6}", "{5}")))
+        self.assertTrue(risky(review.RECYCLE, old, new.replace("{6}", "{refresh()}")))
+        self.assertFalse(risky(review.RECYCLE, '<div>加载中</div>', '<div>正在读取回收站</div>'))
+        self.assertTrue(risky(review.RECYCLE, '<div onClick={remove}>删除</div>', '<div onClick={remove}>查看</div>'))
+
     def test_mixed_behavior_and_unrecognized_changes(self):
         old = '<div><h2 className="text-lg">标题</h2><Button onClick={confirm}>确认</Button></div>'
         for edit in ('<h2 hidden>标题</h2>', '<h2>{send()}</h2>', '<h2 className="opacity-0">标题</h2>',

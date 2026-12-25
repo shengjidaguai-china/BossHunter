@@ -5,8 +5,8 @@ const ts = require(process.env.REVIEW_TYPESCRIPT)
 const [name, before, after] = JSON.parse(fs.readFileSync(0, 'utf8'))
 
 const typography = /^(?:text-(?:xs|sm|base|lg|xl|2xl|3xl|left|right|center)|font-(?:normal|medium|semibold|bold|black))$/
-const captions = /^(?:h[1-6]|th|p|span|label)$/
-const containers = /^(?:div|section|article|header|main|thead|table|tr|th|td|ul|li|label)$/
+const captions = /^(?:h[1-6]|th|td|div|p|span|label)$/
+const containers = /^(?:div|section|article|header|main|thead|tbody|table|tr|th|td|ul|li|label)$/
 
 function staticCaption(node, replace) {
   const tag = node.openingElement.tagName.getText()
@@ -18,14 +18,18 @@ function staticCaption(node, replace) {
     if (!containers.test(opening.tagName.getText()) ||
         opening.attributes.properties.some(a => !ts.isJsxAttribute(a) || /^(role|on[A-Z])/.test(a.name.text))) return
   }
-  const attrs = node.openingElement.attributes.properties
-  if (attrs.length > 1) return
-  for (const attr of attrs) {
-    if (!ts.isJsxAttribute(attr) || attr.name.text !== 'className' || !attr.initializer ||
-        !ts.isStringLiteral(attr.initializer)) return
-    const styles = attr.initializer.text.split(/\s+/).filter(c => !typography.test(c))
+  let classes
+  for (const attr of node.openingElement.attributes.properties) {
+    if (!ts.isJsxAttribute(attr) || !attr.initializer) return
+    // Preserve the actual span of an empty-state cell and reject computed values.
+    if (tag === 'td' && attr.name.text === 'colSpan' && /^\{\d+\}$/.test(attr.initializer.getText())) continue
+    if (classes || attr.name.text !== 'className' || !ts.isStringLiteral(attr.initializer)) return
+    classes = attr.initializer
+  }
+  if (classes) {
+    const styles = classes.text.split(/\s+/).filter(c => !typography.test(c))
     if (styles.some(c => /(?:danger|warning)/.test(c))) return
-    replace(attr.initializer, JSON.stringify(styles.join(' ')))
+    replace(classes, JSON.stringify(styles.join(' ')))
   }
   // Preserve the actual send-window instructions, even when adjusting their typography.
   const text = node.children[0]
