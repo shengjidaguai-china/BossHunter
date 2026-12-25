@@ -899,7 +899,7 @@ def _render_png_via_cdp(html_content: str, output_path: Path) -> bool:
     # working directory. Always pass an absolute destination path.
     output_path = output_path.expanduser().resolve()
     target_id = None
-    with tempfile.TemporaryDirectory(prefix="bosshunter_resume_") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="bosshunter_resume_", ignore_cleanup_errors=True) as temp_dir:
         temp_html = Path(temp_dir) / "resume.html"
         try:
             temp_html.write_text(html_content, encoding="utf-8")
@@ -949,7 +949,7 @@ def _render_pdf_via_cdp(html_content: str, output_path: Path) -> bool:
     # working directory. Always send it an absolute destination so a relative
     # resume_output_dir cannot create the PDF somewhere else.
     output_path = output_path.expanduser().resolve()
-    with tempfile.TemporaryDirectory(prefix="bosshunter_resume_") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="bosshunter_resume_", ignore_cleanup_errors=True) as temp_dir:
         temp_html = Path(temp_dir) / "resume.html"
         temp_html.write_text(html_content, encoding="utf-8")
         file_url = temp_html.as_uri()

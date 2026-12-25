@@ -575,14 +575,24 @@ export default function ConfigPage() {
                           onChange={event => updateConfig('profile.hr_active_max_days', Number(event.target.value))}
                         >
                           <option value="0">不限（保留所有活跃度）</option>
+                          <option value="1">1 天内</option>
+                          <option value="3">3 天内</option>
                           <option value="7">7 天内（刚刚 / 今日 / 本周）</option>
+                          {![0, 1, 3, 7, 14, 30, 60, 90, 180].includes(config.profile?.hr_active_max_days ?? 0) &&
+                            <option value={config.profile.hr_active_max_days}>{config.profile.hr_active_max_days} 天内</option>}
                           <option value="14">14 天内（含 2 周内）</option>
                           <option value="30">30 天内（含本月）</option>
                           <option value="60">60 天内（含 2 月内）</option>
                           <option value="90">90 天内（含 3 月内）</option>
                           <option value="180">180 天内（含近半年）</option>
                         </Select>
-                        <p className="mt-1 text-xs text-muted">BOSS 搜索本身没有活跃度参数：系统读取详情页的 HR 活跃时间后本地过滤，超过所选天数的岗位不会入库，也不参与 AI 评分。未显示活跃度的岗位会保留。</p>
+                        <p className="mt-1 text-xs text-muted">按采集时的 HR 活跃状态筛选新岗位，不修改已有岗位。</p>
+                        <label className="mt-2 flex items-center gap-2 text-xs">
+                          <input type="checkbox" checked={config.profile?.hr_active_keep_unknown ?? true}
+                            disabled={!config.profile?.hr_active_max_days}
+                            onChange={event => updateConfig('profile.hr_active_keep_unknown', event.target.checked)} />
+                          保留活跃度未知的岗位
+                        </label>
                       </Field>
                     </div>}
                   </div>}

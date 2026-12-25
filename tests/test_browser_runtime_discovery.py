@@ -134,6 +134,7 @@ class _FakeCdp:
 
     def __init__(self, ws_only=False):
         self.ws_path = "/devtools/browser/fake"
+        self.drop_on_method = None
         self._ws_only = ws_only
         self._server = socket.socket()
         self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -197,6 +198,9 @@ class _FakeCdp:
             # would reset the runtime's cached connection state under the client.
             while payload is not None:
                 request = json.loads(payload.decode("utf-8"))
+                if self.drop_on_method and request.get("method") == self.drop_on_method:
+                    conn.close()
+                    return
                 if request.get("method") == "Browser.getVersion":
                     result = {"product": "Chrome/124.0.0.0"}
                 else:
@@ -360,6 +364,21 @@ class BrowserRuntimeDiscoveryTests(unittest.TestCase):
         self.assertEqual(health["chromePort"], self.fake.port)
         self.assertEqual(health["connected"], True)
         self.assertEqual(health["browserProduct"], "Chrome/124.0.0.0")
+
+    def test_inflight_cdp_command_fails_fast_when_chrome_closes(self):
+        self._start_proxy_with_stale_port_file()
+        base = self._wait_for_targets()
+
+        self.fake.drop_on_method = "Target.getTargets"
+        started = time.monotonic()
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            _http_json(base + "/targets", timeout=5.0)
+        elapsed = time.monotonic() - started
+        body = ctx.exception.read().decode("utf-8")
+
+        self.assertEqual(ctx.exception.code, 500)
+        self.assertIn("Chrome connection closed", body)
+        self.assertLess(elapsed, 5.0)
 
     def test_decoy_port_is_not_a_devtools_endpoint(self):
         """Keep the fixture honest: the decoy must fail the /json/version probe."""
