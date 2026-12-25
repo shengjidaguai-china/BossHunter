@@ -7,13 +7,14 @@
 | `bosshunter web` | 打开本地配置面板和工作台 |
 | `bosshunter connect` | 检查 Browser Runtime 与 Chrome 连接 |
 | `bosshunter ai-status` | 安全检查 AI 服务连接，不显示完整 Key |
-| `bosshunter run` | 运行完整流程 |
+| `bosshunter run` | 运行完整流程（发送结束后自动进入持续监听） |
 | `bosshunter status` | 查看简要统计 |
 | `bosshunter status --full` | 查看完整状态仪表盘 |
 
 ## 分步执行
 
 ```bash
+bosshunter --config path/to/config.yaml status  # 全局指定配置文件路径
 bosshunter scrape -k "Python开发"   # 采集岗位
 bosshunter score                    # AI 评分
 bosshunter confirm                  # 人工确认投递清单
@@ -21,14 +22,14 @@ bosshunter greet                    # 为已确认岗位生成招呼语
 bosshunter send                     # 发送已生成的招呼语
 ```
 
-`bosshunter scrape` 还支持 `--limit` / `-l` 限制本次最多采集的岗位数。`bosshunter score --rescore-filtered` 可以重新评分此前被 AI 判为低分的岗位。
+`bosshunter scrape` 还支持 `--limit` / `-l` 限制本次最多采集的岗位数。`bosshunter score --rescore-filtered` 可以重新评分此前被 AI 判为低分的岗位。`bosshunter send --force` 可跳过发送时间窗口检查（仅在手动确认后使用）。
 
 ## 回复监听
 
 ```bash
 bosshunter monitor                 # 按配置间隔持续检查
 bosshunter monitor --once          # 只检查一次
-bosshunter monitor --interval 20   # 指定检查间隔，单位为分钟
+bosshunter monitor --interval 20   # 指定基础检查间隔（分钟），实际会乘以 collection.collection_delay_multiplier（默认 1.5 倍）
 ```
 
 监听能力仅用于允许自动发送和监听的平台。外部只读平台不会进入自动监听流程。
