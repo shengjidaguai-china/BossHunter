@@ -165,6 +165,11 @@ class WorkbenchTaskRunner:
             if callable(persist_stop):
                 try:
                     persist_stop()
+                except Exception as exc:
+                    # A failed persistence write must not strand the task in
+                    # "running": the in-memory stop below still proceeds and
+                    # wakes any waiter, with the failure visible in the log.
+                    task.logs.append(f"停止状态持久化失败：{exc}")
                 finally:
                     task.stop_requested.set()
             task.stop_requested.set()
