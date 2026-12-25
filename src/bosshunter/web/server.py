@@ -1171,7 +1171,10 @@ def api_stats():
 
 @app.route("/api/activity")
 def api_activity():
-	days = int(request.params.get("days", 7))
+	try:
+		days = _integer_param("days", 7, minimum=1, maximum=90)
+	except ValueError as exc:
+		return _json_response({"error": str(exc)}, 400)
 	db = _get_web_db()
 	try:
 		data = get_daily_activity(db, days)
@@ -1393,7 +1396,10 @@ def api_job_search():
 
 @app.route("/api/top-companies")
 def api_top_companies():
-	limit = int(request.params.get("limit", 5))
+	try:
+		limit = _integer_param("limit", 5, minimum=1, maximum=200)
+	except ValueError as exc:
+		return _json_response({"error": str(exc)}, 400)
 	db = _get_web_db()
 	try:
 		data = get_top_companies(db, limit)
@@ -1404,7 +1410,10 @@ def api_top_companies():
 
 @app.route("/api/history")
 def api_history():
-	limit = int(request.params.get("limit", 15))
+	try:
+		limit = _integer_param("limit", 15, minimum=1, maximum=200)
+	except ValueError as exc:
+		return _json_response({"error": str(exc)}, 400)
 	include_unresolved = request.params.get("include_unresolved", "").lower() in ("1", "true", "yes")
 	include_monitor_conversations = request.params.get("include_monitor_conversations", "").lower() in ("1", "true", "yes")
 	db = _get_web_db()

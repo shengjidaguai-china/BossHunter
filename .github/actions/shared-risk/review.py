@@ -1,6 +1,7 @@
-"""Check the four shared files without importing the application or executing PR code."""
+"""Check shared files without importing the application or executing PR code."""
 
 import ast
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -8,14 +9,36 @@ import re
 import subprocess
 import sys
 
+# CI uses an isolated directory containing only files from the trusted base.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from boundaries import evidence  # noqa: E402
+from ordinary import ordinary_python  # noqa: E402
+
 ROOT = "src/bosshunter/"
 DB = ROOT + "db.py"
 CONFIG = ROOT + "config.py"
 PREFLIGHT = ROOT + "web/preflight.py"
-DASHBOARD = ROOT + "web/frontend/src/pages/DashboardPage.tsx"
-SHARED = (DB, CONFIG, PREFLIGHT, DASHBOARD)
+CLI = ROOT + "main.py"
+TASKS = ROOT + "web/tasks.py"
+FRONTEND = ROOT + "web/frontend/src/"
+DASHBOARD = FRONTEND + "pages/DashboardPage.tsx"
+RECYCLE = FRONTEND + "components/dashboard/RecycleBinPanel.tsx"
+RESUME = FRONTEND + "components/config/ResumeUploadSection.tsx"
+WINDOWS = FRONTEND + "components/config/SendWindowsInput.tsx"
+HOOKS = (FRONTEND + "hooks/useConfig.ts", FRONTEND + "hooks/useDashboard.ts")
+PANELS = (DASHBOARD, RECYCLE, RESUME, WINDOWS, *HOOKS)
+# Exact paths only. New files under protected directories still match the GitHub rules.
+MIXED_PYTHON = tuple(ROOT + name for name in (
+    "executor/monitor.py", "executor/sender.py",
+    "browser/client.py", "browser/runtime/__init__.py",
+    "ai/credentials.py", "ai/local_cli.py", "ai/resume.py",
+    "pipeline.py", "web/server.py", "web/resume_info.py", "web/resume_upload.py", "job_export.py",
+))
+PROXY = ROOT + "browser/runtime/cdp-proxy.mjs"
+LOCK = ROOT + "browser/ownership.py"
+SHARED = (DB, CONFIG, PREFLIGHT, CLI, TASKS, *PANELS, *MIXED_PYTHON, PROXY, LOCK)
 
-# Only known low-risk scopes are eligible. Unknown scopes require two reviewers.
+# Only proven ordinary changes can skip the manual risk classification.
 READ_ONLY = {"get_stats", "get_funnel_stats", "get_daily_activity", "get_top_companies",
              "get_recent_history", "query_jobs"}
 SENSITIVE = re.compile(
@@ -61,6 +84,8 @@ def ordinary(path, scope, line):
     if not text:
         return True
     if path == DASHBOARD:
+        if re.fullmatch(r"""setNotice\((?:'[^'\\]*'|"[^"\\]*")\);?""", text):
+            return True
         if SENSITIVE.search(text):
             return False
         if PREFLIGHT_CALL.fullmatch(text):
@@ -103,7 +128,14 @@ def ordinary(path, scope, line):
             return bool(re.fullmatch(r"""["'][^"']+["']:\s*["']\d+["'],?""", text))
         if scope == "DEFAULTS" and CONFIG_KEYS.match(text):
             try:
-                return isinstance(ast.literal_eval(text.split(":", 1)[1].rstrip(",").strip()), (str, int, list))
+                key, raw = text.split(":", 1)
+                value = ast.literal_eval(raw.rstrip(",").strip())
+                if ast.literal_eval(key.strip()) == "city_codes":
+                    return isinstance(value, dict) and all(
+                        isinstance(city, str) and city.strip() and isinstance(code, str)
+                        and re.fullmatch(r"[0-9]+", code) for city, code in value.items()
+                    )
+                return isinstance(value, (str, int, list))
             except (SyntaxError, ValueError):
                 return False
         return text == "import time"
@@ -121,6 +153,52 @@ def dashboard_flow(source):
             line = line[:len(line) - len(line.lstrip())] + "await runPreflight(preflightMode)"
         flow.append(line)
     return flow
+
+
+def python_behavior(path, tree):
+    """Mask only literal help text and display names. Keep every key, option and expression."""
+    def mask(value):
+        if isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value.strip():
+            value.value = "<label>"
+
+    for node in tree.body:
+        if path == CLI and isinstance(node, ast.FunctionDef) and node.name in {"cli", "scrape", "score", "status"}:
+            for dec in node.decorator_list:
+                if isinstance(dec, ast.Call) and ast.unparse(dec.func) == "click.option":
+                    for keyword in dec.keywords:
+                        if keyword.arg == "help":
+                            mask(keyword.value)
+        if (path == PREFLIGHT and isinstance(node, ast.FunctionDef)
+                and node.name in {"check_browser_connection", "_python_runtime_checks", "_collection_city_checks"}):
+            for call in ast.walk(node):
+                if isinstance(call, ast.Call) and ast.unparse(call.func) == "_check":
+                    # Display title, message and detail. Preserve the check ID, outcome and remediation.
+                    for index in (1, 3, 4):
+                        if index < len(call.args):
+                            mask(call.args[index])
+        if (path == TASKS and isinstance(node, ast.Assign) and len(node.targets) == 1
+                and ast.unparse(node.targets[0]) == "MODE_LABELS" and isinstance(node.value, ast.Dict)):
+            for key, value in zip(node.value.keys, node.value.values):
+                if isinstance(key, ast.Constant) and key.value in {"collect", "score", "rescore", "greet", "monitor"}:
+                    mask(value)
+    return ast.dump(tree)
+
+
+@lru_cache(maxsize=1)
+def frontend_result(path, before, after):
+    # In CI both the parser and this helper live outside the checkout. No PR imports or API token.
+    helper = Path(__file__).with_name("presentation.cjs").resolve()
+    result = subprocess.run(
+        ["node", str(helper)], input=json.dumps([Path(path).name, before, after]), text=True,
+        capture_output=True, timeout=15, cwd=helper.parent,
+        env={k: os.environ[k] for k in ("PATH", "REVIEW_TYPESCRIPT") if k in os.environ},
+    )
+    if result.returncode:
+        raise RuntimeError("无法解析前端或代理差异，请核对源文件及可信解析器。")
+    status = result.stdout.strip()
+    if status not in {"display", "review", "sensitive", "invalid"}:
+        raise ValueError("检查结果不完整，请重新运行。")
+    return status
 
 
 def config_operations(tree):
@@ -191,25 +269,34 @@ def report_scopes(tree):
     return result
 
 
-def needs_two(path, before, after, patch):
+def requires_review(path, before, after, patch):
     """Inspect deleted lines in their original scope as well as added lines in the new scope."""
-    if not before or not after or "\x00" in before + after:
+    hunks = re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", patch, re.M)
+    if not before or not after or "\x00" in before + after or not hunks:
         return True
     try:
-        if path == DASHBOARD:
-            if dashboard_flow(before) != dashboard_flow(after):
-                return True
+        if path == PROXY:
+            return True
+        if path in PANELS:
+            if path != DASHBOARD or dashboard_flow(before) != dashboard_flow(after):
+                return frontend_result(path, before, after) != "display"
             old, new = {}, {}
         else:
-            left, right = ast.parse(before), ast.parse(after)
+            left, right = ast.parse(before.encode()), ast.parse(after.encode())
+            if ordinary_python(path.removeprefix(ROOT), left, right):
+                return False
+            if path in MIXED_PYTHON:
+                return True
+            if path in (CLI, TASKS, PREFLIGHT):
+                if python_behavior(path, left) == python_behavior(path, right):
+                    return False
+                if path != PREFLIGHT:
+                    return True
             if path == CONFIG and config_operations(left) != config_operations(right):
                 return True
             classify = report_scopes if path == DB else scopes
             old, new = classify(left), classify(right)
     except (SyntaxError, ValueError, RecursionError):
-        return True
-    hunks = re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", patch, re.M)
-    if not hunks:
         return True
     for source, mapping, side in ((before, old, 0), (after, new, 2)):
         lines = source.split("\n")
@@ -221,17 +308,30 @@ def needs_two(path, before, after, patch):
     return False
 
 
-def sensitive_files(base, head):
+def review_files(base, head):
     ancestor = git("merge-base", base, head).strip()
-    result = []
+    result = {}
     for path in SHARED:
         patch = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0", ancestor, head, "--", path)
         if not patch:
             continue
         if re.search(r"^(?:old mode|new mode|deleted file|new file|Binary files)", patch, re.M):
-            result.append(path)
-        elif needs_two(path, git("show", f"{ancestor}:{path}"), git("show", f"{head}:{path}"), patch):
-            result.append(path)
+            result[path] = "共用入口新增、删除、替换或文件权限变化"
+        elif path == RECYCLE and git("diff", "--no-renames", "--name-only", ancestor, head, "--",
+                                    FRONTEND + "lib/status.ts", FRONTEND + "lib/serverTimestamp.ts"):
+            # A formatter is only trusted when its implementation is unchanged.
+            result[path] = "回收站操作与其格式化依赖同时改变"
+        else:
+            before, after = git("show", f"{ancestor}:{path}"), git("show", f"{head}:{path}")
+            if not requires_review(path, before, after, patch):
+                print("仅识别到展示、文案或已核对的非敏感改动", path)
+            elif path.endswith(".py"):
+                result[path] = evidence(path, before, after)
+            else:
+                status = frontend_result(path, before, after)
+                if status == "invalid":
+                    raise ValueError(f"无法解析 {path}，请修正源文件后重新检查。")
+                result[path] = "浏览器代理控制或前端敏感操作" if status == "sensitive" else None
     return result
 
 
@@ -303,7 +403,7 @@ query($owner:String!, $name:String!, $number:Int!) {
       author { login }
       latestOpinionatedReviews(first:100) {
         pageInfo { hasNextPage }
-        nodes { state author { __typename login } commit { oid } }
+        nodes { state body author { __typename login } commit { oid } }
       }
       commits(first:100) {
         pageInfo { hasNextPage }
@@ -318,17 +418,43 @@ query($owner:String!, $name:String!, $number:Int!) {
 """
 
 
+def decision(pr, head, maintainers, findings):
+    reviewers, independent = eligible(pr, head, maintainers)
+    reviews = nodes(pr["latestOpinionatedReviews"])
+    if any(r["state"] == "CHANGES_REQUESTED" and r["author"]
+           and r["author"]["login"] in maintainers for r in reviews):
+        return False, "仍有维护者要求修改，请先处理。"
+    if meets_double_review(reviewers, independent):
+        return True, "两位维护者已批准，包含独立复核。"
+    # Use the current formal approval itself. A comment, label or an earlier
+    # commit cannot provide the risk assessment for a different revision.
+    signed = [r.get("body") or "" for r in reviews
+              if r["state"] == "APPROVED" and r["commit"] and r["commit"]["oid"] == head
+              and r["author"] and r["author"]["__typename"] == "User"
+              and r["author"]["login"] in independent]
+    if any(findings.values()) or any(re.match(r"高风险[：:]", body) for body in signed):
+        return False, "高风险改动须两位在任维护者批准，其中至少一人未参与编写。"
+    if signed and any(not nodes(item["commit"]["authors"]) or any(
+            not actor["user"] for actor in nodes(item["commit"]["authors"])) for item in nodes(pr["commits"])):
+        return False, "存在无法关联的提交作者，请先核对独立复核资格。"
+    if any(re.match(r"普通复核[：:][ \t]*\S", body) for body in signed):
+        return True, "一位独立维护者已核对完整改动并说明普通风险依据。"
+    return False, ("待一人核实实际影响。若属普通改动，请独立维护者在当前版本的批准首行写"
+                   "“普通复核：”并具体说明改动和未触及的风险。无需另找一人。")
+
+
 def main():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     pr = event["pull_request"]
     base, head = pr["base"]["sha"], pr["head"]["sha"]
     if pr["base"]["ref"] != "main":
         raise ValueError("Expected main as the base branch")
-    risky = sensitive_files(base, head)
-    if not risky:
+    findings = review_files(base, head)
+    if not findings:
         print("共用文件未触发追加审批。仍须满足 GitHub 路径规则和人工风险复核。")
         return 0
-    print("需要双审的共用文件", *risky)
+    for path, reason in findings.items():
+        print(path, reason or "需维护者按实际影响判定")
     owner, name = os.environ["GITHUB_REPOSITORY"].split("/")
     response = subprocess.check_output([
         "gh", "api", "graphql", "-f", "query=" + QUERY, "-f", "owner=" + owner,
@@ -341,13 +467,9 @@ def main():
     if current["baseRef"]["name"] != "main":
         raise ValueError("Base changed. Sync with main before review.")
     tip = current["baseRef"]["target"]["oid"]
-    reviewers, independent = eligible(current, head, roster(git("show", f"{tip}:MAINTAINERS.md")))
-    print(f"当前提交按已关联账号计票 {len(reviewers)}/2，独立复核 {len(independent)}/1。"
-          "合并前仍需核对安全检查记录及参与编写者。")
-    if not meets_double_review(reviewers, independent):
-        print("::error::当前提交需要两名不同的在任正式维护者批准，其中至少一人未参与编写。PR 发起人不计票。")
-        return 1
-    return 0
+    passed, message = decision(current, head, roster(git("show", f"{tip}:MAINTAINERS.md")), findings)
+    print(("" if passed else "::error::") + message)
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

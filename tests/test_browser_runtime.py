@@ -138,6 +138,29 @@ class BrowserRuntimeManagerTests(unittest.TestCase):
             trust_env=False,
         )
 
+    @patch("bosshunter.browser.runtime.httpx.get")
+    def test_runtime_health_rejects_non_dict_json(self, http_get):
+        from bosshunter.browser.runtime import is_bosshunter_runtime, runtime_health
+
+        for payload in ([], "ok", 200, None):
+            with self.subTest(payload=payload):
+                response = Mock(status_code=200)
+                response.json.return_value = payload
+                http_get.return_value = response
+                self.assertIsNone(runtime_health())
+                self.assertFalse(is_bosshunter_runtime())
+
+    @patch("bosshunter.browser.client.httpx.get")
+    def test_runtime_client_health_rejects_non_dict_json(self, http_get):
+        from bosshunter.browser.client import RuntimeClient
+
+        for payload in ([], "ok"):
+            with self.subTest(payload=payload):
+                response = Mock(status_code=200)
+                response.json.return_value = payload
+                http_get.return_value = response
+                self.assertIsNone(RuntimeClient({}).health())
+
     @patch("bosshunter.browser.runtime.runtime_targets")
     @patch("bosshunter.browser.runtime.start_runtime")
     @patch("bosshunter.browser.runtime.check_node_available")
