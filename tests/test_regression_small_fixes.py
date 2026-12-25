@@ -57,7 +57,7 @@ class VersionMetadataTests(unittest.TestCase):
             / "Sidebar.tsx"
         ).read_text(encoding="utf-8")
 
-        version = "2.4.0"
+        version = "2.5.0"
         frontend = ROOT / "src" / "bosshunter" / "web" / "frontend"
         package = json.loads((frontend / "package.json").read_text(encoding="utf-8"))
         lock = json.loads((frontend / "package-lock.json").read_text(encoding="utf-8"))
@@ -237,6 +237,10 @@ class PrefilterHardGateTests(unittest.TestCase):
 
         config = {"profile": {"deal_breakers": [], "salary_min": 0}}
         anonymous_companies = [
+            "某公司",
+            "某企业",
+            "某集团",
+            "北京某公司",
             "某互联网公司",
             "某500强上市公司",
             "北京某大型计算机软件上市公司",
