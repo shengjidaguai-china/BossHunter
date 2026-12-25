@@ -26,6 +26,7 @@ describe('greetPauseReasonLabel', () => {
   it('falls back to the raw reason for unknown kinds', () => {
     expect(greetPauseReasonLabel('某个未知服务异常 (new_kind, status=500)')).toBe('某个未知服务异常 (new_kind, status=500)')
     expect(greetPauseReasonLabel('没有 kind 后缀的原始错误')).toBe('没有 kind 后缀的原始错误')
+    expect(greetPauseReasonLabel('异常 (constructor)')).toBe('异常 (constructor)')
   })
 
   it('returns empty string for missing reasons', () => {
