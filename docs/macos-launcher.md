@@ -10,6 +10,8 @@ Install BossHunter first (see the macOS install section of [QUICKSTART.md](QUICK
 cd BossHunter
 python3 -m venv .venv
 source .venv/bin/activate
+npm --prefix src/bosshunter/web/frontend ci
+npm --prefix src/bosshunter/web/frontend run build
 pip install -e .
 ```
 
@@ -19,7 +21,7 @@ From the repository root, either run:
 ./scripts/macos/install_launcher.command
 ```
 
-or double-click `scripts/macos/install_launcher.command` in Finder. This creates a `BossHunter.command` file on the current user's Desktop. The launcher uses repository-relative paths and does not store API keys, passwords, or recruitment-platform credentials.
+or double-click `scripts/macos/install_launcher.command` in Finder. This creates a `BossHunter.command` file on the current user's Desktop. The launcher writes absolute paths to this repository checkout (re-run the installer if you move the repository) and does not store API keys, passwords, or recruitment-platform credentials.
 
 If the repository was downloaded from the internet rather than cloned with git, macOS quarantine may block the scripts on first run. The installer clears the quarantine flag for its own launcher pair; if Gatekeeper still refuses, run `xattr -d com.apple.quarantine scripts/macos/start_bosshunter.sh` once from the repository root.
 
