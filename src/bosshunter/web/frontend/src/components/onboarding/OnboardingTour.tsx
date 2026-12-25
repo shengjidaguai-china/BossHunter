@@ -47,9 +47,12 @@ export function OnboardingTour() {
     if (!step) return
     let target: HTMLElement | null = null
     let resizeObserver: ResizeObserver | undefined
-    let lookupObserver: MutationObserver | undefined
+    let saveObserver: MutationObserver | undefined
+    let bodyObserver: MutationObserver | undefined
     const measure = () => {
-      if (!target) return
+      // A detached node reports an all-zero rect; measuring it would freeze a
+      // 12×12 box at the top-left corner until the body observer catches up.
+      if (!target || !target.isConnected) return
       const bounds = target.getBoundingClientRect()
       const x = Math.max(6, bounds.left - 6)
       const y = Math.max(6, bounds.top - 6)
@@ -60,30 +63,53 @@ export function OnboardingTour() {
       setViewport({ width: window.innerWidth, height: window.innerHeight })
       if (step.waitForSave) setSavePending(!(target as HTMLButtonElement).disabled || target.textContent?.includes('保存中') === true)
     }
+    const clearTarget = () => {
+      target = null
+      resizeObserver?.disconnect()
+      resizeObserver = undefined
+      saveObserver?.disconnect()
+      saveObserver = undefined
+      setHighlight(null)
+    }
     const locate = () => {
       if (location.pathname !== step.route) return
-      target = document.querySelector<HTMLElement>(`[data-tour="${step.target}"]`)
-      if (!target) return
-      lookupObserver?.disconnect()
-      if (step.scroll !== false) target.scrollIntoView({ block: 'center', behavior: 'auto' })
-      measure()
-      resizeObserver = new ResizeObserver(measure)
-      resizeObserver.observe(target)
-      if (step.waitForSave) {
-        lookupObserver = new MutationObserver(measure)
-        lookupObserver.observe(target, { attributes: true, attributeFilter: ['disabled'], childList: true, subtree: true })
+      const found = document.querySelector<HTMLElement>(`[data-tour="${step.target}"]`)
+      if (!found) {
+        // The target may unmount after a successful locate (e.g. a section
+        // header click that collapses the section the next step points at).
+        if (target) clearTarget()
+        return
       }
+      if (found !== target) {
+        target = found
+        if (step.scroll !== false) target.scrollIntoView({ block: 'center', behavior: 'auto' })
+        resizeObserver?.disconnect()
+        resizeObserver = new ResizeObserver(measure)
+        resizeObserver.observe(target)
+        saveObserver?.disconnect()
+        saveObserver = undefined
+        if (step.waitForSave) {
+          saveObserver = new MutationObserver(measure)
+          saveObserver.observe(target, { attributes: true, attributeFilter: ['disabled'], childList: true, subtree: true })
+        }
+      }
+      measure()
     }
     setHighlight(null)
     locate()
-    if (!target) {
-      lookupObserver = new MutationObserver(locate)
-      lookupObserver.observe(document.body, { childList: true, subtree: true })
-    }
+    // Stay subscribed for the whole step: the target can appear late (async
+    // section) or disappear and reappear after a collapse toggle. Previously
+    // the body observer was only created when the first lookup failed, so a
+    // target unmounted after a successful locate froze the highlight.
+    bodyObserver = new MutationObserver(() => {
+      if (!target || !target.isConnected) locate()
+    })
+    bodyObserver.observe(document.body, { childList: true, subtree: true })
     window.addEventListener('scroll', measure, true)
     window.addEventListener('resize', measure)
     return () => {
-      lookupObserver?.disconnect()
+      bodyObserver?.disconnect()
+      saveObserver?.disconnect()
       resizeObserver?.disconnect()
       window.removeEventListener('scroll', measure, true)
       window.removeEventListener('resize', measure)
@@ -125,7 +151,9 @@ export function OnboardingTour() {
       </div>
       <h2 className="mt-1 text-base font-black">{step.title}</h2>
       <p className="mt-2 text-sm leading-6 text-muted">{step.body}</p>
-      {!highlight && <p className="mt-2 text-xs text-warning">当前步骤不在此页。<button type="button" className="font-bold underline" onClick={() => navigate(step.route)}>前往当前步骤</button></p>}
+      {!highlight && (location.pathname === step.route
+        ? <p className="mt-2 text-xs text-warning">目标区域当前未显示，请按提示展开该区域后继续。</p>
+        : <p className="mt-2 text-xs text-warning">当前步骤不在此页。<button type="button" className="font-bold underline" onClick={() => navigate(step.route)}>前往当前步骤</button></p>)}
       <div className="mt-4 flex items-center justify-between border-t border-card-border pt-3">
         <button type="button" onClick={() => setIndex(Math.max(0, index - 1))} disabled={index === 0} className="inline-flex items-center gap-1 text-xs text-muted disabled:opacity-40"><ArrowLeft className="h-3 w-3" />上一步</button>
         {step.click ? <span className="text-xs font-semibold text-primary">请点击高亮位置</span> : (

@@ -72,3 +72,73 @@ it('walks from the highlighted config entry to the real form controls', async ()
   fireEvent.click(screen.getByRole('button', { name: '检查准备情况' }))
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '交互引导' })).toBeNull())
 })
+
+function CollapsibleAiSection() {
+  const [open, setOpen] = useState(true)
+  return <>
+    <button data-tour="ai-section" onClick={() => setOpen(value => !value)}>AI 设置</button>
+    {open && <div data-tour="ai-fields">模型与 API Key</div>}
+  </>
+}
+
+it('recovers when a click advance unmounts the next step target on the same route', async () => {
+  render(
+    <MemoryRouter initialEntries={['/']}>
+      <Link to="/config" data-tour="nav-config">配置</Link>
+      <Routes>
+        <Route path="/" element={<div />} />
+        <Route path="/config" element={<>
+          <div data-tour="resume-upload">简历上传区域</div>
+          <div data-tour="search-keywords">搜索关键词</div>
+          <div data-tour="search-city">选择城市</div>
+          <CollapsibleAiSection />
+          <SaveControl />
+        </>} />
+      </Routes>
+      <OnboardingTour />
+    </MemoryRouter>,
+  )
+
+  act(() => window.dispatchEvent(new Event('bosshunter:start-onboarding')))
+  await screen.findByRole('dialog', { name: '交互引导' })
+  fireEvent.click(screen.getByRole('link', { name: '配置' }))
+  await screen.findByText('简历上传区域')
+  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+  expect(screen.getByRole('dialog', { name: '交互引导' }).textContent).toContain('点击“AI 设置”')
+
+  // The section starts expanded (user opened it earlier); clicking the header
+  // collapses it while the tour advances to the ai-fields step.
+  fireEvent.click(screen.getByRole('button', { name: 'AI 设置' }))
+  const dialog = await screen.findByRole('dialog', { name: '交互引导' })
+  expect(dialog.textContent).toContain('连接 AI')
+  // Same route but target hidden: must NOT claim "not on this page" or show a
+  // navigate button that would be a no-op.
+  expect(dialog.textContent).toContain('目标区域当前未显示')
+  expect(dialog.textContent).not.toContain('当前步骤不在此页')
+  expect(screen.queryByRole('button', { name: '前往当前步骤' })).toBeNull()
+
+  // Re-open the section; the tour must relocate without a route change.
+  fireEvent.click(screen.getByRole('button', { name: 'AI 设置' }))
+  await waitFor(() => expect(screen.getByRole('dialog', { name: '交互引导' }).textContent).not.toContain('目标区域当前未显示'))
+  expect(screen.getByRole('dialog', { name: '交互引导' }).textContent).toContain('连接 AI')
+})
+
+it('keeps the navigate prompt only when the step belongs to another route', async () => {
+  render(
+    <MemoryRouter initialEntries={['/config']}>
+      <Link to="/" data-tour="nav-workbench">工作台</Link>
+      <Routes>
+        <Route path="/" element={<div />} />
+        <Route path="/config" element={<div />} />
+      </Routes>
+      <OnboardingTour />
+    </MemoryRouter>,
+  )
+
+  act(() => window.dispatchEvent(new Event('bosshunter:start-onboarding')))
+  const dialog = await screen.findByRole('dialog', { name: '交互引导' })
+  expect(dialog.textContent).toContain('当前步骤不在此页')
+  expect(screen.getByRole('button', { name: '前往当前步骤' })).toBeTruthy()
+})
