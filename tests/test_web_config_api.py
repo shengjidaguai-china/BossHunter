@@ -239,15 +239,19 @@ class WebConfigApiTests(unittest.TestCase):
 				with self.assertRaises(ValueError):
 					server._sanitize_config_for_write({"ai": {field: ["x"]}})
 
-	def test_sanitize_config_tolerates_malformed_sections(self):
-		cleaned = server._sanitize_config_for_write({
-			"collection": "x",
-			"search": "x",
-			"platforms": ["boss"],
-		})
+	def test_sanitize_config_rejects_malformed_sections(self):
+		for payload in (
+			{"collection": "x"},
+			{"search": "x"},
+			{"platforms": ["boss"]},
+			{"ai": "x"},
+		):
+			with self.subTest(payload=payload):
+				with self.assertRaises(ValueError):
+					server._sanitize_config_for_write(payload)
 
-		self.assertEqual(cleaned["collection"], "x")
-		self.assertEqual(cleaned["platforms"], ["boss"])
+		# Unknown sections are left untouched for forward compatibility.
+		self.assertEqual(server._sanitize_config_for_write({"future_section": "x"}), {"future_section": "x"})
 
 	def test_config_post_malformed_types_return_400_not_500(self):
 		def post(payload):
@@ -279,15 +283,23 @@ class WebConfigApiTests(unittest.TestCase):
 			return result["status"]
 
 		with tempfile.TemporaryDirectory() as tmp:
-			with patch.object(server, "CONFIG_PATH", Path(tmp) / "config.yaml"):
+			config_path = Path(tmp) / "config.yaml"
+			original = "collection:\n  daily_search_page_limit: 7\n"
+			config_path.write_text(original, encoding="utf-8")
+			with patch.object(server, "CONFIG_PATH", config_path):
 				for payload in (
 					{"ai": {"service": ["deepseek"]}},
 					{"collection": "x", "profile": "x"},
+					{"collection": "x"},
+					{"search": "x"},
+					{"platforms": ["boss"]},
+					{"ai": "x"},
 					{"profile": {"salary_min": "abc", "salary_max": 10}},
 					{"profile": {"salary_min": [1], "salary_max": 10}},
 				):
 					with self.subTest(payload=payload):
 						self.assertEqual(post(payload), 400)
+						self.assertEqual(config_path.read_text(encoding="utf-8"), original)
 
 
 if __name__ == "__main__":

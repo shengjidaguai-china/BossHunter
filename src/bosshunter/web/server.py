@@ -39,6 +39,7 @@ from bosshunter.cities import CityRefreshError, get_city_map, load_city_snapshot
 from bosshunter.portable_launcher import instance_id as workbench_instance_id
 from bosshunter.config import (
 	AI_SERVICE_PRESETS,
+	DEFAULTS,
 	load_config,
 	remove_retired_collection_settings,
 	save_config,
@@ -334,6 +335,12 @@ def _sanitize_config_for_write(data):
 	"""Remove browser-only fields and preserve existing secrets on blank posts."""
 	cleaned = remove_retired_collection_settings(deepcopy(data))
 	cleaned.pop("_local_ai_config_path", None)
+	# Reject malformed known sections instead of persisting them: load_config
+	# would silently replace them with defaults, discarding the saved config.
+	# Loading a hand-edited file stays tolerant; only writes are strict.
+	for section in DEFAULTS:
+		if section in cleaned and not isinstance(cleaned[section], dict):
+			raise ValueError(f"{section} 必须是配置对象")
 	ai_cfg = cleaned.get("ai")
 	if not isinstance(ai_cfg, dict):
 		return cleaned
