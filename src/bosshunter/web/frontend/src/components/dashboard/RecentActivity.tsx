@@ -1,24 +1,33 @@
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card'
-import { Badge } from '@/components/ui/badge'
+import { Badge, type BadgeProps } from '@/components/ui/badge'
 import { formatActivityTime } from '@/lib/serverTimestamp'
+import { getActionLabel } from '@/lib/status'
 import type { HistoryItem } from '@/hooks/useDashboard'
 
 interface RecentActivityProps {
   data: HistoryItem[]
 }
 
-const ACTION_LABELS: Record<string, string> = {
-  scrape: '采集',
-  scored: '评分',
-  sent: '发送',
-  manual_sent: '手动已发送',
-  replied: '回复',
-  hr_reply_detected: 'HR 消息',
-  auto_replied: '自动回复',
-  error: '错误',
-  approved: '确认',
-  filtered: '过滤',
-  resume_sent: '简历',
+/** cva only accepts the variant keys declared in ui/badge; mirrors JobsTable.statusVariant. */
+function actionVariant(action: string): BadgeProps['variant'] {
+  const variants = new Set<string>([
+    'pending',
+    'scored',
+    'filtered',
+    'ready',
+    'approved',
+    'skipped',
+    'sent',
+    'replied',
+    'resume_sent',
+    'needs_resume',
+    'follow_up_sent',
+    'reply_pending',
+    'auto_replied',
+    'rejected',
+    'error',
+  ])
+  return variants.has(action) ? (action as BadgeProps['variant']) : 'default'
 }
 
 export function RecentActivity({ data }: RecentActivityProps) {
@@ -47,8 +56,8 @@ export function RecentActivity({ data }: RecentActivityProps) {
               <div className="w-1.5 h-1.5 rounded-full bg-primary mt-2 shrink-0" />
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <Badge variant={item.action as any} className="text-[10px] px-1.5 py-0">
-                    {ACTION_LABELS[item.action] || item.action}
+                  <Badge variant={actionVariant(item.action)} className="text-[10px] px-1.5 py-0">
+                    {getActionLabel(item.action)}
                   </Badge>
                   <span className="text-xs font-bold text-foreground truncate">
                     {item.company} · {item.title}
