@@ -1304,6 +1304,46 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertEqual(payload["total"], 3)
         self.assertEqual([job["id"] for job in payload["items"]], ["middle", "low"])
 
+    def test_job_search_fetches_full_rows_only_for_the_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                for index in range(5):
+                    job = _job(f"page-{index}")
+                    job["jd"] = "x" * 5000
+                    insert_job(db, job)
+                    update_job_score(db, f"page-{index}", 90 - index, "评分")
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            statements = []
+            real_get_db = server._get_web_db
+
+            def traced_db():
+                conn = real_get_db()
+                conn.set_trace_callback(statements.append)
+                return conn
+
+            with patch.object(server, "_get_web_db", traced_db):
+                status, _, body = self._request(
+                    "/api/jobs/search?sort_by=score&limit=2&offset=1"
+                )
+
+        payload = json.loads(body)
+        self.assertTrue(status.startswith("200"), body)
+        self.assertEqual(payload["total"], 5)
+        self.assertEqual([job["id"] for job in payload["items"]], ["page-1", "page-2"])
+        # The match scan must not pull full rows (JD etc.) for every job;
+        # SELECT * is reserved for the two rows on the requested page.
+        scan = [sql for sql in statements if "ORDER BY" in sql]
+        self.assertEqual(len(scan), 1, statements)
+        self.assertNotIn("SELECT *", scan[0])
+        full = [sql for sql in statements if sql.startswith("SELECT * FROM jobs")]
+        self.assertEqual(len(full), 1, statements)
+        self.assertIn("id IN ('page-1','page-2')", full[0])
+
     def test_job_search_supports_whitelisted_column_sorting(self):
         with tempfile.TemporaryDirectory() as tmp:
             base_dir = Path(tmp)

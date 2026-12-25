@@ -1286,7 +1286,10 @@ def api_job_search():
 	except ValueError as exc:
 		return _json_response({"error": str(exc)}, 400)
 
-	query = "SELECT * FROM jobs"
+	# Two-phase fetch: the dashboard polls this endpoint every few seconds, so
+	# scan only the columns the Python-side filters need (id/company/salary)
+	# for every match, then load full rows (JD, greeting, …) for one page.
+	query = "SELECT id, company, salary FROM jobs"
 	conditions = ["deleted_at IS NULL"]
 	params = []
 	keyword = (request.query.getunicode("q") or "").strip()
@@ -1379,8 +1382,19 @@ def api_job_search():
 				filtered_rows.append(row)
 			rows = filtered_rows
 		total = len(rows)
+		page_ids = [row["id"] for row in rows[offset:offset + limit]]
+		page_rows: list[dict] = []
+		if page_ids:
+			placeholders = ",".join("?" for _ in page_ids)
+			full_rows = {
+				row["id"]: dict(row)
+				for row in db.execute(
+					f"SELECT * FROM jobs WHERE id IN ({placeholders})", page_ids
+				).fetchall()
+			}
+			page_rows = [full_rows[job_id] for job_id in page_ids if job_id in full_rows]
 		return _json_response({
-			"items": [_serialize_job(row, config=config) for row in rows[offset:offset + limit]],
+			"items": [_serialize_job(row, config=config) for row in page_rows],
 			"total": total,
 			"all_total": all_total,
 			"city_options": city_options,
