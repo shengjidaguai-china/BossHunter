@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -217,22 +218,46 @@ def _invoke(prompt: str, config: dict, launch: _Launch, timeout: float) -> str:
         except OSError:
             raise AIRequestError("local_tool", "无法启动本机 AI 工具，请检查安装") from None
         deadline = time.monotonic() + timeout
+        # A single communicate() call owns stdin/stdout/stderr concurrently.
+        # Retrying communicate(input=None) after a short timeout abandons the
+        # unwritten remainder of a prompt larger than the pipe buffer when
+        # the child is slow to start reading, so it can never finish and is
+        # misreported as a network timeout. Run it in a worker thread and
+        # poll stop/deadline here instead.
+        outcome: dict = {}
+
+        def communicate() -> None:
+            try:
+                outcome["stdout"], outcome["stderr"] = process.communicate(input=prompt)
+            except BaseException as exc:  # surfaced on the calling thread below
+                outcome["error"] = exc
+
+        worker = threading.Thread(
+            target=communicate, name="bosshunter-local-ai-io", daemon=True
+        )
+        worker.start()
         try:
-            first = True
-            while True:
+            while worker.is_alive():
                 if stop_requested(config):
                     raise OperationCancelled("用户已请求停止")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise AIRequestError("network", "本机 AI 调用超时，请检查工具登录状态和网络")
-                try:
-                    stdout, stderr = process.communicate(input=prompt if first else None, timeout=min(0.2, remaining))
-                    break
-                except subprocess.TimeoutExpired:
-                    first = False
+                worker.join(min(0.2, remaining))
         finally:
             if process.poll() is None:
-                _kill_process_tree(process)
+                # The worker owns communicate(); killing must not start a
+                # second concurrent communicate() on the same pipes.
+                _kill_process_tree(process, reap=False)
+            worker.join(timeout=5)
+            if worker.is_alive():
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    if stream:
+                        stream.close()
+                worker.join(timeout=1)
+        if "error" in outcome:
+            raise AIRequestError("local_tool", "无法启动本机 AI 工具，请检查安装") from None
+        stdout, stderr = outcome.get("stdout", ""), outcome.get("stderr", "")
         if process.returncode:
             raise _process_error(stdout, stderr)
         if service == "codex_cli":
@@ -250,7 +275,7 @@ def _invoke(prompt: str, config: dict, launch: _Launch, timeout: float) -> str:
         return text.strip()
 
 
-def _kill_process_tree(process: subprocess.Popen) -> None:
+def _kill_process_tree(process: subprocess.Popen, *, reap: bool = True) -> None:
     """Include the native Codex child spawned by its npm Node launcher."""
     if os.name == "nt":
         taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
@@ -267,6 +292,8 @@ def _kill_process_tree(process: subprocess.Popen) -> None:
             pass
     if process.poll() is None:
         process.kill()
+    if not reap:
+        return
     try:
         process.communicate(timeout=5)
     except subprocess.TimeoutExpired:

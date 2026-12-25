@@ -108,7 +108,7 @@ class LocalAiTests(unittest.TestCase):
                 process.returncode = 0
                 process.poll.return_value = 0
 
-                def respond(input, timeout):
+                def respond(input=None, timeout=None):
                     args = launch.call_args.args[0]
                     reply = local_cli.PROBE_REPLY if local_cli.PROBE_REPLY in input else input
                     if "--output-last-message" in args:
@@ -194,6 +194,27 @@ class LocalAiTests(unittest.TestCase):
             ):
                 local_cli._invoke("wait", self.config, local_cli._prepare_launch(self.config), 5)
             self.assertIsNotNone(processes[-1].poll())
+
+    def test_large_prompt_survives_slow_child_start(self):
+        # Regression: polling communicate(timeout=0.2) then retrying with
+        # input=None abandoned the unwritten tail of a >pipe-buffer prompt
+        # when the child was slow to read stdin, causing a false timeout.
+        slow = self.root / "slow_cli.py"
+        slow.write_text(
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            "time.sleep(0.6)\n"
+            "prompt = sys.stdin.buffer.read().decode('utf-8')\n"
+            "args = sys.argv[1:]\n"
+            "Path(args[args.index('--output-last-message') + 1]).write_text(prompt, encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        prompt = "x" * 200_000
+        with patch.object(local_cli, "_command", return_value=[sys.executable, str(slow)]):
+            reply = local_cli._invoke(
+                prompt, self.config, local_cli._prepare_launch(self.config), 10
+            )
+        self.assertEqual(reply, prompt)
 
     def test_prompt_uses_stdin_and_cli_restrictions_are_enabled(self):
         original_popen = subprocess.Popen
