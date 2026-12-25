@@ -344,6 +344,19 @@ def test_xlsx_keeps_formula_like_values_as_text():
 		workbook.close()
 
 
+def test_xlsx_strips_xml_illegal_control_characters():
+	job = _job("xlsx-ctrl", company="Ex\x0bample\x00Co")
+	job["jd"] = "line1\nline2\x1f\ufffeend"
+	workbook = load_workbook(io.BytesIO(build_xlsx([job])), read_only=False)
+	try:
+		sheet = workbook.active
+		columns = {cell.value: cell.column for cell in sheet[1]}
+		assert sheet.cell(2, columns["公司"]).value == "ExampleCo"
+		assert sheet.cell(2, columns["JD"]).value == "line1\nline2end"
+	finally:
+		workbook.close()
+
+
 def test_xlsx_contains_clickable_job_url():
 	job = _job("xlsx-1", city="上海")
 	workbook = load_workbook(io.BytesIO(build_xlsx([job])), read_only=False)
@@ -353,5 +366,21 @@ def test_xlsx_contains_clickable_job_url():
 		url_cell = sheet.cell(2, url_column)
 		assert url_cell.value == "https://example.com/jobs/xlsx-1"
 		assert url_cell.hyperlink.target == "https://example.com/jobs/xlsx-1"
+	finally:
+		workbook.close()
+
+
+@pytest.mark.parametrize("dangerous", ["\tfoo", "\rfoo", "  =1+1", "\t=1+1", "\r+cmd"])
+def test_csv_and_xlsx_protect_tab_cr_and_leading_space_formula_prefixes(dangerous):
+	job = _job("formula-edge", company=dangerous)
+	csv_text = build_csv([job]).decode("utf-8-sig")
+	assert f"'{dangerous}" in csv_text
+
+	workbook = load_workbook(io.BytesIO(build_xlsx([job])), read_only=False)
+	try:
+		sheet = workbook.active
+		columns = {cell.value: cell.column for cell in sheet[1]}
+		cell = sheet.cell(2, columns["公司"])
+		assert cell.data_type == "s"
 	finally:
 		workbook.close()
