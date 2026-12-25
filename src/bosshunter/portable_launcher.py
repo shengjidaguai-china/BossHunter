@@ -155,6 +155,13 @@ def ensure_workbench(
     deadline = clock() + timeout
     while True:
         if process.poll() is not None:
+            # A concurrent launcher for this same directory may have won the
+            # port race: our child exits on bind failure while the winner's
+            # workbench is already healthy. Reuse it instead of reporting
+            # failure for a workbench that is in fact running.
+            state, payload = probe(port, 1.0)
+            if state == "healthy" and (payload or {}).get("instance") == expected:
+                return EnsureResult(True, True, f"工作台已在运行（同一目录实例），复用：{url}")
             return EnsureResult(
                 False,
                 False,
