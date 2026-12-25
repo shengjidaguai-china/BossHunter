@@ -66,8 +66,11 @@ export function CollectionSessionsPanel() {
     setPending(id)
     try {
       const response = await fetch(`/api/collection/sessions/${encodeURIComponent(id)}/${action}`, { method: 'POST' })
-      const result = await response.json()
-      if (!response.ok) throw new Error(result.error || '操作失败')
+      const result = await response.json().catch(() => null)
+      if (!response.ok) {
+        const message = result && typeof result === 'object' && typeof result.error === 'string' ? result.error : '操作失败'
+        throw new Error(message)
+      }
       setError('')
       setRevision(value => value + 1)
     } catch (cause) { setError(cause instanceof Error ? cause.message : '操作失败') }
