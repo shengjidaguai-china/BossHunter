@@ -1355,6 +1355,17 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                 send_report["stop_reason"] = "stopped"
                 break
 
+            # Recheck inside the loop: CLI/workbench and recontact can share the
+            # same SQLite file, so the pre-loop snapshot alone can over-send.
+            live_sent = count_today_sent(db)
+            if live_sent >= int(daily_limit):
+                console.print(f"[yellow]循环中复核：今日已达发送上限 ({daily_limit})，结束发送[/yellow]")
+                send_report["already_sent"] = live_sent
+                send_report["remaining_quota"] = 0
+                send_report["quota_deferred_count"] += len(jobs_to_send) - index
+                send_report["stop_reason"] = "daily_limit"
+                break
+
             current_job = f"{job.get('company') or '公司未知'}｜{job.get('title') or '职位未知'}"
             next_job = jobs_to_send[index + 1] if index + 1 < len(jobs_to_send) else None
             next_label = (

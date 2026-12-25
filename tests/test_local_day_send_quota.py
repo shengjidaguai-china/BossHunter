@@ -93,7 +93,7 @@ class LocalDaySendQuotaTests(unittest.TestCase):
                  patch("bosshunter.executor.sender._send_greeting_once", return_value=({"success": True}, None)):
                 sent = sender.send_greetings(config, force=True)
 
-        counter.assert_called_once()
+        self.assertEqual(counter.call_count, 2)  # once before the loop, once inside
         report = config["_workbench_send_report"]
         self.assertEqual(sent, 1)
         self.assertEqual(report["already_sent"], 2)
@@ -119,6 +119,40 @@ class LocalDaySendQuotaTests(unittest.TestCase):
             "remaining": 28,
             "exhausted": False,
         })
+
+    def test_send_greetings_rechecks_quota_inside_loop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "bosshunter.db"
+            db = get_db(db_path)
+            try:
+                for index in range(3):
+                    job = _job(f"job-{index}")
+                    insert_job(db, job)
+                    update_job_status(db, job["id"], "ready")
+                    update_job_greeting(db, job["id"], "您好，我对这个岗位很感兴趣。")
+            finally:
+                db.close()
+
+            config = {
+                "throttle": {"daily_limit": 3, "interval_min": 0, "interval_max": 0},
+            }
+            # 0 before the loop, 0 before job-0, 3 before job-1 (another process
+            # exhausted the shared daily quota while this loop was running).
+            with patch("bosshunter.db.DB_PATH", db_path), \
+                 patch("bosshunter.executor.sender.count_today_sent", side_effect=[0, 0, 3]) as counter, \
+                 patch("bosshunter.executor.sender.should_take_day_off", return_value=False), \
+                 patch("bosshunter.executor.sender.SendWindowChecker.is_active", return_value=True), \
+                 patch("bosshunter.executor.sender._send_greeting_once", return_value=({"success": True}, None)) as send:
+                sent = sender.send_greetings(config, force=True)
+
+        self.assertEqual(counter.call_count, 3)
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(sent, 1)
+        report = config["_workbench_send_report"]
+        self.assertEqual(report["stop_reason"], "daily_limit")
+        self.assertEqual(report["already_sent"], 3)
+        self.assertEqual(report["remaining_quota"], 0)
+        self.assertEqual(report["quota_deferred_count"], 2)
 
     def test_recontact_uses_shared_business_day_quota(self):
         with tempfile.TemporaryDirectory() as tmp:
