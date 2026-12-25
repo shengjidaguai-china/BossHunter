@@ -128,6 +128,15 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
     }
   }, [open, scope, limit, selectedJobIds.join(',')])
 
+  useEffect(() => {
+    if (!open || loading) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) onClose()
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [open, loading, onClose])
+
   if (!open) return null
 
   const start = async () => {
@@ -170,12 +179,12 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
   const activeRun = runs.find(run => ['running', 'stopping', 'paused'].includes(run.status))
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-5">
+    <div role="dialog" aria-modal="true" aria-labelledby="score-jobs-dialog-title" className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-5">
       <div className="w-full max-w-xl rounded-3xl border border-card-border bg-card p-6 shadow-2xl">
         <div className="flex items-start justify-between gap-4">
           <div>
             <div className="text-xs font-black tracking-[0.18em] text-primary">AI SCORING</div>
-            <h3 className="mt-1 text-2xl font-black">单独 AI 评分</h3>
+            <h3 id="score-jobs-dialog-title" className="mt-1 text-2xl font-black">单独 AI 评分</h3>
             <p className="mt-1 text-sm leading-6 text-muted">复用当前岗位池，不重新采集岗位；进入投递链路的岗位不会重评。</p>
           </div>
           <Button variant="secondary" size="sm" onClick={onClose}>关闭</Button>
