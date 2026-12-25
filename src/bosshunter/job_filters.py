@@ -95,7 +95,8 @@ def parse_hr_active_days(value: str) -> int | None:
     text = text.replace(" ", "")
     if not text:
         return None
-    if "在线" in text or "刚刚" in text or "今日" in text:
+    # 「不在线/未在线」含「在线」子串，否定前缀时不能判 0 天（离线同理走未知）。
+    if re.search(r"(?<![不未])在线", text) or "刚刚" in text or "今日" in text:
         return 0
     match = _HR_ACTIVE_PATTERN.search(text)
     if match:
