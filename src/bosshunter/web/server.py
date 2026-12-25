@@ -126,7 +126,6 @@ from bosshunter.web.resume_info import (
 )
 from bosshunter.web.resume_names import resolve_active_resume_path, select_resume_markdown_filename
 from bosshunter.web.resume_original import (
-	remove_companion_pdf,
 	resolve_configured_resume_files,
 	upload_keeps_original_pdf,
 	write_resume_artifacts,
@@ -3734,15 +3733,18 @@ def api_resume_delete():
 	try:
 		config = load_config(CONFIG_PATH)
 
-		# Detach from config always. Only drop the companion PDF when a Markdown
-		# master already exists — never force PDF→MD conversion here, or a bad
-		# PDF-only resume would block DELETE.
+		# Delete the stored resume files (Markdown master and companion PDF),
+		# but only inside the managed resumes directory: a configured path
+		# elsewhere is the user's own file and is merely detached from config.
 		resume_path = config.get("profile", {}).get("resume_path", "")
 		if resume_path:
 			configured = resolve_resume_filesystem_path(resume_path, BASE_DIR)
 			markdown_path, pdf_path = resolve_configured_resume_files(configured)
-			if markdown_path.is_file() and pdf_path.is_file():
-				remove_companion_pdf(configured)
+			resume_root = RESUME_DIR.resolve()
+			for candidate in (markdown_path, pdf_path):
+				resolved = candidate.resolve()
+				if resolved.is_relative_to(resume_root) and resolved.is_file():
+					resolved.unlink()
 
 		config.setdefault("profile", {})["resume_path"] = ""
 		_write_config(config)

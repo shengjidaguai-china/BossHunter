@@ -4008,7 +4008,7 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertTrue(workbench_status.startswith("200"), workbench_body)
         self.assertEqual(json.loads(workbench_body)["pending_confirmation"], [])
 
-    def test_web_api_resume_delete_only_detaches_config_and_keeps_master_resume_file(self):
+    def test_web_api_resume_delete_detaches_config_and_removes_managed_resume_file(self):
         # Arrange
         with tempfile.TemporaryDirectory() as tmp:
             base_dir = Path(tmp)
@@ -4028,7 +4028,7 @@ class WebApiRouteTests(unittest.TestCase):
             # Assert
             self.assertTrue(status.startswith("200"), body)
             self.assertEqual(json.loads(body), {"success": True})
-            self.assertTrue(resume_path.exists())
+            self.assertFalse(resume_path.exists())
             self.assertEqual(config["profile"]["resume_path"], "")
 
     def test_web_api_resume_upload_preserves_chinese_markdown_filename(self):
