@@ -2102,18 +2102,21 @@ def api_workbench_deliver():
 					direct_send=direct_send,
 				)
 
-			db = _get_web_db()
-			try:
-				for job_id in status_job_ids:
-					update_job_status(db, job_id, "approved")
-					add_history(db, job_id, "approved", "Web Dashboard 确认直接发送" if direct_send else "Web Dashboard 确认投递")
-			finally:
-				db.close()
+			def mark_approved() -> None:
+				db = _get_web_db()
+				try:
+					for job_id in status_job_ids:
+						update_job_status(db, job_id, "approved")
+						add_history(db, job_id, "approved", "Web Dashboard 确认直接发送" if direct_send else "Web Dashboard 确认投递")
+				finally:
+					db.close()
 
 			if queued_payload is not None:
+				mark_approved()
 				return _json_response(queued_payload)
 
 			if waiting_task:
+				mark_approved()
 				waiting_task.context["confirmed_job_ids"] = job_ids
 				waiting_task.context["delivery_requested"] = True
 				confirmation_event = waiting_task.context.get("confirmation_event")
@@ -2122,6 +2125,7 @@ def api_workbench_deliver():
 				return _json_response(waiting_task.snapshot())
 
 			if monitoring_task:
+				mark_approved()
 				return _json_response(
 					_queue_monitor_delivery(
 						monitoring_task,
@@ -2136,7 +2140,14 @@ def api_workbench_deliver():
 				# send separate from generation so a click cannot replace the text or
 				# move the job back into greeting review.
 				deliver_options["_workbench_skip_greeting"] = True
-			task = task_runner.start("deliver", _task_config(deliver_options))
+			# Write approved only once the runner admits the task: a conflict
+			# (409) or a deadline-stopped admission must not leave jobs marked
+			# approved with no delivery task behind them.
+			task = task_runner.start(
+				"deliver", _task_config(deliver_options), before_start=mark_approved
+			)
+			if task.get("status") == "stopped" and task.get("stop_reason"):
+				return _json_response({"error": task["stop_reason"]}, 409)
 			return _json_response(task)
 	except TaskAlreadyRunningError as e:
 		return _json_response({"error": str(e)}, 409)
