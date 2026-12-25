@@ -191,6 +191,28 @@ class ResumeNoticeTests(unittest.TestCase):
         self.send.assert_not_called()
         self.generate.assert_not_called()
 
+    def test_pdf_attachment_card_resolves_pending_resume(self):
+        db = get_db(self.path)
+        update_job_status(db, "notice", "needs_resume")
+        db.close()
+        self.job["status"] = "needs_resume"
+        preview = {"hr_name": "HR", "company": "Example", "last_message": "resume.pdf",
+                   "has_reply": False, "last_direction": "unknown"}
+        request = {"sender": "hr", "text": "请发一份简历"}
+        receipt = {"sender": "system", "kind": "resume_sent_card", "text": "resume.pdf"}
+        with patch.object(monitor, "_generate_auto_reply", return_value=""):
+            self.handle([receipt, request, {"sender": "me", "text": "resume.pdf 点击预览附件简历"}],
+                        preview["last_message"])
+        self.assertEqual(self.state()[0], "needs_resume")
+        self.assertEqual(len(self.scan([dict(preview, has_unread=True)])), 1)
+        self.assertEqual(self.handle([request, receipt], preview["last_message"]), "recorded_resume_sent")
+        self.assertEqual(self.scan([preview]), [])
+        status, actions = self.state()
+        self.assertEqual(status, "resume_sent")
+        self.assertEqual(actions.count("resume_sent"), 1)
+        self.send.assert_not_called()
+        self.generate.assert_not_called()
+
     def test_manual_reply_after_receipt_is_recorded_once_and_not_rescanned(self):
         reply = "附件简历已发送，我周一可以参加面试。"
         messages = [{"sender": "hr", "text": "请发一份简历"},
