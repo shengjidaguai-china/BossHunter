@@ -47,6 +47,8 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
   const [message, setMessage] = useState('')
   const runsRequestRef = useRef<AbortController | null>(null)
   const runsRequestRevisionRef = useRef(0)
+  const previewRequestRef = useRef<AbortController | null>(null)
+  const previewRevisionRef = useRef(0)
 
   const normalizedLimit = limitText.trim()
   const limitValid = normalizedLimit === ''
@@ -59,11 +61,17 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
   }, [limitText])
 
   const loadPreview = async () => {
+    previewRequestRef.current?.abort()
+    const revision = ++previewRevisionRef.current
     if (!limitValid) {
+      previewRequestRef.current = null
       setPreview(null)
+      setLoading(false)
       setMessage('评分数量请输入 1 到 10000 的整数，或输入“全部”。')
       return
     }
+    const controller = new AbortController()
+    previewRequestRef.current = controller
     setLoading(true)
     setMessage('')
     try {
@@ -72,16 +80,20 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
       const res = await fetch('/api/scoring/preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({ options: { scope, limit, job_ids: jobIds, force_rescore: forceRescore } }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || '无法生成评分预览')
-      setPreview(data)
+      if (!controller.signal.aborted && revision === previewRevisionRef.current) setPreview(data)
     } catch (err) {
-      setPreview(null)
-      setMessage(err instanceof Error ? err.message : '无法生成评分预览')
+      if (!controller.signal.aborted && revision === previewRevisionRef.current) {
+        setPreview(null)
+        setMessage(err instanceof Error ? err.message : '无法生成评分预览')
+      }
     } finally {
-      setLoading(false)
+      if (previewRequestRef.current === controller) previewRequestRef.current = null
+      if (revision === previewRevisionRef.current) setLoading(false)
     }
   }
 
@@ -123,8 +135,12 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
   }, [open, loadRuns])
 
   useEffect(() => {
-    if (open) {
-      void loadPreview()
+    if (!open) return
+    void loadPreview()
+    return () => {
+      previewRevisionRef.current += 1
+      previewRequestRef.current?.abort()
+      previewRequestRef.current = null
     }
   }, [open, scope, limit, selectedJobIds.join(',')])
 
