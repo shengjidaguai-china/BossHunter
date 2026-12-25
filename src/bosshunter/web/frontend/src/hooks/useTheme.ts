@@ -21,7 +21,7 @@ function readStoredMode(): ThemeMode {
 }
 
 function prefersDark(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia(MEDIA_QUERY).matches
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(MEDIA_QUERY).matches
 }
 
 export function resolveIsDark(mode: ThemeMode): boolean {
@@ -45,7 +45,7 @@ export function useTheme() {
   }, [mode])
 
   useEffect(() => {
-    if (mode !== 'system') return
+    if (mode !== 'system' || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
     const media = window.matchMedia(MEDIA_QUERY)
     const onChange = () => applyMode('system')
     media.addEventListener('change', onChange)
