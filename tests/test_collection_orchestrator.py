@@ -204,6 +204,36 @@ class CollectionOrchestratorTests(TestCase):
             self.assertIn(text, state["message"])
         self.assertEqual(result["collected_job_ids"], [])
 
+    def test_resume_with_zero_new_is_not_masked_by_previous_ids(self):
+        from bosshunter.collection_run_store import get_collection_run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "collection.db"
+            stop_event = Event()
+            first_registry = CollectorRegistry({
+                "boss": lambda: _FakeCollector("boss", [], [_candidate("boss", "old-1")], stop=True),
+            })
+            first = CollectionOrchestrator(
+                {"_workbench_stop_event": stop_event}, db_path=db_path, registry=first_registry,
+            ).run(_options())
+            self.assertEqual(first["collected_job_ids"], ["old-1"])
+
+            empty_registry = CollectorRegistry({"boss": lambda: _FakeCollector("boss", [], [])})
+            resumed = CollectionOrchestrator({}, db_path=db_path, registry=empty_registry).run(
+                {"resume_run_id": first["run_id"]}
+            )
+            saved = get_collection_run(db_path, first["run_id"])
+
+        state = resumed["platforms"]["boss"]
+        self.assertEqual(resumed["status"], "completed_with_shortage")
+        self.assertEqual(state["reason_code"], "no_new_jobs")
+        self.assertEqual(state["new"], 0)
+        self.assertIn("本轮新增 0 条", state["message"])
+        self.assertEqual(resumed["round_new_job_ids"], [])
+        # Cumulative IDs remain available for persistence/return.
+        self.assertEqual(resumed["collected_job_ids"], ["old-1"])
+        self.assertEqual(saved["collected_job_ids"], ["old-1"])
+
     def test_boss_summary_preserves_empty_search_reason(self):
         collector = _BlockedCollector("boss", [], "no_jobs_extracted")
         collector.collect = lambda *_: PlatformCollectionResult(

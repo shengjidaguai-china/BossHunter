@@ -248,7 +248,8 @@ class CollectionSession:
                     child_options["platforms"]["boss"]["keyword_start"] = deepcopy(self.state["keyword_start"])
                     resumable = bool(previous and can_resume_boss_run({**previous, "session_id": None}))
                     if previous and previous["status"] in {"completed", "completed_with_shortage", "completed_with_errors"} and not resumable:
-                        result = {"platforms": previous["platform_states"], "collected_job_ids": previous["collected_job_ids"]}
+                        result = {"platforms": previous["platform_states"], "collected_job_ids": previous["collected_job_ids"],
+                                  "round_new_job_ids": list(previous["collected_job_ids"])}
                     else:
                         if previous:
                             child_options = {"resume_run_id": run_id}
@@ -266,7 +267,8 @@ class CollectionSession:
                             if "next_keyword_index" in state:
                                 self.state["keyword_start"][city] = state["next_keyword_index"]
                         self.state["run_id"] = None
-                        self.state["zero_rounds"] = 0 if result.get("collected_job_ids") else self.state["zero_rounds"] + 1
+                        round_new = result.get("round_new_job_ids", result.get("collected_job_ids"))
+                        self.state["zero_rounds"] = 0 if round_new else self.state["zero_rounds"] + 1
                         zero = self.state["zero_rounds"]
                         minutes = min(self.settings["zero_yield_rest_minutes"] * 2 ** min(zero - 1, 10), self.settings["zero_yield_rest_max_minutes"]) if zero else self.settings["round_rest_minutes"]
                         self.phase("waiting_round", reason, wake=self.now() + timedelta(minutes=minutes))
