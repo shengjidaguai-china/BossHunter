@@ -79,9 +79,29 @@ async function httpGetJson(url, timeoutMs = 3000) {
   }
 }
 
+function openRuntimeLog() {
+  // Windows 临时目录按用户隔离，保持原文件名；POSIX 共享 /tmp 下把 uid
+  // 编入文件名，并以 O_NOFOLLOW 打开，避免跟随他人预置的符号链接把
+  // 代理日志追加写进任意文件，或被他人预创建的只读文件挡住启动。
+  if (os.platform() === 'win32') {
+    const logFile = path.join(os.tmpdir(), 'bosshunter-browser-runtime.log');
+    return { logFile, logFd: fs.openSync(logFile, 'a') };
+  }
+  const logFile = path.join(os.tmpdir(), `bosshunter-browser-runtime-${process.getuid()}.log`);
+  const flags = fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_APPEND
+    | (fs.constants.O_NOFOLLOW || 0);
+  const logFd = fs.openSync(logFile, flags, 0o600);
+  const info = fs.fstatSync(logFd);
+  if (!info.isFile() || info.uid !== process.getuid()) {
+    fs.closeSync(logFd);
+    throw new Error(`runtime log file is not owned by the current user: ${logFile}`);
+  }
+  fs.fchmodSync(logFd, 0o600);
+  return { logFile, logFd };
+}
+
 function startProxyDetached() {
-  const logFile = path.join(os.tmpdir(), 'bosshunter-browser-runtime.log');
-  const logFd = fs.openSync(logFile, 'a');
+  const { logFile, logFd } = openRuntimeLog();
   const child = spawn(process.execPath, [PROXY_SCRIPT], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
