@@ -24,7 +24,11 @@ class CDPSession:
             return False
 
         self._pw = sync_playwright().start()
-        self._browser = self._pw.chromium.connect_over_cdp(self._cdp_url)
+        try:
+            self._browser = self._pw.chromium.connect_over_cdp(self._cdp_url)
+        except Exception:
+            self.close()
+            raise
 
         # Use existing context (preserves cookies/login state)
         contexts = self._browser.contexts
