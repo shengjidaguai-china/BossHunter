@@ -570,6 +570,10 @@ class _TreeParser(HTMLParser):
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
+        # Void elements were never pushed by handle_starttag, so popping here
+        # would close their parent and orphan the rest of the card.
+        if tag.lower() in {"br", "img", "input", "meta", "link", "hr"}:
+            return
         if self.current.parent is not None:
             self.current = self.current.parent
 
