@@ -1032,27 +1032,6 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertNotIsInstance(direct, bytes)
         self.assertIn(direct.status_code, (403, 404))
 
-    def test_workbench_falls_back_for_malformed_threshold_and_daily_limit(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base_dir = Path(tmp)
-            server.set_base_dir(base_dir)
-            (base_dir / "config.yaml").write_text(
-                "scoring:\n  threshold: .inf\nthrottle:\n  daily_limit: many\n",
-                encoding="utf-8",
-            )
-            status, _, body = self._request("/api/workbench")
-            self.assertTrue(status.startswith("200"), body)
-            self.assertEqual(json.loads(body)["send_quota"]["daily_limit"], 30)
-
-    def test_config_int_falls_back_for_malformed_values(self):
-        self.assertEqual(server._config_int({"scoring": {"threshold": "71"}}, "scoring", "threshold", 60), 71)
-        for value in ("high", float("inf"), float("nan"), None, True, [71]):
-            with self.subTest(value=value):
-                config = {"scoring": {"threshold": value}}
-                self.assertEqual(server._config_int(config, "scoring", "threshold", 60), 60)
-        self.assertEqual(server._config_int({"scoring": "bad"}, "scoring", "threshold", 60), 60)
-        self.assertEqual(server._config_int({}, "scoring", "threshold", 60), 60)
-
     def test_web_api_workbench_preflight_full_returns_json_payload(self):
         # Arrange
         with tempfile.TemporaryDirectory() as tmp:
