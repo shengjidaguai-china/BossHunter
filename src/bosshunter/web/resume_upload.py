@@ -18,6 +18,8 @@ MAX_DOCX_XML_SIZE = 20 * 1024 * 1024
 MAX_PDF_PAGES = 50
 MAX_PDF_TEXT_CHARS = 200_000
 SUPPORTED_RESUME_EXTENSIONS = {".md", ".docx", ".pdf"}
+_WINDOWS_INVALID_CHARS_RE = re.compile(r'[<>:"|?*]')
+_WINDOWS_RESERVED_STEM_RE = re.compile(r"^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])$", re.IGNORECASE)
 _WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _W = f"{{{_WORD_NAMESPACE}}}"
 
@@ -42,12 +44,17 @@ def safe_resume_filename(raw_filename: str) -> str:
 	if suffix not in SUPPORTED_RESUME_EXTENSIONS:
 		raise ResumeUploadError("仅支持 .md、.docx 或 .pdf 格式")
 
-	stem = name[: -len(Path(name).suffix)].strip().strip(".")
-	if not stem:
+	stem = name[: -len(Path(name).suffix)]
+	stem = _WINDOWS_INVALID_CHARS_RE.sub("_", stem).strip().strip(".")
+	if not stem or not stem.strip("_"):
 		stem = "resume"
 
-	# Keep the final name comfortably below common 255-byte filesystem limits.
-	return f"{_truncate_utf8(stem, 200 - len(suffix.encode('utf-8')))}{suffix}"
+	# Truncation and removing trailing spaces can expose a device name.
+	budget = 200 - len(suffix.encode("utf-8"))
+	safe_stem = _truncate_utf8(stem, budget).rstrip(" .") or "resume"
+	if _WINDOWS_RESERVED_STEM_RE.fullmatch(safe_stem.split(".", 1)[0].rstrip(" ")):
+		safe_stem = "_" + _truncate_utf8(safe_stem, budget - 1).rstrip(" .")
+	return f"{safe_stem}{suffix}"
 
 
 def prepare_resume_content(filename: str, content: bytes) -> tuple[str, bytes]:

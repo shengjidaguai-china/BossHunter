@@ -16,6 +16,8 @@ profile:
   salary_max: 25  # K
   salary_ceil_ratio: 1.5  # 岗位薪资下限超过 salary_max × 该倍数时过滤
   filter_unparsed_salary: true  # 过滤面议或无法解析薪资的岗位
+  hr_active_max_days: 0        # BOSS 采集：仅保留近 N 天活跃 HR，0 不限（0-365）
+  hr_active_keep_unknown: true   # 启用活跃过滤时，保留缺失或无法识别的活跃状态
   allow_internship: false  # 开启时自动关闭 filter_unparsed_salary，避免日薪实习被误过滤
   deal_breakers: ["外包", "996"]
   jd_deal_breakers: []  # 示例：需要排除完整 JD 中的词时再填写
@@ -118,6 +120,10 @@ ai:
   service: "anthropic"           # 面板可选所有服务商预设；其他服务用 custom
   # 预设还包括 openai / gemini / qwen / moonshot / zhipu / minimax / siliconflow / openrouter
   # ollama / lmstudio 支持本机或远程部署；原有 deepseek / doubao 和本机 CLI 仍可使用。
+  # opencode_go 用于 OpenCode Zen 网关，该网关要求额外的 x-opencode-session 请求头（已在预设内置）。
+  # extra_headers_for: {service: custom, base_url: "https://gateway.example/v1"}
+  # extra_headers:               # 仅限非敏感路由信息，服务和地址必须与上一行完全匹配
+  #   x-tenant-id: "team-a"
   # 自定义接口：service=custom，provider=openai_compatible 或 anthropic，填写 base_url 与 model。
   # auth_mode: "api_key"         # none 表示服务无需认证，不会读取保存的 Key 或环境变量凭据
   # token_limit_field: "max_tokens"  # 部分推理模型使用 max_completion_tokens
