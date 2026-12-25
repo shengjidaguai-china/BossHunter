@@ -345,6 +345,10 @@ def _sanitize_config_for_write(data):
 	ai_cfg.pop("local_cli_grant", None)
 	ai_cfg.pop("local_cli_authorized", None)
 
+	for field in ("service", "provider", "auth_mode", "token_limit_field"):
+		if field in ai_cfg and ai_cfg[field] is not None and not isinstance(ai_cfg[field], str):
+			raise ValueError("AI 配置字段必须是文本")
+
 	existing_ai = load_config(CONFIG_PATH).get("ai", {})
 	service = ai_cfg.get("service") or existing_ai.get("service")
 	if service not in AI_SERVICE_PRESETS:
@@ -2719,6 +2723,12 @@ def api_config_post():
 
 		# Basic validation
 		profile = data.get("profile", {})
+		if not isinstance(profile, dict):
+			return _json_response({"error": "profile 必须是配置对象"}, 400)
+		for field in ("salary_min", "salary_max"):
+			value = profile.get(field, 0)
+			if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+				return _json_response({"error": f"{field} 必须是数字"}, 400)
 		if profile.get("salary_min", 0) > profile.get("salary_max", 0) and profile.get("salary_max", 0) > 0:
 			return _json_response({"error": "salary_min must be <= salary_max"}, 400)
 

@@ -1,3 +1,5 @@
+import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -230,6 +232,62 @@ class WebConfigApiTests(unittest.TestCase):
 		self.assertEqual(cleaned["ai"]["model"], "new")
 		self.assertNotIn("auth_token_masked", cleaned["ai"])
 		self.assertNotIn("has_auth_token", cleaned["ai"])
+
+	def test_sanitize_config_rejects_non_string_ai_fields(self):
+		for field in ("service", "provider", "auth_mode", "token_limit_field"):
+			with self.subTest(field=field):
+				with self.assertRaises(ValueError):
+					server._sanitize_config_for_write({"ai": {field: ["x"]}})
+
+	def test_sanitize_config_tolerates_malformed_sections(self):
+		cleaned = server._sanitize_config_for_write({
+			"collection": "x",
+			"search": "x",
+			"platforms": ["boss"],
+		})
+
+		self.assertEqual(cleaned["collection"], "x")
+		self.assertEqual(cleaned["platforms"], ["boss"])
+
+	def test_config_post_malformed_types_return_400_not_500(self):
+		def post(payload):
+			encoded = json.dumps(payload).encode()
+			result = {}
+			environ = {
+				"REQUEST_METHOD": "POST",
+				"PATH_INFO": "/api/config",
+				"QUERY_STRING": "",
+				"SERVER_NAME": "127.0.0.1",
+				"SERVER_PORT": "8686",
+				"wsgi.version": (1, 0),
+				"wsgi.url_scheme": "http",
+				"wsgi.input": io.BytesIO(encoded),
+				"wsgi.errors": io.StringIO(),
+				"wsgi.multithread": False,
+				"wsgi.multiprocess": False,
+				"wsgi.run_once": False,
+				"CONTENT_LENGTH": str(len(encoded)),
+				"CONTENT_TYPE": "application/json",
+				"REMOTE_ADDR": "127.0.0.1",
+			}
+			response = server.app(environ, lambda status, headers, exc_info=None: result.update(status=int(status.split()[0])))
+			try:
+				b"".join(value.encode() if isinstance(value, str) else value for value in response)
+			finally:
+				if hasattr(response, "close"):
+					response.close()
+			return result["status"]
+
+		with tempfile.TemporaryDirectory() as tmp:
+			with patch.object(server, "CONFIG_PATH", Path(tmp) / "config.yaml"):
+				for payload in (
+					{"ai": {"service": ["deepseek"]}},
+					{"collection": "x", "profile": "x"},
+					{"profile": {"salary_min": "abc", "salary_max": 10}},
+					{"profile": {"salary_min": [1], "salary_max": 10}},
+				):
+					with self.subTest(payload=payload):
+						self.assertEqual(post(payload), 400)
 
 
 if __name__ == "__main__":
