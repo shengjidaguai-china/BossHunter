@@ -8,6 +8,10 @@ import re
 import subprocess
 import sys
 
+# CI uses an isolated directory containing only files from the trusted base.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ordinary import ordinary_python  # noqa: E402
+
 ROOT = "src/bosshunter/"
 DB = ROOT + "db.py"
 CONFIG = ROOT + "config.py"
@@ -19,8 +23,16 @@ DASHBOARD = FRONTEND + "pages/DashboardPage.tsx"
 RECYCLE = FRONTEND + "components/dashboard/RecycleBinPanel.tsx"
 RESUME = FRONTEND + "components/config/ResumeUploadSection.tsx"
 WINDOWS = FRONTEND + "components/config/SendWindowsInput.tsx"
-PANELS = (DASHBOARD, RECYCLE, RESUME, WINDOWS)
-SHARED = (DB, CONFIG, PREFLIGHT, CLI, TASKS, *PANELS)
+HOOKS = (FRONTEND + "hooks/useConfig.ts", FRONTEND + "hooks/useDashboard.ts")
+PANELS = (DASHBOARD, RECYCLE, RESUME, WINDOWS, *HOOKS)
+# Exact paths only. New files under protected directories still match the GitHub rules.
+MIXED_PYTHON = tuple(ROOT + name for name in (
+    "executor/monitor.py", "executor/sender.py",
+    "browser/client.py", "browser/runtime/__init__.py",
+    "ai/credentials.py", "ai/local_cli.py", "ai/resume.py",
+    "pipeline.py", "web/server.py", "web/resume_info.py", "web/resume_upload.py", "job_export.py",
+))
+SHARED = (DB, CONFIG, PREFLIGHT, CLI, TASKS, *PANELS, *MIXED_PYTHON)
 
 # Only known low-risk scopes are eligible. Unknown scopes require two reviewers.
 READ_ONLY = {"get_stats", "get_funnel_stats", "get_daily_activity", "get_top_companies",
@@ -112,7 +124,14 @@ def ordinary(path, scope, line):
             return bool(re.fullmatch(r"""["'][^"']+["']:\s*["']\d+["'],?""", text))
         if scope == "DEFAULTS" and CONFIG_KEYS.match(text):
             try:
-                return isinstance(ast.literal_eval(text.split(":", 1)[1].rstrip(",").strip()), (str, int, list))
+                key, raw = text.split(":", 1)
+                value = ast.literal_eval(raw.rstrip(",").strip())
+                if ast.literal_eval(key.strip()) == "city_codes":
+                    return isinstance(value, dict) and all(
+                        isinstance(city, str) and city.strip() and isinstance(code, str)
+                        and re.fullmatch(r"[0-9]+", code) for city, code in value.items()
+                    )
+                return isinstance(value, (str, int, list))
             except (SyntaxError, ValueError):
                 return False
         return text == "import time"
@@ -254,6 +273,10 @@ def needs_two(path, before, after, patch):
             old, new = {}, {}
         else:
             left, right = ast.parse(before.encode()), ast.parse(after.encode())
+            if ordinary_python(path.removeprefix(ROOT), left, right):
+                return False
+            if path in MIXED_PYTHON:
+                return True
             if path in (CLI, TASKS, PREFLIGHT):
                 if python_behavior(path, left) == python_behavior(path, right):
                     return False

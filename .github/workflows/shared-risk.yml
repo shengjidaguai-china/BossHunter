@@ -50,11 +50,30 @@ jobs:
           policy=.github/actions/shared-risk/review.py
           git show "$BASE_SHA:$policy" > "$RUNNER_TEMP/review.py"
           helper=.github/actions/shared-risk/presentation.cjs
-          # The base policy predating TSX support does not use this helper.
+          # Never import files from the PR while checking reviews. The previous
+          # base policy did not use ordinary.py during the rollout.
+          ordinary=.github/actions/shared-risk/ordinary.py
+          if git cat-file -e "$BASE_SHA:$ordinary" 2>/dev/null; then
+            git show "$BASE_SHA:$ordinary" > "$RUNNER_TEMP/ordinary.py"
+          fi
           if git cat-file -e "$BASE_SHA:$helper" 2>/dev/null; then
             git show "$BASE_SHA:$helper" > "$RUNNER_TEMP/presentation.cjs"
           fi
           python3 -I "$RUNNER_TEMP/review.py"
+
+      - name: Report overlaps with live reviewer rules
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          audit=.github/actions/shared-risk/check_paths.py
+          if git cat-file -e "$BASE_SHA:$audit" 2>/dev/null; then
+            git show "$BASE_SHA:$audit" > "$RUNNER_TEMP/check_paths.py"
+            # Informational only. An unavailable rules API must not add an approval requirement.
+            if ! gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" | python3 -I "$RUNNER_TEMP/check_paths.py"; then
+              echo "::warning::请核对 GitHub 与共用文件审批规则。此提示不改变本次计票。"
+            fi
+          fi
 
       - name: Test review policy
         run: python3 -I -m unittest discover -s .github/actions/shared-risk
