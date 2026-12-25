@@ -262,3 +262,16 @@ def test_paused_run_still_protects_permanent_deletion(tmp_path):
         assert db.execute("SELECT COUNT(*) FROM jobs WHERE id='keep'").fetchone()[0] == 1
     finally:
         db.close()
+
+
+def test_terminal_scoring_run_rejects_partial_update_without_status(tmp_path):
+    path = tmp_path / "immutable-terminal.db"
+    get_db(path).close()
+    create_scoring_run(path, run_id="done", options={}, job_ids=["one"])
+    update_scoring_run(path, "done", status="stopped", progress={"scored": 0}, error="orig")
+
+    update_scoring_run(path, "done", error="late overwrite", progress={"corrupted": True})
+    run = get_scoring_run(path, "done")
+    assert run["status"] == "stopped"
+    assert run["error"] == "orig"
+    assert run["progress"] == {"scored": 0}
