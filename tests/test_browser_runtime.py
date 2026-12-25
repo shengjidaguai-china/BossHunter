@@ -310,6 +310,71 @@ class BrowserRuntimeSourceTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("occupied by another service", result.stderr)
 
+    def test_cdp_proxy_exits_when_occupied_port_drips_or_floods_health(self):
+        # http.get's timeout is socket inactivity: a service dripping one
+        # byte at a time resets it forever, and an endless body would be
+        # buffered without bound. The probe needs a total deadline and a
+        # response-size cap, not just the idle timeout.
+        import shutil
+        import socket
+        import subprocess
+        import threading
+        import time
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        script = Path(__file__).parents[1] / "src" / "bosshunter" / "browser" / "runtime" / "cdp-proxy.mjs"
+        headers = (
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            b"Transfer-Encoding: chunked\r\n\r\n"
+        )
+
+        def drip(conn, stop):
+            conn.sendall(headers)
+            while not stop.is_set():
+                conn.sendall(b"1\r\nx\r\n")
+                stop.wait(0.2)
+
+        def flood(conn, stop):
+            body = b"x" * (70 * 1024)
+            conn.sendall(headers + b"%x\r\n" % len(body) + body + b"\r\n")
+            stop.wait(10)
+
+        for name, responder in (("drip", drip), ("flood", flood)):
+            with self.subTest(responder=name):
+                stop = threading.Event()
+                with socket.socket() as server:
+                    server.bind(("127.0.0.1", 0))
+                    server.listen(1)
+                    port = server.getsockname()[1]
+
+                    def serve():
+                        try:
+                            conn, _ = server.accept()
+                            with conn:
+                                conn.recv(4096)
+                                responder(conn, stop)
+                        except OSError:
+                            pass
+
+                    thread = threading.Thread(target=serve, daemon=True)
+                    thread.start()
+                    env = {**os.environ, "BOSSHUNTER_BROWSER_PROXY_PORT": str(port)}
+                    started = time.monotonic()
+                    try:
+                        result = subprocess.run(
+                            [node, str(script)], env=env, capture_output=True, text=True, timeout=10,
+                        )
+                    except subprocess.TimeoutExpired:
+                        self.fail(f"cdp-proxy hung on a {name}ing occupied port")
+                    finally:
+                        stop.set()
+                    elapsed = time.monotonic() - started
+                self.assertLess(elapsed, 5)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("occupied by another service", result.stderr)
+
     def test_check_runtime_requires_bosshunter_runtime_identity(self):
         script = Path(__file__).parents[1] / "src" / "bosshunter" / "browser" / "runtime" / "check-runtime.mjs"
         source = script.read_text(encoding="utf-8")
