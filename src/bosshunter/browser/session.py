@@ -19,8 +19,7 @@ class CDPSession:
 
     def connect(self) -> bool:
         """Connect to Chrome via CDP. Returns True if successful."""
-        version_info = check_chrome_connection()
-        if not version_info:
+        if self._cdp_url == CDP_DEFAULT_URL and not check_chrome_connection():
             return False
 
         self._pw = sync_playwright().start()
