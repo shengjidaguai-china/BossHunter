@@ -17,7 +17,7 @@ export function greetPauseReasonLabel(reason: unknown): string {
   if (!raw) return ''
   const kindMatch = raw.match(/\(([a-z_]+)(?:\s*,\s*status=\d+)?\)\s*$/)
   const kind = kindMatch?.[1]
-  return (kind && Object.hasOwn(GREET_PAUSE_REASON_LABELS, kind) ? GREET_PAUSE_REASON_LABELS[kind] : '') || raw
+  return (kind && Object.prototype.hasOwnProperty.call(GREET_PAUSE_REASON_LABELS, kind) ? GREET_PAUSE_REASON_LABELS[kind] : '') || raw
 }
 
 export function describeGreetTaskOutcome(task: WorkbenchTask): string {
