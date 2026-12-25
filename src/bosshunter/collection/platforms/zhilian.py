@@ -77,6 +77,8 @@ ZHILIAN_SEARCH_INPUT_SELECTOR = (
 API_SEARCH_URL = "https://fe-api.zhaopin.com/c/i/sou"
 API_PAGE_SIZE = 20
 API_FETCH_TIMEOUT = 25.0
+API_RESPONSE_MAX_CHARS = 2 * 1024 * 1024
+API_MAX_RESULTS = API_PAGE_SIZE * 3
 
 API_RATE_MAX_PER_MIN = 30
 API_RATE_GAP_MIN = 2.0
@@ -321,11 +323,38 @@ JS_FETCH_API_PAGE = r"""
             headers: { 'Accept': 'application/json, text/plain, */*' },
             credentials: 'include'
         });
-        var text = await resp.text();
+        var MAX_BODY_BYTES = 2 * 1024 * 1024;
+        var text = '';
+        var truncated = false;
+        if (resp.body && resp.body.getReader) {
+            var reader = resp.body.getReader();
+            var decoder = new TextDecoder();
+            var total = 0;
+            while (true) {
+                var part = await reader.read();
+                if (part.done) break;
+                total += part.value.byteLength;
+                text += decoder.decode(part.value, {stream: true});
+                if (total > MAX_BODY_BYTES) {
+                    truncated = true;
+                    text = text.slice(0, MAX_BODY_BYTES);
+                    try { await reader.cancel(); } catch (e) {}
+                    break;
+                }
+            }
+            if (!truncated) text += decoder.decode();
+        } else {
+            text = await resp.text();
+            if (text.length > MAX_BODY_BYTES) {
+                truncated = true;
+                text = text.slice(0, MAX_BODY_BYTES);
+            }
+        }
         return JSON.stringify({
             http_status: resp.status,
             content_type: (resp.headers.get('content-type') || ''),
-            body: text
+            body: text,
+            truncated: truncated
         });
     } catch (e) {
         return JSON.stringify({ error: String(e) });
@@ -391,6 +420,10 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
         return {"ok": False, "level": 3, "signal": "http_error",
                 "note": f"HTTP {http_status}", "jobs": [], "total": 0}
 
+    if body and len(body) > API_RESPONSE_MAX_CHARS:
+        return {"ok": False, "level": 1, "signal": "parse_error",
+                "note": f"响应过大（{len(body)} chars），已拒绝解析", "jobs": [], "total": 0}
+
     stripped = (body or "").strip()
     if not stripped.startswith("{") and not stripped.startswith("["):
         hint = ""
@@ -407,6 +440,9 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
     except (json.JSONDecodeError, TypeError):
         return {"ok": False, "level": 1, "signal": "parse_error",
                 "note": "JSON 解析失败", "jobs": [], "total": 0}
+    if not isinstance(data, dict):
+        return {"ok": False, "level": 1, "signal": "parse_error",
+                "note": "JSON 顶层不是对象", "jobs": [], "total": 0}
 
     code = str(data.get("code", data.get("apiCode", "200")))
     message = str(data.get("message") or data.get("msg") or "")
@@ -416,6 +452,7 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
     results = data_block.get("results")
     if not isinstance(results, list):
         results = []
+    results = results[:API_MAX_RESULTS]
     total = data_block.get("numTotal") or data_block.get("numFound") or len(results)
 
     if code != "200":
@@ -1017,7 +1054,7 @@ class ZhilianCollector:
                     alive_js = (
                         JS_FETCH_API_PAGE
                         .replace("__KW__", quote(keyword))
-                        .replace("__CITY_ID__", code or "530")
+                        .replace("__CITY_ID__", quote(code or "530"))
                         .replace("__START__", "0")
                     )
                     alive = self._evaluate_with_timeout(candidate_target, alive_js, 8)
@@ -1038,7 +1075,7 @@ class ZhilianCollector:
         js = (
             JS_FETCH_API_PAGE
             .replace("__KW__", kw_encoded)
-            .replace("__CITY_ID__", city_id)
+            .replace("__CITY_ID__", quote(city_id))
             .replace("__START__", str(start))
         )
         raw = self._evaluate_with_timeout(host_target, js, API_FETCH_TIMEOUT)
@@ -1049,6 +1086,9 @@ class ZhilianCollector:
         if not isinstance(wrapper, dict) or "error" in wrapper:
             return {"ok": False, "level": 3, "signal": "fetch_error",
                     "note": f"API fetch 执行出错: {str(wrapper)[:120]}", "jobs": [], "total": 0}
+        if wrapper.get("truncated"):
+            return {"ok": False, "level": 1, "signal": "parse_error",
+                    "note": "响应超过大小上限，已截断并拒绝解析", "jobs": [], "total": 0}
         return _analyze_api_response(
             int(wrapper.get("http_status") or 0),
             str(wrapper.get("content_type") or ""),

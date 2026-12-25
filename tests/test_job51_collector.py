@@ -7,7 +7,10 @@ from bosshunter.collection.base import CollectionBlockedError, CollectorHooks
 from bosshunter.collection.models import JobCandidate, PlatformCollectionRequest
 from bosshunter.collection.orchestrator import normalize_collection_options
 from bosshunter.collection.platforms.job51 import (
+    API_MAX_RESULTS,
     API_PAGE_SIZE,
+    API_RESPONSE_MAX_CHARS,
+    JS_FETCH_API_PAGE,
     HARD_MAX_PAGES,
     Job51Browser,
     Job51Collector,
@@ -1103,3 +1106,63 @@ class Job51ResumeTTLAndStitchGapTests(TestCase):
                 allow_internship=False, salary_min=15, salary_max=20,
             )
         self.assertIn(2, fetched_pages)
+
+
+class Job51ApiResponseCapTests(TestCase):
+    """API-fetch 响应大小/条数上限、非 dict JSON 与非字符串字段降级。"""
+
+    def test_non_dict_json_is_parse_error_not_crash(self):
+        r = _analyze_api_response(200, "application/json", "[1, 2, 3]")
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["level"], 1)
+        self.assertEqual(r["signal"], "parse_error")
+        # Scalar JSON never reaches json.loads: existing non_json degrade, no crash.
+        for body in ('"text"', "123"):
+            r = _analyze_api_response(200, "application/json", body)
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["signal"], "non_json")
+
+    def test_oversized_body_is_parse_error(self):
+        body = '{"status":1,"pad":"' + "x" * API_RESPONSE_MAX_CHARS + '"}'
+        r = _analyze_api_response(200, "application/json", body)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["signal"], "parse_error")
+        self.assertEqual(r["jobs"], [])
+
+    def test_items_are_capped(self):
+        items = [{"jobId": str(i), "jobName": "工程师"} for i in range(500)]
+        r = _analyze_api_response(200, "application/json", _ok_body(items, total=500))
+        self.assertTrue(r["ok"])
+        self.assertEqual(len(r["jobs"]), API_MAX_RESULTS)
+        self.assertEqual(r["total"], 500)
+
+    def test_js_streams_with_byte_cap(self):
+        self.assertIn("getReader", JS_FETCH_API_PAGE)
+        self.assertIn("MAX_BODY_BYTES = 2 * 1024 * 1024", JS_FETCH_API_PAGE)
+        self.assertIn("truncated", JS_FETCH_API_PAGE)
+
+    def test_non_string_fields_do_not_crash(self):
+        candidate = Job51Collector._item_to_candidate(
+            {
+                "jobId": 123,
+                "jobName": 456,
+                "fullCompanyName": 789,
+                "provideSalaryString": 10000,
+                "workYearString": 3,
+                "degreeString": None,
+                "jobDescribe": ["职责"],
+                "hrName": 1,
+                "jobHref": 42,
+            },
+            "上海",
+            "020000",
+            "工程师",
+        )
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate.source_job_id, "123")
+        self.assertEqual(candidate.title, "456")
+        self.assertEqual(candidate.company, "789")
+
+    def test_non_dict_item_returns_none(self):
+        self.assertIsNone(Job51Collector._item_to_candidate("not_a_dict", "上海", "020000", "kw"))
+        self.assertIsNone(Job51Collector._item_to_candidate(None, "上海", "020000", "kw"))

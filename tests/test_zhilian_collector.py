@@ -7,7 +7,10 @@ from unittest.mock import patch
 from bosshunter.collection.base import CollectionBlockedError, CollectionError, CollectorHooks
 from bosshunter.collection.models import PlatformCollectionRequest
 from bosshunter.collection.platforms.zhilian import (
+    API_MAX_RESULTS,
+    API_RESPONSE_MAX_CHARS,
     JD_CLASSES,
+    JS_FETCH_API_PAGE,
     JS_EXTRACT_DETAIL,
     JS_EXTRACT_LIST,
     ZhilianBrowser,
@@ -1287,3 +1290,38 @@ class ZhilianSplitPaneAndTTLRegressionTests(TestCase):
                 mark_done.assert_not_called()
             finally:
                 conn.close()
+
+
+class ZhilianApiResponseCapTests(TestCase):
+    """API-fetch 响应大小/条数上限与非 dict JSON 降级。"""
+
+    def test_non_dict_json_is_parse_error_not_crash(self):
+        r = _analyze_api_response(200, "application/json", "[1, 2, 3]")
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["level"], 1)
+        self.assertEqual(r["signal"], "parse_error")
+        # Scalar JSON never reaches json.loads: existing non_json degrade, no crash.
+        for body in ('"text"', "123"):
+            r = _analyze_api_response(200, "application/json", body)
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["signal"], "non_json")
+
+    def test_oversized_body_is_parse_error(self):
+        body = '{"code":200,"pad":"' + "x" * API_RESPONSE_MAX_CHARS + '"}'
+        r = _analyze_api_response(200, "application/json", body)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["signal"], "parse_error")
+        self.assertEqual(r["jobs"], [])
+
+    def test_results_are_capped(self):
+        body = _api_body(results=[_api_item() for _ in range(500)], num_total=500)
+        r = _analyze_api_response(200, "application/json", body)
+        self.assertTrue(r["ok"])
+        self.assertEqual(len(r["jobs"]), API_MAX_RESULTS)
+        self.assertEqual(r["total"], 500)
+
+    def test_js_streams_with_byte_cap(self):
+        self.assertIn("getReader", JS_FETCH_API_PAGE)
+        self.assertIn("MAX_BODY_BYTES = 2 * 1024 * 1024", JS_FETCH_API_PAGE)
+        self.assertIn("truncated", JS_FETCH_API_PAGE)
+        self.assertNotIn("var text = await resp.text();\n        return", JS_FETCH_API_PAGE)
