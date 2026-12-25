@@ -704,6 +704,10 @@ def get_score_trace(conn: sqlite3.Connection, job_id: str) -> tuple[bool, dict[s
 
 def update_job_greeting(conn: sqlite3.Connection, job_id: str, greeting: str) -> None:
     """Update job greeting message."""
+    if len(greeting) > 300:
+        # Same cap as select_greeting below; this writer used to skip it,
+        # letting the CLI confirm-edit path store overlong greetings.
+        raise ValueError("招呼语不能超过300字")
     conn.execute(
         "UPDATE jobs SET greeting = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL",
         (greeting, job_id)
