@@ -37,6 +37,7 @@ class WindowsLauncherTests(unittest.TestCase):
 		self.assertIn("start_bosshunter.ps1", text)
 		self.assertIn('GetFolderPath("Desktop")', text)
 		self.assertIn("-WindowStyle Hidden", text)
+		self.assertIn("pwsh.exe", text)
 		self.assertNotIn("C:\\Users\\123", text)
 
 	def test_skip_chrome_guards_chrome_discovery(self):
