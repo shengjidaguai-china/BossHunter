@@ -17,6 +17,7 @@ from bosshunter.ai.credentials import (
 	get_ai_api_key,
 	get_ai_base_url,
 	get_ai_base_url_source,
+	get_ai_extra_headers,
 	get_ai_key_source,
 	get_ai_provider,
 	get_ai_service,
@@ -185,9 +186,14 @@ def _check_ai_connection(config: dict, required: bool) -> list[dict[str, str]]:
 			)
 		]
 
+	# Gateways that require non-secret routing headers (e.g. x-opencode-session)
+	# reject /models without them, while actual AI calls already send them.
+	# Auth headers are written last so config can never shadow real credentials.
 	if provider == "openai_compatible":
 		models_url = f"{base_url.rstrip('/')}/models"
-		headers = {"Authorization": f"Bearer {credential}"} if credential else {}
+		headers = dict(get_ai_extra_headers(config))
+		if credential:
+			headers["Authorization"] = f"Bearer {credential}"
 	else:
 		root = base_url.rstrip('/') if base_url else "https://api.anthropic.com"
 		models_url = f"{root}/models" if root.endswith('/v1') else f"{root}/v1/models"
@@ -196,12 +202,12 @@ def _check_ai_connection(config: dict, required: bool) -> list[dict[str, str]]:
 			auth_token = ai_cfg.get("auth_token")
 		else:
 			auth_token = os.environ.get("ANTHROPIC_AUTH_TOKEN")
-		headers = (
-			{"Authorization": f"Bearer {auth_token}"}
-			if auth_token
-			else {"x-api-key": str(credential)}
-		)
+		headers = dict(get_ai_extra_headers(config))
 		headers["anthropic-version"] = "2023-06-01"
+		if auth_token:
+			headers["Authorization"] = f"Bearer {auth_token}"
+		else:
+			headers["x-api-key"] = str(credential)
 
 	try:
 		result = httpx.get(models_url, headers=headers, timeout=8, follow_redirects=False, trust_env=False)
