@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from bosshunter.web.resume_original import (
@@ -68,6 +69,39 @@ class WriteResumeArtifactsTests(unittest.TestCase):
 			self.assertIsNone(result)
 			self.assertEqual(md_path.read_text(encoding="utf-8"), "# new\n")
 			self.assertFalse(companion_pdf_exists(md_path))
+
+
+class WriteResumeArtifactsAtomicityTests(unittest.TestCase):
+	def test_failed_replace_leaves_active_resume_intact(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			md_path = Path(tmp) / "resume.md"
+			pdf_path = Path(tmp) / "resume.pdf"
+			write_resume_artifacts(md_path, b"# old\n", original_pdf_bytes=b"%PDF-old")
+
+			with mock.patch(
+				"bosshunter.web.resume_original.os.replace",
+				side_effect=OSError("simulated crash during swap"),
+			):
+				with self.assertRaises(OSError):
+					write_resume_artifacts(
+						md_path, b"# new\n", original_pdf_bytes=b"%PDF-new"
+					)
+
+			self.assertEqual(md_path.read_bytes(), b"# old\n")
+			self.assertEqual(pdf_path.read_bytes(), b"%PDF-old")
+			self.assertEqual(
+				sorted(path.name for path in Path(tmp).iterdir()),
+				["resume.md", "resume.pdf"],
+			)
+
+	def test_successful_write_leaves_no_temp_files(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			md_path = Path(tmp) / "resume.md"
+			write_resume_artifacts(md_path, b"# md\n", original_pdf_bytes=b"%PDF")
+			self.assertEqual(
+				sorted(path.name for path in Path(tmp).iterdir()),
+				["resume.md", "resume.pdf"],
+			)
 
 
 class RemoveCompanionPdfTests(unittest.TestCase):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 
 
@@ -63,13 +65,53 @@ def write_resume_artifacts(
 	"""
 	markdown_path = Path(markdown_path)
 	markdown_path.parent.mkdir(parents=True, exist_ok=True)
-	markdown_path.write_bytes(markdown_bytes)
-
 	pdf_path = companion_pdf_path(markdown_path)
+
+	# Stage both artifacts beside their targets first, then swap them in with
+	# os.replace. A crash or write failure while staging therefore leaves the
+	# currently active resume untouched instead of truncated in place.
+	staged: list[tuple[Path, Path]] = []
+	try:
+		staged.append((_stage_bytes(markdown_path, markdown_bytes), markdown_path))
+		if original_pdf_bytes is not None:
+			staged.append((_stage_bytes(pdf_path, original_pdf_bytes), pdf_path))
+		for temporary_path, target_path in staged:
+			os.replace(temporary_path, target_path)
+		staged.clear()
+	finally:
+		for temporary_path, _ in staged:
+			try:
+				temporary_path.unlink()
+			except OSError:
+				pass
+
 	if original_pdf_bytes is None:
 		if pdf_path.exists():
 			pdf_path.unlink()
 		return None
-
-	pdf_path.write_bytes(original_pdf_bytes)
 	return pdf_path
+
+
+def _stage_bytes(target_path: Path, data: bytes) -> Path:
+	"""Write ``data`` to a flushed temp file beside ``target_path``."""
+	temporary_path: Path | None = None
+	try:
+		with tempfile.NamedTemporaryFile(
+			"wb",
+			dir=target_path.parent,
+			prefix=f".{target_path.name}.",
+			suffix=".tmp",
+			delete=False,
+		) as handle:
+			temporary_path = Path(handle.name)
+			handle.write(data)
+			handle.flush()
+			os.fsync(handle.fileno())
+		return temporary_path
+	except BaseException:
+		if temporary_path is not None:
+			try:
+				temporary_path.unlink()
+			except OSError:
+				pass
+		raise
