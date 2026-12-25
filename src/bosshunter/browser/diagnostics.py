@@ -8,7 +8,8 @@ from typing import Any
 import httpx
 from rich.console import Console
 
-from bosshunter.browser import evaluate, find_boss_tab, find_zhilian_tab
+from bosshunter.browser import evaluate
+from bosshunter.browser.client import RuntimeClient
 from bosshunter.browser.runtime import check_node_available, ensure_runtime, get_runtime_url, runtime_health, runtime_targets
 
 
@@ -33,7 +34,11 @@ ZHILIAN_PAGE_STATE_SCRIPT = """
 """
 
 
-def inspect_zhilian_page(target: dict[str, Any] | None) -> dict[str, str]:
+def _find_tab(targets: list[dict[str, Any]], host: str) -> dict[str, Any] | None:
+    return next((t for t in targets if isinstance(t, dict) and host in str(t.get("url", ""))), None)
+
+
+def inspect_zhilian_page(target: dict[str, Any] | None, config: dict[str, Any] | None = None) -> dict[str, str]:
     """Inspect only the visible DOM state of an existing Zhilian tab."""
     if not isinstance(target, dict):
         return {"status": "missing", "message": "未发现智联招聘页面"}
@@ -41,7 +46,10 @@ def inspect_zhilian_page(target: dict[str, Any] | None) -> dict[str, str]:
     if not target_id:
         return {"status": "unknown", "message": "智联页面缺少可检查的标签页标识"}
     try:
-        raw = evaluate(target_id, ZHILIAN_PAGE_STATE_SCRIPT, timeout=5)
+        if config is not None:
+            raw = RuntimeClient(config).evaluate(target_id, ZHILIAN_PAGE_STATE_SCRIPT, timeout=5)
+        else:
+            raw = evaluate(target_id, ZHILIAN_PAGE_STATE_SCRIPT, timeout=5)
     except Exception:
         return {"status": "unknown", "message": "智联页面状态检查失败，请重新检查浏览器连接"}
 
@@ -74,9 +82,9 @@ def run_browser_diagnostics(config: dict[str, Any] | None = None) -> dict[str, A
         # so browser product/version information is available to diagnostics.
         health = runtime_health(config) or health
     chrome_ready = isinstance(targets, list)
-    boss_tab = find_boss_tab() if chrome_ready else None
-    zhilian_tab = find_zhilian_tab() if chrome_ready else None
-    zhilian_page = inspect_zhilian_page(zhilian_tab) if zhilian_tab else None
+    boss_tab = _find_tab(targets, "zhipin.com") if chrome_ready else None
+    zhilian_tab = _find_tab(targets, "zhaopin.com") if chrome_ready else None
+    zhilian_page = inspect_zhilian_page(zhilian_tab, config=config) if zhilian_tab else None
     browser_product, browser_name = _browser_identity(health)
 
     errors: list[str] = []
