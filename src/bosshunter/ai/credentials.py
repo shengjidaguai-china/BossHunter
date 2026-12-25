@@ -408,6 +408,46 @@ def get_ai_base_url(config: dict) -> str | None:
             or AI_SERVICE_PRESETS[service]["base_url"] or None)
 
 
+# Only non-secret routing hints belong here. Credentials stay with the client.
+_RESERVED_HEADERS = frozenset({
+    "authorization", "proxy-authorization", "cookie", "set-cookie", "content-type",
+    "content-length", "host", "x-api-key", "anthropic-version", "transfer-encoding",
+    "connection", "upgrade", "te", "trailer", "proxy-connection", "keep-alive",
+})
+
+
+def get_ai_extra_headers(config: dict) -> dict[str, str]:
+    """Never carry a gateway's identifiers to another provider or URL."""
+    ai = config.get("ai") if isinstance(config, dict) else None
+    if not isinstance(ai, dict):
+        return {}
+    service = get_ai_service(config)
+    endpoint = str(get_ai_base_url(config) or "").strip().rstrip("/")
+    preset = AI_SERVICE_PRESETS[service]
+    if not endpoint or preset["provider"] == "local_cli":
+        return {}
+    sources = []
+    if endpoint == str(preset.get("base_url") or "").rstrip("/"):
+        sources.append(preset.get("required_headers"))
+    scope = ai.get("extra_headers_for")
+    if (isinstance(scope, dict) and scope.get("service") == service
+            and str(scope.get("base_url") or "").strip().rstrip("/") == endpoint):
+        sources.append(ai.get("extra_headers"))
+    headers = {}
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        for name, value in source.items():
+            if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
+                continue
+            key = name.lower()
+            if key in _RESERVED_HEADERS or not isinstance(value, str):
+                continue
+            if value.strip() and value.isascii() and value.isprintable():
+                headers[key] = value.strip()
+    return headers
+
+
 def get_ai_base_url_source(config: dict) -> str | None:
     """Return only the base URL source name, consistent with get_ai_base_url resolution."""
     ai_cfg = config.get("ai", {}) if isinstance(config, dict) else {}
@@ -440,14 +480,19 @@ def list_ai_models(config: dict) -> list[str]:
     if not key and not ai_uses_no_auth(config):
         raise AIRequestError("auth", "请先填写 API Key，再获取模型列表")
 
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    # 认证头最后写入：即便 _RESERVED_HEADERS 过滤被绕过，配置也无法遮蔽真实凭证。
+    extra_headers = get_ai_extra_headers(config)
     if anthropic:
         kwargs = build_anthropic_client_kwargs(config)
-        headers = {"anthropic-version": "2023-06-01"}
+        headers = {**extra_headers, "anthropic-version": "2023-06-01"}
         if kwargs.get("auth_token"):
             headers["Authorization"] = f"Bearer {kwargs['auth_token']}"
         else:
             headers["x-api-key"] = key
+    else:
+        headers = dict(extra_headers)
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
     endpoint = f"{base}/models"
     if anthropic and not base.endswith("/v1"):
         endpoint = f"{base}/v1/models"
@@ -503,6 +548,10 @@ def build_anthropic_client_kwargs(config: dict) -> dict:
     base_url = get_ai_base_url(config)
     if base_url:
         kwargs["base_url"] = base_url
+
+    extra_headers = get_ai_extra_headers(config)
+    if extra_headers:
+        kwargs["default_headers"] = extra_headers
 
     if _ambient_proxy_vars():
         kwargs["http_client"] = httpx.Client(trust_env=False)
@@ -667,7 +716,11 @@ def call_openai_compatible_text(
         try:
             response = httpx.post(
                 f"{base_url.rstrip('/')}/chat/completions",
-                headers={"Content-Type": "application/json", **({"Authorization": f"Bearer {api_key}"} if api_key else {})},
+                headers={
+                    "Content-Type": "application/json",
+                    **get_ai_extra_headers(config),
+                    **({"Authorization": f"Bearer {api_key}"} if api_key else {}),
+                },
                 json=payload,
                 timeout=request_timeout,
                 trust_env=False,
@@ -694,13 +747,28 @@ def call_openai_compatible_text(
                     _THINKING_REJECTED_CACHE.add(thinking_cache_key)
             return value
 
-        payload_data = response.json()
-        choices = payload_data.get("choices", []) if isinstance(payload_data, dict) else []
+        # A gateway can answer 200 with an HTML error page or a malformed
+        # payload; surface that as a typed AI error instead of leaking a raw
+        # JSONDecodeError/KeyError that aborts the whole calling batch.
+        try:
+            payload_data = response.json()
+        except ValueError:
+            raise AIRequestError(
+                "invalid_response", "AI 接口未返回有效的 JSON，请检查 Base URL 或服务状态"
+            ) from None
+        if not isinstance(payload_data, dict):
+            raise AIRequestError(
+                "invalid_response", "AI 接口返回的数据格式不正确，请检查 Base URL 或服务状态"
+            )
+        choices = payload_data.get("choices", [])
+        if not isinstance(choices, list):
+            raise AIRequestError(
+                "invalid_response", "AI 接口返回的数据格式不正确，请检查 Base URL 或服务状态"
+            )
         if not choices:
-            if isinstance(payload_data, dict):
-                direct_text = _extract_text_content(payload_data.get("output_text"))
-                if direct_text:
-                    return accept_text(direct_text)
+            direct_text = _extract_text_content(payload_data.get("output_text"))
+            if direct_text:
+                return accept_text(direct_text)
             continue
         choice = choices[0] if isinstance(choices[0], dict) else {}
         if choice.get("finish_reason") in {"length", "max_tokens"}:
