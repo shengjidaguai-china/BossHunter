@@ -338,7 +338,10 @@ def _merge_config_post(existing: dict, posted: dict) -> dict:
 	the credentials file. When the POST carries an ``ai`` section, credential
 	fields follow the sanitized POST exactly: _sanitize_config_for_write has
 	already preserved blank/masked secrets and dropped explicitly cleared
-	ones, so the stored values must not be merged back in.
+	ones, so the stored values must not be merged back in. When the POST
+	switches ``ai.service``, ``base_url``/``model`` likewise follow the POST
+	exactly (absent means cleared back to the new service's defaults), so a
+	new key is never sent to the previous service's endpoint or model.
 	"""
 	merged = deepcopy(existing)
 	merged.pop("_local_ai_config_path", None)
@@ -352,7 +355,11 @@ def _merge_config_post(existing: dict, posted: dict) -> dict:
 
 	merge(merged, posted)
 	if isinstance(posted.get("ai"), dict) and isinstance(merged.get("ai"), dict):
-		for field in ("api_key", "auth_token", "local_cli_grant"):
+		existing_ai = existing.get("ai") if isinstance(existing.get("ai"), dict) else {}
+		fields = ["api_key", "auth_token", "local_cli_grant"]
+		if "service" in posted["ai"] and posted["ai"]["service"] != existing_ai.get("service"):
+			fields += ["base_url", "model"]
+		for field in fields:
 			if field in posted["ai"]:
 				merged["ai"][field] = deepcopy(posted["ai"][field])
 			else:

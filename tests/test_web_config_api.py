@@ -276,5 +276,40 @@ class WebConfigApiTests(unittest.TestCase):
 		self.assertNotIn("auth_token", merged["ai"])
 		self.assertEqual(merged["profile"]["salary_min"], 8)
 
+	def test_merge_config_post_service_switch_drops_stale_base_url_and_model(self):
+		existing = {
+			"ai": {
+				"service": "custom",
+				"base_url": "https://old.example/v1",
+				"model": "old-model",
+				"api_key": "old-key",
+			},
+			"profile": {"salary_min": 8},
+		}
+		# Switching service without base_url/model must not keep the old
+		# endpoint/model: a new key would otherwise be sent there.
+		merged = server._merge_config_post(
+			existing, {"ai": {"service": "deepseek", "api_key": "new-key"}}
+		)
+		self.assertEqual(merged["ai"]["service"], "deepseek")
+		self.assertNotIn("base_url", merged["ai"])
+		self.assertNotIn("model", merged["ai"])
+		self.assertEqual(merged["ai"]["api_key"], "new-key")
+		self.assertEqual(merged["profile"]["salary_min"], 8)
+		# Explicitly posted base_url/model on a switch win as-is.
+		merged = server._merge_config_post(
+			existing,
+			{"ai": {"service": "deepseek", "base_url": "https://api.deepseek.com", "model": "deepseek-chat"}},
+		)
+		self.assertEqual(merged["ai"]["base_url"], "https://api.deepseek.com")
+		self.assertEqual(merged["ai"]["model"], "deepseek-chat")
+		# Same service (or no ai section): partial posts keep stored values.
+		merged = server._merge_config_post(existing, {"ai": {"service": "custom"}})
+		self.assertEqual(merged["ai"]["base_url"], "https://old.example/v1")
+		self.assertEqual(merged["ai"]["model"], "old-model")
+		merged = server._merge_config_post(existing, {"throttle": {"send_windows": ["10:00-12:00"]}})
+		self.assertEqual(merged["ai"]["base_url"], "https://old.example/v1")
+		self.assertEqual(merged["ai"]["model"], "old-model")
+
 if __name__ == "__main__":
 	unittest.main()
