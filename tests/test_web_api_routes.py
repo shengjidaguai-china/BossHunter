@@ -5057,5 +5057,41 @@ class WebApiRouteTests(unittest.TestCase):
                     db.close()
 
 
+    def test_non_object_json_body_returns_400_not_500(self):
+        routes = [
+            ("/api/workbench/deliver", "POST"),
+            ("/api/workbench/reject", "POST"),
+            ("/api/workbench/greetings", "POST"),
+            ("/api/jobs/job-1/greeting", "POST"),
+            ("/api/jobs/job-1/greeting-selection", "POST"),
+            ("/api/jobs/job-1/outreach-resume", "PUT"),
+            ("/api/jobs/job-1/outreach-resume/review", "POST"),
+            ("/api/history/history-1/reply", "POST"),
+            ("/api/config/cities/lookup", "POST"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+            for path, method in routes:
+                for body in ([1, 2], "text", 123):
+                    with self.subTest(path=path, body=body):
+                        status, _, payload = self._request(path, method, body)
+                        self.assertTrue(status.startswith("400"), payload)
+                        self.assertEqual(json.loads(payload)["error"], "请求体必须是对象")
+
+    def test_string_or_scalar_job_ids_returns_400_not_char_split(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+            for path in ("/api/workbench/deliver", "/api/workbench/reject", "/api/workbench/greetings"):
+                for job_ids in ("abc", 123, {"id": "job-1"}):
+                    with self.subTest(path=path, job_ids=job_ids):
+                        status, _, payload = self._request(path, "POST", {"job_ids": job_ids})
+                        self.assertTrue(status.startswith("400"), payload)
+                        self.assertEqual(json.loads(payload)["error"], "岗位 ID 必须是数组")
+            # A proper list still reaches the existing empty-selection check.
+            status, _, payload = self._request("/api/workbench/deliver", "POST", {"job_ids": []})
+            self.assertTrue(status.startswith("400"), payload)
+            self.assertEqual(json.loads(payload)["error"], "请选择要投递的岗位")
+
+
 if __name__ == "__main__":
     unittest.main()

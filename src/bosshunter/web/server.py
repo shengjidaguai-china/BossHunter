@@ -240,6 +240,29 @@ def _json_response(data, status_code=200):
 	return json.dumps(data, ensure_ascii=False, default=str)
 
 
+def _request_body_object() -> dict | None:
+	"""Return the JSON request body when it is an object, else None.
+
+	Routes that read fields with ``body.get(...)`` must reject array/string/
+	number bodies with 400 instead of raising AttributeError (500), matching
+	the routes that already guard with ``isinstance(body, dict)``.
+	"""
+	body = request.json or {}
+	return body if isinstance(body, dict) else None
+
+
+def _request_job_ids(body: dict) -> list[str] | None:
+	"""Return string job ids from the body, or None when job_ids is not a list.
+
+	A bare string must not be iterated character by character into fake ids,
+	and a non-iterable value must not raise TypeError (500).
+	"""
+	raw = body.get("job_ids", [])
+	if not isinstance(raw, list):
+		return None
+	return [str(job_id) for job_id in raw if str(job_id)]
+
+
 def _serialize_history_items(items):
 	"""Expose structured history details while retaining the legacy detail field."""
 	serialized = []
@@ -1967,8 +1990,12 @@ def api_workbench_task_stop(task_id):
 @app.route("/api/workbench/deliver", method="POST")
 def api_workbench_deliver():
 	try:
-		body = request.json or {}
-		job_ids = [str(job_id) for job_id in body.get("job_ids", []) if str(job_id)]
+		body = _request_body_object()
+		if body is None:
+			return _json_response({"error": "请求体必须是对象"}, 400)
+		job_ids = _request_job_ids(body)
+		if job_ids is None:
+			return _json_response({"error": "岗位 ID 必须是数组"}, 400)
 		if not job_ids:
 			return _json_response({"error": "请选择要投递的岗位"}, 400)
 		direct_send = bool(body.get("direct_send"))
@@ -2147,8 +2174,12 @@ def api_workbench_deliver():
 @app.route("/api/workbench/reject", method="POST")
 def api_workbench_reject():
 	try:
-		body = request.json or {}
-		job_ids = [str(job_id) for job_id in body.get("job_ids", []) if str(job_id)]
+		body = _request_body_object()
+		if body is None:
+			return _json_response({"error": "请求体必须是对象"}, 400)
+		job_ids = _request_job_ids(body)
+		if job_ids is None:
+			return _json_response({"error": "岗位 ID 必须是数组"}, 400)
 		if not job_ids:
 			return _json_response({"error": "请选择要放弃的岗位"}, 400)
 
@@ -2190,8 +2221,12 @@ def api_workbench_reject():
 def api_workbench_generate_greetings():
 	"""Start a background task that generates greetings for selected jobs without sending them."""
 	try:
-		body = request.json or {}
-		job_ids = [str(job_id) for job_id in body.get("job_ids", []) if str(job_id)]
+		body = _request_body_object()
+		if body is None:
+			return _json_response({"error": "请求体必须是对象"}, 400)
+		job_ids = _request_job_ids(body)
+		if job_ids is None:
+			return _json_response({"error": "岗位 ID 必须是数组"}, 400)
 		if not job_ids:
 			return _json_response({"error": "请选择要生成招呼语的岗位"}, 400)
 		from bosshunter.ai.greeter import greeting_config_error
@@ -2251,7 +2286,9 @@ def _greeting_edit_blocked_response(job_id):
 def api_job_update_greeting(job_id):
 	"""Update the greeting text for a single job."""
 	try:
-		body = request.json or {}
+		body = _request_body_object()
+		if body is None:
+			return _json_response({"error": "请求体必须是对象"}, 400)
 		greeting = str(body.get("greeting") or "").strip()
 		if not greeting:
 			return _json_response({"error": "招呼语不能为空"}, 400)
@@ -2305,7 +2342,9 @@ def api_job_detail(job_id):
 
 @app.route("/api/jobs/<job_id>/greeting-selection", method="POST")
 def api_job_greeting_selection(job_id):
-	body = request.json or {}
+	body = _request_body_object()
+	if body is None:
+		return _json_response({"error": "请求体必须是对象"}, 400)
 	db = _get_web_db()
 	try:
 		with job_mutation_lock, greeting_activity.claim(job_id, "editing") as acquired:
@@ -2410,7 +2449,9 @@ def api_job_outreach_resume(job_id):
 
 @app.route("/api/jobs/<job_id>/outreach-resume", method="PUT")
 def api_job_outreach_resume_save(job_id):
-	body = request.json or {}
+	body = _request_body_object()
+	if body is None:
+		return _json_response({"error": "请求体必须是对象"}, 400)
 	markdown_text = str(body.get("markdown") or "")
 	if len(markdown_text) > 30000:
 		return _json_response({"error": "图片简历内容过长"}, 400)
@@ -2435,7 +2476,9 @@ def api_job_outreach_resume_save(job_id):
 
 @app.route("/api/jobs/<job_id>/outreach-resume/review", method="POST")
 def api_job_outreach_resume_review(job_id):
-	body = request.json or {}
+	body = _request_body_object()
+	if body is None:
+		return _json_response({"error": "请求体必须是对象"}, 400)
 	if body.get("confirmed") is not True:
 		return _json_response({"error": "确认图片简历需要 confirmed=true"}, 400)
 	db = _get_web_db()
@@ -2494,7 +2537,9 @@ def api_history_reply(history_id):
 def _api_history_reply_locked(history_id):
 	db = _get_web_db()
 	try:
-		body = request.json or {}
+		body = _request_body_object()
+		if body is None:
+			return _json_response({"error": "请求体必须是对象"}, 400)
 		message = str(body.get("message", "")).strip()
 		if not message:
 			return _json_response({"error": "回复内容不能为空"}, 400)
@@ -3189,7 +3234,9 @@ def api_cities():
 @app.route("/api/config/cities/lookup", method="POST")
 def api_city_lookup():
 	try:
-		body = request.json or {}
+		body = _request_body_object()
+		if body is None:
+			return _json_response({"error": "请求体必须是对象"}, 400)
 		city = str(body.get("city") or "").strip()
 		city_code = get_city_map(BASE_DIR).get(city)
 		if city_code:
