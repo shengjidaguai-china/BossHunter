@@ -752,6 +752,13 @@ class BossEdgeCaseTests(TestCase):
         self.assertEqual(_positive_int(-5, 60), 1)
         self.assertEqual(_positive_int(10, 60), 10)
 
+    def test_positive_int_nonfinite_returns_default(self):
+        # Hand-edited YAML .inf used to raise OverflowError from int().
+        from bosshunter.collection.platforms.boss import _positive_int
+        for bad in (float("inf"), float("-inf"), float("nan")):
+            with self.subTest(bad=bad):
+                self.assertEqual(_positive_int(bad, 60), 60)
+
     def test_bounded_float_invalid_returns_default(self):
         from bosshunter.collection.platforms.boss import _bounded_float
         self.assertEqual(_bounded_float("abc", 1.5, 1.0, 5.0), 1.5)
@@ -759,6 +766,13 @@ class BossEdgeCaseTests(TestCase):
         self.assertEqual(_bounded_float(0.5, 1.5, 1.0, 5.0), 1.0)
         self.assertEqual(_bounded_float(10.0, 1.5, 1.0, 5.0), 5.0)
         self.assertEqual(_bounded_float(2.0, 1.5, 1.0, 5.0), 2.0)
+
+    def test_bounded_float_nonfinite_returns_default(self):
+        # NaN used to pass through min/max clamping into PageThrottle.
+        from bosshunter.collection.platforms.boss import _bounded_float
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(bad=bad):
+                self.assertEqual(_bounded_float(bad, 1.5, 1.0, 5.0), 1.5)
 
     def test_list_candidate_non_dict_returns_none(self):
         self.assertIsNone(BossCollector._list_candidate("not dict", "北京", "101010100", "AI"))

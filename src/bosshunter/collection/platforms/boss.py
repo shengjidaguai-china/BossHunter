@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import random
 import re
 import time
@@ -371,15 +372,21 @@ def _wait_or_stop(stop_event, seconds: float, sleep: Callable[[float], None] = t
 def _positive_int(value: object, default: int) -> int:
     try:
         return max(int(value), 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # int(float('inf')) raises OverflowError; a hand-edited .inf/.nan in
+        # config must fall back to the default, not crash collection.
         return default
 
 
 def _bounded_float(value: object, default: float, minimum: float, maximum: float) -> float:
     try:
-        return min(max(float(value), minimum), maximum)
-    except (TypeError, ValueError):
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError):
         return default
+    if not math.isfinite(parsed):
+        # NaN would slip through min/max clamping into PageThrottle delays.
+        return default
+    return min(max(parsed, minimum), maximum)
 
 
 @dataclass

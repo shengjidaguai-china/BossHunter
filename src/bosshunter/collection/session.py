@@ -24,6 +24,15 @@ QUOTA_REASONS = {"daily_search_page_limit", "daily_detail_page_limit", "daily_pl
 ROUND_REASONS = {"search_exhausted", "no_new_jobs", "search_page_not_advanced", "repeated_search_page", "low_yield", "no_jobs_for_search"}
 
 
+def _positive_int(value: object, default: int) -> int:
+    try:
+        return max(int(value), 1)
+    except (TypeError, ValueError, OverflowError):
+        # Same fallback as the collector/guard limits: a hand-edited
+        # .inf/.nan must use the default, not crash the quota probe.
+        return default
+
+
 def normalize_session_options(value) -> dict:
     if not isinstance(value, dict) or set(value) - (set(SESSION_DEFAULTS) | {"end_at"}):
         raise ValueError("持续采集参数无效")
@@ -136,10 +145,12 @@ class CollectionSession:
         conn = get_db(self.db_path)
         try:
             limits = self.config.get("collection", {})
+            limits = limits if isinstance(limits, dict) else {}
             safety = self.config.get("safety", {})
-            return (count_platform_access_today(conn, platform="boss") < int(safety.get("daily_platform_page_limit", 1100))
-                    and count_platform_access_today(conn, platform="boss", stage="collection", action="search_page") < int(limits.get("daily_search_page_limit", 60))
-                    and count_platform_access_today(conn, platform="boss", stage="collection", action="detail_page") < int(limits.get("daily_detail_page_limit", 900)))
+            safety = safety if isinstance(safety, dict) else {}
+            return (count_platform_access_today(conn, platform="boss") < _positive_int(safety.get("daily_platform_page_limit", 1100), 1100)
+                    and count_platform_access_today(conn, platform="boss", stage="collection", action="search_page") < _positive_int(limits.get("daily_search_page_limit", 60), 60)
+                    and count_platform_access_today(conn, platform="boss", stage="collection", action="detail_page") < _positive_int(limits.get("daily_detail_page_limit", 900), 900))
         finally:
             conn.close()
 
