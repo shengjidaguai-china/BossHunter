@@ -35,7 +35,7 @@ from bosshunter.db import (
 )
 from bosshunter.throttle import SendWindowChecker
 from bosshunter.web import server
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 
 from bosshunter.scoring_run_store import create_scoring_run, get_scoring_run, update_scoring_run
 from bosshunter.collection_run_store import create_collection_run, update_collection_run
@@ -269,6 +269,151 @@ class WebApiRouteTests(unittest.TestCase):
             self.assertFalse(profile["ai_greeting_enabled"])
             self.assertEqual(profile["fixed_greeting"], "您好，我想了解这个岗位。")
             self.assertEqual(profile["greeting_preference"], "不要问问题")
+
+    def _run_behind_gated_config_save(self, first_payload, second_request):
+        """Run a config save paused after sanitize, then a second request.
+
+        The gate sits in validate_config_send_windows, i.e. after the first
+        save sanitized against the saved config but before it writes. On the
+        old code the second request completes in between and the first save
+        then writes its stale snapshot back; with the config lock the second
+        request waits and applies on top of the first save.
+        """
+        entered, release, second_done = Event(), Event(), Event()
+        results = {}
+        calls = []
+        calls_lock = Lock()
+        real_validate = server.validate_config_send_windows
+
+        def gated_validate(data):
+            with calls_lock:
+                calls.append(1)
+                first = len(calls) == 1
+            if first:
+                entered.set()
+                release.wait(10)
+            return real_validate(data)
+
+        def run_first():
+            results["first"] = self._request("/api/config", "POST", first_payload)
+
+        def run_second():
+            try:
+                results["second"] = second_request()
+            finally:
+                second_done.set()
+
+        with patch.object(server, "validate_config_send_windows", gated_validate):
+            first_thread = Thread(target=run_first)
+            first_thread.start()
+            self.assertTrue(entered.wait(10), "first config save never reached validation")
+            second_thread = Thread(target=run_second)
+            second_thread.start()
+            # Give the second request its chance to interleave (old code) or
+            # block on the config lock (fixed code), then let the first save go.
+            second_done.wait(1)
+            release.set()
+            first_thread.join(10)
+            second_thread.join(10)
+        self.assertFalse(first_thread.is_alive())
+        self.assertFalse(second_thread.is_alive())
+        for name in ("first", "second"):
+            status, _, body = results[name]
+            self.assertTrue(status.startswith("200"), f"{name}: {body}")
+        return results
+
+    def test_concurrent_config_saves_do_not_roll_back_new_api_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+            server._write_config({"ai": {"service": "custom", "provider": "openai_compatible",
+                                         "base_url": "https://saved.example/v1",
+                                         "api_key": "old-secret", "model": "old-model"}})
+            # Tab A saves with a blank key (keep saved) and is paused after
+            # sanitize; tab B then saves a new key. A's stale snapshot must
+            # not roll B's key back.
+            self._run_behind_gated_config_save(
+                {"ai": {"service": "custom", "provider": "openai_compatible",
+                        "base_url": "https://saved.example/v1", "api_key": "", "model": "a-model"}},
+                lambda: self._request("/api/config", "POST",
+                                      {"ai": {"service": "custom", "provider": "openai_compatible",
+                                              "base_url": "https://saved.example/v1",
+                                              "api_key": "new-secret", "model": "b-model"}}),
+            )
+            saved = server.load_config(server.CONFIG_PATH)["ai"]
+            self.assertEqual(saved["api_key"], "new-secret")
+            self.assertEqual(saved["model"], "b-model")
+
+    def test_agent_apply_waits_for_config_save_and_keeps_new_api_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+            server._write_config({"ai": {"service": "custom", "provider": "openai_compatible",
+                                         "base_url": "https://saved.example/v1",
+                                         "api_key": "old-secret", "model": "old-model"}})
+            self._run_behind_gated_config_save(
+                {"ai": {"service": "custom", "provider": "openai_compatible",
+                        "base_url": "https://saved.example/v1",
+                        "api_key": "new-secret", "model": "new-model"}},
+                lambda: self._request("/api/agent/config/apply", "POST",
+                                      {"preferences": {"cities": ["杭州"]}, "confirm": True}),
+            )
+            saved = server.load_config(server.CONFIG_PATH)
+            self.assertEqual(saved["ai"]["api_key"], "new-secret")
+            self.assertEqual(saved["profile"]["target_cities"], ["杭州"])
+
+    def test_resume_delete_waits_for_config_save_and_keeps_new_api_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            server.set_base_dir(base_dir)
+            resume_path = base_dir / "data" / "resumes" / "resume.md"
+            resume_path.parent.mkdir(parents=True, exist_ok=True)
+            resume_path.write_text("# 简历\n", encoding="utf-8")
+            server._write_config({
+                "ai": {"service": "custom", "provider": "openai_compatible",
+                       "base_url": "https://saved.example/v1",
+                       "api_key": "old-secret", "model": "old-model"},
+                "profile": {"resume_path": str(resume_path)},
+            })
+            self._run_behind_gated_config_save(
+                {"ai": {"service": "custom", "provider": "openai_compatible",
+                        "base_url": "https://saved.example/v1",
+                        "api_key": "new-secret", "model": "new-model"},
+                 "profile": {"resume_path": str(resume_path)}},
+                lambda: self._request("/api/resume", method="DELETE"),
+            )
+            saved = server.load_config(server.CONFIG_PATH)
+            self.assertEqual(saved["ai"]["api_key"], "new-secret")
+            self.assertEqual(saved["profile"]["resume_path"], "")
+
+    def test_persist_collection_preferences_applies_onto_latest_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+            server._write_config({
+                "ai": {"api_key": "old-secret"},
+                "collection": {"daily_search_page_limit": 60},
+                "platforms": {"boss": {"enabled": True, "search": {"keywords": ["旧"]}}},
+            })
+            # Snapshot the task was prepared from, before a newer save landed.
+            base_config = server.load_config(server.CONFIG_PATH)
+            base_config["collection"]["default_order"] = ["boss", "zhilian"]
+            base_config["collection"]["auto_score_default"] = True
+            base_config["platforms"]["boss"] = {"enabled": True, "search": {"keywords": ["新"]}}
+            base_config["platforms"]["zhilian"] = {"enabled": False, "search": {"keywords": ["不应覆盖"]}}
+            latest = server.load_config(server.CONFIG_PATH)
+            latest["ai"]["api_key"] = "new-secret"
+            latest["collection"]["daily_search_page_limit"] = 61
+            latest["platforms"]["zhilian"] = {"enabled": True, "search": {"keywords": ["保留"]}}
+            server._write_config(latest)
+
+            server._persist_collection_preferences(base_config, {"boss"})
+
+            saved = server.load_config(server.CONFIG_PATH)
+            self.assertEqual(saved["ai"]["api_key"], "new-secret")
+            self.assertEqual(saved["collection"]["daily_search_page_limit"], 61)
+            self.assertEqual(saved["collection"]["default_order"], ["boss", "zhilian"])
+            self.assertTrue(saved["collection"]["auto_score_default"])
+            self.assertEqual(saved["platforms"]["boss"]["search"]["keywords"], ["新"])
+            self.assertFalse(saved["platforms"]["zhilian"]["enabled"])
+            self.assertEqual(saved["platforms"]["zhilian"]["search"]["keywords"], ["保留"])
 
     def test_model_list_uses_draft_settings_and_preserves_saved_config(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {}, clear=True):

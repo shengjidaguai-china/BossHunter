@@ -140,6 +140,14 @@ mimetypes.add_type("text/css", ".css", strict=True)
 
 app = Bottle()
 _LOCAL_AI_AUTH_LOCK = RLock()
+# Serializes every config read-modify-write in this process (config save,
+# agent preference apply, resume upload/delete, local-AI grant updates and
+# collection-preference persistence at task start). Without it, a request
+# that sanitized against an older snapshot can write that snapshot back and
+# silently roll back a credential saved in between. It is reentrant because
+# _write_config acquires it again. Lock ordering: job_mutation_lock and
+# _LOCAL_AI_AUTH_LOCK are always taken before _CONFIG_LOCK, never after.
+_CONFIG_LOCK = RLock()
 task_runner = WorkbenchTaskRunner()
 job_mutation_lock = Lock()
 greeting_activity = GreetingActivityRegistry()
@@ -315,7 +323,7 @@ def _config_download_payload(config: dict) -> str:
 
 def _write_config(config: dict, *, local_cli_grant_update: bool = False) -> None:
 	"""Persist public settings separately from local AI credentials."""
-	with _LOCAL_AI_AUTH_LOCK:
+	with _CONFIG_LOCK:
 		config = deepcopy(config)
 		if isinstance(config.get("ai"), dict) and not local_cli_grant_update:
 			# Ordinary writes (including stale task/resume snapshots) cannot issue
@@ -328,6 +336,37 @@ def _write_config(config: dict, *, local_cli_grant_update: bool = False) -> None
 				and candidate_grant and candidate_grant == existing.get("local_cli_grant")):
 				ai["local_cli_grant"] = existing["local_cli_grant"]
 		save_config(config, CONFIG_PATH)
+
+
+def _persist_collection_preferences(base_config: dict, selected_platforms) -> None:
+	"""Persist task-start collection preferences onto the latest config.
+
+	base_config is the snapshot the task was prepared from; writing it back
+	wholesale could roll back settings (including a new API key) saved while
+	the task was being prepared. Reload under the config lock and apply only
+	the collection fields this persistence is meant to own.
+	"""
+	with _CONFIG_LOCK:
+		latest = load_config(CONFIG_PATH)
+		collection = latest.get("collection") if isinstance(latest.get("collection"), dict) else {}
+		latest["collection"] = collection
+		base_collection = base_config.get("collection") if isinstance(base_config.get("collection"), dict) else {}
+		for field in ("default_order", "auto_score_default"):
+			if field in base_collection:
+				collection[field] = deepcopy(base_collection[field])
+		platforms = latest.get("platforms") if isinstance(latest.get("platforms"), dict) else {}
+		latest["platforms"] = platforms
+		base_platforms = base_config.get("platforms") if isinstance(base_config.get("platforms"), dict) else {}
+		for platform, platform_config in base_platforms.items():
+			if not isinstance(platform_config, dict):
+				continue
+			target = platforms.get(platform) if isinstance(platforms.get(platform), dict) else {}
+			platforms[platform] = target
+			if "enabled" in platform_config:
+				target["enabled"] = platform_config["enabled"]
+			if platform in selected_platforms and "search" in platform_config:
+				target["search"] = deepcopy(platform_config["search"])
+		_write_config(latest)
 
 
 def _sanitize_config_for_write(data):
@@ -1911,7 +1950,7 @@ def api_workbench_task_start():
 				if platform not in selected_platforms and isinstance(platform_configs.get(platform), dict):
 					platform_configs[platform]["enabled"] = False
 			base_config["platforms"] = platform_configs
-			before_start = lambda: _write_config(base_config)
+			before_start = lambda: _persist_collection_preferences(base_config, selected_platforms)
 		with job_mutation_lock:
 			task = task_runner.start(mode, {**base_config, **extra, "_workbench_live_greeting_settings": True}, before_start=before_start)
 		return _json_response(task)
@@ -2702,34 +2741,38 @@ def api_config_get():
 @app.route("/api/config", method="POST")
 def api_config_post():
 	try:
-		import yaml
 		data = request.json
 		if not data:
 			return _json_response({"error": "Empty body"}, 400)
 		if not isinstance(data, dict):
 			return _json_response({"error": "Config body must be an object"}, 400)
-		try:
-			data = _sanitize_config_for_write(data)
-		except ValueError as exc:
-			return _json_response({"error": str(exc)}, 400)
-		try:
-			validate_config_send_windows(data)
-		except ValueError as exc:
-			return _json_response({"error": str(exc)}, 400)
+		# Sanitize reads the saved config (blank key = keep the saved one), so
+		# sanitize + validate + write must be one critical section: otherwise
+		# two tabs saving concurrently can write back a stale snapshot and
+		# roll back a credential the other tab just saved.
+		with _CONFIG_LOCK:
+			try:
+				data = _sanitize_config_for_write(data)
+			except ValueError as exc:
+				return _json_response({"error": str(exc)}, 400)
+			try:
+				validate_config_send_windows(data)
+			except ValueError as exc:
+				return _json_response({"error": str(exc)}, 400)
 
-		# Basic validation
-		profile = data.get("profile", {})
-		if profile.get("salary_min", 0) > profile.get("salary_max", 0) and profile.get("salary_max", 0) > 0:
-			return _json_response({"error": "salary_min must be <= salary_max"}, 400)
+			# Basic validation
+			profile = data.get("profile", {})
+			if profile.get("salary_min", 0) > profile.get("salary_max", 0) and profile.get("salary_max", 0) > 0:
+				return _json_response({"error": "salary_min must be <= salary_max"}, 400)
 
-		from bosshunter.ai.greeter import greeting_config_error
-		if error := greeting_config_error(data):
-			return _json_response({"error": error}, 400)
+			from bosshunter.ai.greeter import greeting_config_error
+			if error := greeting_config_error(data):
+				return _json_response({"error": error}, 400)
 
-		# Write YAML (backend exclusively owns YAML serialization)
-		_write_config(data)
+			# Write YAML (backend exclusively owns YAML serialization)
+			_write_config(data)
 
-		return _json_response({"success": True, "message": "配置已保存"})
+			return _json_response({"success": True, "message": "配置已保存"})
 	except Exception as e:
 		return _json_response({"error": str(e)}, 500)
 
@@ -2746,11 +2789,16 @@ def api_local_ai_authorize():
 		if not is_local_ai(config):
 			return _json_response({"error": "请先保存本机 AI 工具配置"}, 400)
 		grant = verify_local_ai(config)
-		latest = load_config(CONFIG_PATH)
-		if latest.get("ai") != config.get("ai"):
-			return _json_response({"error": "验证期间 AI 配置已改变，请重新验证"}, 409)
-		latest["ai"]["local_cli_grant"] = grant
-		_write_config(latest, local_cli_grant_update=True)
+		# Verification above deliberately runs without the config lock so a
+		# config save is not blocked behind the CLI check; the compare-and-
+		# write below is the read-modify-write that must be atomic. A save
+		# during verification is still caught by the ai comparison.
+		with _CONFIG_LOCK:
+			latest = load_config(CONFIG_PATH)
+			if latest.get("ai") != config.get("ai"):
+				return _json_response({"error": "验证期间 AI 配置已改变，请重新验证"}, 409)
+			latest["ai"]["local_cli_grant"] = grant
+			_write_config(latest, local_cli_grant_update=True)
 		return _json_response({"success": True, "message": "本机 AI 已验证并授权"})
 	except AIRequestError as exc:
 		return _json_response({"error": exc.user_message, "code": exc.kind}, 400)
@@ -2762,7 +2810,7 @@ def api_local_ai_authorize():
 
 @app.route("/api/config/local-ai/revoke", method="POST")
 def api_local_ai_revoke():
-	with _LOCAL_AI_AUTH_LOCK:
+	with _LOCAL_AI_AUTH_LOCK, _CONFIG_LOCK:
 		config = load_config(CONFIG_PATH)
 		config["ai"].pop("local_cli_grant", None)
 		_write_config(config, local_cli_grant_update=True)
@@ -3099,7 +3147,7 @@ def api_agent_config_preview():
 def api_agent_config_apply():
 	"""Persist a previously previewed preference patch after explicit confirmation."""
 	try:
-		with job_mutation_lock:
+		with job_mutation_lock, _CONFIG_LOCK:
 			active_task_error = _active_task_mutation_error()
 			if active_task_error:
 				return active_task_error
@@ -3471,8 +3519,15 @@ def api_resume_get():
 		canonical = str(info["path"])
 		if Path(canonical).resolve() != configured.resolve():
 			# Point AI/config at Markdown after PDF-only or legacy PDF paths.
-			config.setdefault("profile", {})["resume_path"] = canonical
-			_write_config(config)
+			# Reload under the config lock and only rewrite if the saved path
+			# still points at this file, so a concurrent upload/delete or
+			# config save is not rolled back by this snapshot.
+			with _CONFIG_LOCK:
+				latest = load_config(CONFIG_PATH)
+				latest_path = latest.get("profile", {}).get("resume_path", "")
+				if latest_path and resolve_resume_filesystem_path(latest_path, BASE_DIR) == configured:
+					latest.setdefault("profile", {})["resume_path"] = canonical
+					_write_config(latest)
 		return _json_response(info)
 	except ResumeUploadError as e:
 		return _json_response({"error": str(e)}, 400)
@@ -3517,25 +3572,29 @@ def api_resume_upload():
 		# raw browser filename and apply our own Unicode-safe sanitization.
 		raw_name = upload.raw_filename or upload.filename
 		safe_name, stored_content = prepare_resume_content(raw_name, content)
-		RESUME_DIR.mkdir(parents=True, exist_ok=True)
-		config = load_config(CONFIG_PATH)
-		active_path = resolve_active_resume_path(
-			config.get("profile", {}).get("resume_path") or None,
-			BASE_DIR,
-		)
-		final_name = select_resume_markdown_filename(
-			RESUME_DIR,
-			safe_name,
-			stored_content,
-			active_path,
-		)
-		dest = RESUME_DIR / final_name
-		original_pdf_bytes = content if upload_keeps_original_pdf(raw_name) else None
-		write_resume_artifacts(dest, stored_content, original_pdf_bytes=original_pdf_bytes)
+		# Filename selection depends on the currently configured resume, and
+		# the config write must not roll back a concurrent save: keep the
+		# load, artifact write and config write in one critical section.
+		with _CONFIG_LOCK:
+			RESUME_DIR.mkdir(parents=True, exist_ok=True)
+			config = load_config(CONFIG_PATH)
+			active_path = resolve_active_resume_path(
+				config.get("profile", {}).get("resume_path") or None,
+				BASE_DIR,
+			)
+			final_name = select_resume_markdown_filename(
+				RESUME_DIR,
+				safe_name,
+				stored_content,
+				active_path,
+			)
+			dest = RESUME_DIR / final_name
+			original_pdf_bytes = content if upload_keeps_original_pdf(raw_name) else None
+			write_resume_artifacts(dest, stored_content, original_pdf_bytes=original_pdf_bytes)
 
-		# Always store an absolute path so AI/preflight can Path(...).exists() directly.
-		config.setdefault("profile", {})["resume_path"] = str(dest.resolve())
-		_write_config(config)
+			# Always store an absolute path so AI/preflight can Path(...).exists() directly.
+			config.setdefault("profile", {})["resume_path"] = str(dest.resolve())
+			_write_config(config)
 
 		info = build_resume_info_payload(
 			filename=final_name,
@@ -3556,20 +3615,21 @@ def api_resume_upload():
 @app.route("/api/resume", method="DELETE")
 def api_resume_delete():
 	try:
-		config = load_config(CONFIG_PATH)
+		with _CONFIG_LOCK:
+			config = load_config(CONFIG_PATH)
 
-		# Detach from config always. Only drop the companion PDF when a Markdown
-		# master already exists — never force PDF→MD conversion here, or a bad
-		# PDF-only resume would block DELETE.
-		resume_path = config.get("profile", {}).get("resume_path", "")
-		if resume_path:
-			configured = resolve_resume_filesystem_path(resume_path, BASE_DIR)
-			markdown_path, pdf_path = resolve_configured_resume_files(configured)
-			if markdown_path.is_file() and pdf_path.is_file():
-				remove_companion_pdf(configured)
+			# Detach from config always. Only drop the companion PDF when a Markdown
+			# master already exists — never force PDF→MD conversion here, or a bad
+			# PDF-only resume would block DELETE.
+			resume_path = config.get("profile", {}).get("resume_path", "")
+			if resume_path:
+				configured = resolve_resume_filesystem_path(resume_path, BASE_DIR)
+				markdown_path, pdf_path = resolve_configured_resume_files(configured)
+				if markdown_path.is_file() and pdf_path.is_file():
+					remove_companion_pdf(configured)
 
-		config.setdefault("profile", {})["resume_path"] = ""
-		_write_config(config)
+			config.setdefault("profile", {})["resume_path"] = ""
+			_write_config(config)
 
 		return _json_response({"success": True})
 	except ResumeUploadError as e:
