@@ -85,4 +85,28 @@ describe('ScoreJobsDialog cooperative end', () => {
     expect((screen.getByRole('button', { name: '结束' }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: '确认开始评分' }) as HTMLButtonElement).disabled).toBe(true)
   })
+
+  it('disables pause and resume buttons while an action is in flight', async () => {
+    let actionCalls = 0
+    let resolveAction!: (value: Response) => void
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/resume')) {
+        actionCalls += 1
+        return new Promise<Response>(resolve => { resolveAction = resolve })
+      }
+      return Promise.resolve(new Response(JSON.stringify(
+        url === '/api/scoring/runs'
+          ? [{ id: 'run-1', status: 'paused', recoverable: true, remaining_job_ids: ['a'], progress: {} }]
+          : { eligible_jobs: 0 }
+      ), { status: 200 }))
+    }))
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
+    const resumeBtn = await screen.findByRole('button', { name: '继续' }) as HTMLButtonElement
+    fireEvent.click(resumeBtn)
+    expect(resumeBtn.disabled).toBe(true)
+    fireEvent.click(resumeBtn)
+    expect(actionCalls).toBe(1)
+    await act(async () => { resolveAction(new Response(JSON.stringify({ ok: true }), { status: 200 })) })
+  })
 })
