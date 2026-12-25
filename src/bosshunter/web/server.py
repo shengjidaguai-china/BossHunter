@@ -346,6 +346,43 @@ def _write_config(config: dict, *, local_cli_grant_update: bool = False) -> None
 		save_config(config, CONFIG_PATH)
 
 
+def _merge_config_post(existing: dict, posted: dict) -> dict:
+	"""Deep-merge a (possibly partial) config POST over the stored config.
+
+	Sections/fields absent from the POST keep their stored values, so a
+	partial submission cannot wipe unrelated settings or, via save_config,
+	the credentials file. When the POST carries an ``ai`` section, credential
+	fields follow the sanitized POST exactly: _sanitize_config_for_write has
+	already preserved blank/masked secrets and dropped explicitly cleared
+	ones, so the stored values must not be merged back in. When the POST
+	switches ``ai.service``, ``base_url``/``model`` likewise follow the POST
+	exactly (absent means cleared back to the new service's defaults), so a
+	new key is never sent to the previous service's endpoint or model.
+	"""
+	merged = deepcopy(existing)
+	merged.pop("_local_ai_config_path", None)
+
+	def merge(base: dict, overlay: dict) -> None:
+		for key, value in overlay.items():
+			if isinstance(value, dict) and isinstance(base.get(key), dict):
+				merge(base[key], value)
+			else:
+				base[key] = deepcopy(value)
+
+	merge(merged, posted)
+	if isinstance(posted.get("ai"), dict) and isinstance(merged.get("ai"), dict):
+		existing_ai = existing.get("ai") if isinstance(existing.get("ai"), dict) else {}
+		fields = ["api_key", "auth_token", "local_cli_grant"]
+		if "service" in posted["ai"] and posted["ai"]["service"] != existing_ai.get("service"):
+			fields += ["base_url", "model"]
+		for field in fields:
+			if field in posted["ai"]:
+				merged["ai"][field] = deepcopy(posted["ai"][field])
+			else:
+				merged["ai"].pop(field, None)
+	return merged
+
+
 def _sanitize_config_for_write(data):
 	"""Remove browser-only fields and preserve existing secrets on blank posts."""
 	cleaned = remove_retired_collection_settings(deepcopy(data))
@@ -2876,7 +2913,7 @@ def api_config_post():
 		if not isinstance(data, dict):
 			return _json_response({"error": "Config body must be an object"}, 400)
 		try:
-			data = _sanitize_config_for_write(data)
+			data = _merge_config_post(load_config(CONFIG_PATH), _sanitize_config_for_write(data))
 		except ValueError as exc:
 			return _json_response({"error": str(exc)}, 400)
 		try:
