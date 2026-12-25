@@ -4709,6 +4709,71 @@ class WebApiRouteTests(unittest.TestCase):
             self.assertIn("resume_failed_dismissed", actions)
             self.assertNotIn("resume-dismiss-test", [row["job_id"] for row in unresolved])
 
+    def test_web_api_resume_dismiss_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("resume-dismiss-once"))
+                add_history(db, "resume-dismiss-once", "resume_failed", "fail")
+                history_id = db.execute(
+                    "SELECT id FROM history WHERE job_id = ? AND action = 'resume_failed'",
+                    ("resume-dismiss-once",),
+                ).fetchone()["id"]
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            first_status, _, first_body = self._request(
+                f"/api/history/{history_id}/resume-dismiss", method="POST", json_body={},
+            )
+            second_status, _, second_body = self._request(
+                f"/api/history/{history_id}/resume-dismiss", method="POST", json_body={},
+            )
+
+            verify_db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                dismiss_count = verify_db.execute(
+                    "SELECT COUNT(*) FROM history WHERE job_id = ? AND action = 'resume_failed_dismissed'",
+                    ("resume-dismiss-once",),
+                ).fetchone()[0]
+            finally:
+                verify_db.close()
+
+        self.assertTrue(first_status.startswith("200"), first_body)
+        self.assertTrue(second_status.startswith("200"), second_body)
+        self.assertTrue(json.loads(second_body)["already_resolved"])
+        self.assertEqual(dismiss_count, 1)
+
+    def test_web_api_resume_dismiss_rejects_stale_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("resume-dismiss-stale"))
+                add_history(db, "resume-dismiss-stale", "resume_failed", "first fail")
+                stale_history_id = db.execute(
+                    "SELECT id FROM history WHERE job_id = ? AND action = 'resume_failed'",
+                    ("resume-dismiss-stale",),
+                ).fetchone()["id"]
+                add_history(db, "resume-dismiss-stale", "resume_failed", "second fail")
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            status, _, body = self._request(
+                f"/api/history/{stale_history_id}/resume-dismiss", method="POST", json_body={},
+            )
+
+            verify_db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                unresolved = get_unresolved_resume_failures(verify_db)
+            finally:
+                verify_db.close()
+
+        self.assertTrue(status.startswith("409"), body)
+        self.assertIn("resume-dismiss-stale", [row["job_id"] for row in unresolved])
+
     def test_outreach_resume_can_be_read_and_explicitly_reviewed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
