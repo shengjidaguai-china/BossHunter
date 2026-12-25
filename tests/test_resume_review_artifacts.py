@@ -106,6 +106,37 @@ class ResumeMasterPolicyTests(unittest.TestCase):
         self.assertIn("width: 210mm", rendered)
         self.assertIn("min-height: 297mm", rendered)
 
+    def test_resume_html_csp_blocks_remote_subresources(self):
+        # Opened as file:// in the logged-in Chrome: a Markdown image
+        # pointing at a tracker or intranet address must never load.
+        # Only data: images and the inline template style are allowed,
+        # so PDF/PNG rendering structure is unchanged.
+        from bosshunter.ai.resume import _resume_html
+
+        markdown = (
+            "# 张三\n\n![x](https://tracker.example/p.gif)\n\n"
+            "![y](data:image/png;base64,iVBORw0KGgo=)\n\n"
+            "## 教育经历\n本科\n"
+        )
+        for image_mode in (False, True):
+            rendered = _resume_html(markdown, image_mode=image_mode)
+            self.assertIn(
+                '<meta http-equiv="Content-Security-Policy" '
+                "content=\"default-src 'none'; img-src data:; "
+                "style-src 'unsafe-inline'\">",
+                rendered,
+            )
+            # CSP must precede the style/body it governs.
+            self.assertLess(
+                rendered.index("Content-Security-Policy"), rendered.index("<style>")
+            )
+            # Rendering structure is otherwise unchanged.
+            self.assertIn("<h1>张三</h1>", rendered)
+            self.assertIn("<h2>教育背景</h2>", rendered)
+            self.assertIn("font-family:", rendered)
+            if image_mode:
+                self.assertIn("data-resume-sheet", rendered)
+
     @patch("bosshunter.ai.resume.close_tab")
     @patch("bosshunter.ai.resume.screenshot")
     @patch("bosshunter.ai.resume.evaluate")
