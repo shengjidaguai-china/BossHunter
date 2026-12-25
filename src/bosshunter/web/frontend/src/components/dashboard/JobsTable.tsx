@@ -8,6 +8,7 @@ import { isExternalPlatform, PLATFORM_SHORT_LABELS, safeJobUrl } from '@/lib/pla
 import type { Job } from '@/hooks/useDashboard'
 import type { JobSortKey, JobSortOrder } from '@/hooks/useJobSearch'
 import { InterviewPreparation } from '@/components/jobs/InterviewPreparation'
+import { ScoreTraceDrawer } from '@/components/jobs/ScoreTraceDrawer'
 
 interface JobsTableProps {
   jobs: Job[]
@@ -50,6 +51,7 @@ function statusVariant(status: string) {
 
 export function JobsTable({ jobs, page, pageSize, total, onPageChange, selectedIds, onToggleSelected, onSoftDelete, onMarkManuallySent, onStatusChange, onBlockCompany, blockedCompanies = [], blockingJobId = null, loading = false, sortBy, sortOrder, onSortChange }: JobsTableProps) {
   const [expanded, setExpanded] = useState<string | null>(null)
+  const [traceJob, setTraceJob] = useState<Job | null>(null)
   const [pageInput, setPageInput] = useState(String(page + 1))
   const totalPages = Math.ceil(total / pageSize)
   const hasActions = Boolean(onSoftDelete || onMarkManuallySent || onStatusChange || onBlockCompany)
@@ -99,6 +101,7 @@ export function JobsTable({ jobs, page, pageSize, total, onPageChange, selectedI
   )
 
   return (
+    <Fragment>
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">
         <CardTitle>岗位列表</CardTitle>
@@ -264,7 +267,16 @@ export function JobsTable({ jobs, page, pageSize, total, onPageChange, selectedI
                               <p className="line-clamp-6 whitespace-pre-wrap leading-6 text-muted">{job.greeting || '未生成'}</p>
                             </div>
                             <div className="rounded-2xl border border-card-border bg-card p-4">
-                              <p className="mb-2 text-xs font-black text-primary">评分理由</p>
+                              <div className="mb-2 flex items-center justify-between gap-2">
+                                <p className="text-xs font-black text-primary">评分理由</p>
+                                <button
+                                  type="button"
+                                  onClick={() => setTraceJob(job)}
+                                  className="rounded-full border border-card-border px-2.5 py-0.5 text-[11px] font-bold text-muted transition hover:text-foreground"
+                                >
+                                  查看评分依据
+                                </button>
+                              </div>
                               <p className="line-clamp-6 whitespace-pre-wrap leading-6 text-muted">{job.score_reason || '无'}</p>
                             </div>
                           </div>
@@ -334,5 +346,12 @@ export function JobsTable({ jobs, page, pageSize, total, onPageChange, selectedI
         )}
       </CardContent>
     </Card>
+    <ScoreTraceDrawer
+      jobId={traceJob?.id ?? null}
+      company={traceJob?.company}
+      title={traceJob?.title}
+      onClose={() => setTraceJob(null)}
+    />
+    </Fragment>
   )
 }
