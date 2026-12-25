@@ -1,6 +1,11 @@
 import unittest
 
-from bosshunter.agent_api import AgentRequestError, agent_preferences, apply_preferences
+from bosshunter.agent_api import (
+    AgentRequestError,
+    _validated_agent_greeting,
+    agent_preferences,
+    apply_preferences,
+)
 from bosshunter.config import load_config
 
 
@@ -54,6 +59,29 @@ class AgentPreferencesTests(unittest.TestCase):
         with self.assertRaisesRegex(AgentRequestError, "max_pages"):
             apply_preferences(load_config(), {"max_pages": 11})
 
+
+
+    def test_greeting_with_technology_names_is_accepted(self):
+        for greeting in (
+            "您好，我熟悉 Node.js 与 Vue.js，做过 ASP.NET 和 Next.js 项目，希望进一步沟通",
+            "您好，我的简历 resume.pdf 已准备好，熟悉 socket.io 实时通信，希望沟通",
+        ):
+            with self.subTest(greeting=greeting):
+                self.assertEqual(_validated_agent_greeting(greeting), greeting)
+
+    def test_greeting_with_real_url_is_rejected(self):
+        for greeting in (
+            "您好，作品集在 example.com 欢迎查看，希望进一步沟通交流",
+            "您好，作品集 https://example.com/work 欢迎查看，希望沟通",
+            "您好，作品集 www.example.com 欢迎查看，希望进一步沟通",
+            "您好，代码在 github.com/me/proj 欢迎查看，希望进一步沟通",
+            "您好，我的邮箱 test@example.com 欢迎联系，希望进一步沟通",
+            "您好，熟悉 Node.js，邮箱 test@example.com 欢迎联系沟通",
+            "您好，我的邮箱test@example.com欢迎联系，希望进一步沟通",
+        ):
+            with self.subTest(greeting=greeting):
+                with self.assertRaises(AgentRequestError):
+                    _validated_agent_greeting(greeting)
 
 if __name__ == "__main__":
     unittest.main()

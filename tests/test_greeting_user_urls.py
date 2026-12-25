@@ -102,3 +102,32 @@ def test_allowed_url_is_explicit_even_when_preference_would_be_truncated(tmp_pat
 	prompt = call.call_args.args[0]
 	assert "- portfolio.example" in prompt
 	assert "不增加 www、子域名或路径" in prompt
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "熟悉 Node.js 与 Vue.js，做过 ASP.NET 和 Next.js 项目",
+        "熟悉 node.js/vue.js 实时通信，简历 resume.pdf 已准备好",
+        "用过 socket.io 和 three.js",
+    ],
+)
+def test_technology_names_and_file_names_are_not_urls(text):
+    assert greeter._extract_urls(text) == set()
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("作品集 example.com 欢迎查看", {"example.com"}),
+        ("作品集 www.example.com 欢迎查看", {"www.example.com"}),
+        ("作品集 https://example.com/work 欢迎查看", {"example.com/work"}),
+        ("代码在 github.com/me/proj", {"github.com/me/proj"}),
+        ("文档 node.js/docs", {"node.js/docs"}),
+        ("邮箱 test@example.com 欢迎联系", {"test@example.com"}),
+        ("熟悉 Node.js，邮箱 test@example.com", {"test@example.com"}),
+        ("邮箱test@example.com欢迎联系", {"test@example.com"}),
+    ],
+)
+def test_real_urls_are_still_extracted(text, expected):
+    assert greeter._extract_urls(text) == expected
