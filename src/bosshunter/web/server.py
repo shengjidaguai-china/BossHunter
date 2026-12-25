@@ -1794,17 +1794,29 @@ def _api_scoring_resume(run_id):
 	if not remaining:
 		completed = update_scoring_run(db_path, run_id, status="completed", remaining_job_ids=[])
 		return _json_response(completed)
+	task_started = False
 	try:
 		update_scoring_run(db_path, run_id, status="running", remaining_job_ids=remaining)
 		task = task_runner.start("score", _task_config({
 			"_score_run_id": run_id,
 			"_score_options": {"job_ids": remaining, "force_rescore": force_rescore},
 		}))
+		task_started = True
 		update_scoring_run(db_path, run_id, task_id=str(task["id"]))
 		return _json_response({"run": get_scoring_run(db_path, run_id), "task": task})
 	except TaskAlreadyRunningError as exc:
 		update_scoring_run(db_path, run_id, status="paused", pause_reason=str(exc))
 		return _json_response({"error": str(exc)}, 409)
+	except Exception as exc:
+		if not task_started:
+			# The run was already flipped to running; without a worker it
+			# would stay running forever and block new scoring runs.
+			update_scoring_run(
+				db_path, run_id, status="paused",
+				pause_reason="恢复评分失败，可继续或结束剩余任务",
+				error=str(exc)[:1000],
+			)
+		return _json_response({"error": "恢复评分失败"}, 500)
 
 
 @app.route("/api/scoring/runs/<run_id>/end", method="POST")
