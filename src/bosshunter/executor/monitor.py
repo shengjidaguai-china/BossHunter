@@ -1394,13 +1394,18 @@ def _match_conversation_to_job(conv: dict, jobs: list[dict]) -> dict | None:
         if conv_hr == job_hr and conv_company == job_company:
             return job
 
+    def partial_company_match(job_company: str) -> bool:
+        # An empty or one-character name is a substring of almost anything,
+        # so it must never count as evidence for a fuzzy company match.
+        return min(len(conv_company), len(job_company)) >= 2 and (
+            conv_company in job_company or job_company in conv_company
+        )
+
     # Fuzzy match by hr_name + partial company
     for job in jobs:
         job_hr = (job.get("hr_name") or "").strip()
         job_company = (job.get("company") or "").strip()
-        if conv_hr == job_hr and job_company and (
-            conv_company in job_company or job_company in conv_company
-        ):
+        if conv_hr == job_hr and partial_company_match(job_company):
             return job
 
     # Fallback: job has no hr_name, match by company name only
@@ -1408,9 +1413,7 @@ def _match_conversation_to_job(conv: dict, jobs: list[dict]) -> dict | None:
         job_hr = (job.get("hr_name") or "").strip()
         job_company = (job.get("company") or "").strip()
         if not job_hr and job_company and (
-            conv_company == job_company
-            or conv_company in job_company
-            or job_company in conv_company
+            conv_company == job_company or partial_company_match(job_company)
         ):
             return job
 
