@@ -326,7 +326,7 @@ class ResumeApiPreviewRouteTests(unittest.TestCase):
 			status, headers, body = self._request("/api/resume/original")
 			self._assert_http_not_found(status, headers, body)
 
-	def test_delete_removes_companion_pdf_but_keeps_markdown(self):
+	def test_delete_removes_companion_pdf_and_markdown(self):
 		pdf_bytes = self._make_text_pdf("Delete Companion")
 		with tempfile.TemporaryDirectory() as tmp:
 			base_dir = Path(tmp)
@@ -343,7 +343,7 @@ class ResumeApiPreviewRouteTests(unittest.TestCase):
 			config = yaml.safe_load((base_dir / "config.yaml").read_text(encoding="utf-8"))
 			self.assertTrue(del_status.startswith("200"), del_body)
 			self.assertEqual(config["profile"]["resume_path"], "")
-			self.assertTrue(md_path.exists())
+			self.assertFalse(md_path.exists())
 			self.assertFalse(pdf_path.exists())
 
 	def test_delete_clears_config_when_pdf_only_cannot_convert(self):
@@ -372,8 +372,8 @@ class ResumeApiPreviewRouteTests(unittest.TestCase):
 			self.assertTrue(del_status.startswith("200"), del_body)
 			self.assertEqual(json.loads(del_body.decode("utf-8")), {"success": True})
 			self.assertEqual(config["profile"]["resume_path"], "")
-			# Sole PDF master is left on disk (never force-convert / wipe on DELETE).
-			self.assertTrue(pdf_path.is_file())
+			# Sole PDF inside the managed resumes dir is deleted with the resume.
+			self.assertFalse(pdf_path.is_file())
 			self.assertFalse(pdf_path.with_suffix(".md").exists())
 
 	def test_delete_clears_config_when_scanned_pdf_only(self):
@@ -399,7 +399,7 @@ class ResumeApiPreviewRouteTests(unittest.TestCase):
 
 			self.assertTrue(del_status.startswith("200"), del_body)
 			self.assertEqual(config["profile"]["resume_path"], "")
-			self.assertTrue(pdf_path.is_file())
+			self.assertFalse(pdf_path.is_file())
 			self.assertFalse(pdf_path.with_suffix(".md").exists())
 
 	def test_get_missing_configured_file_returns_error_payload(self):
@@ -715,13 +715,13 @@ class ResumeApiPreviewRouteTests(unittest.TestCase):
 			self.assertEqual(json.loads(body.decode("utf-8")), {"success": True})
 			self.assertEqual(config["profile"]["resume_path"], "")
 
-	def test_delete_markdown_only_clears_config_and_keeps_file(self):
+	def test_delete_markdown_only_clears_config_and_removes_file(self):
 		with tempfile.TemporaryDirectory() as tmp:
 			base_dir = Path(tmp)
 			resume_dir = base_dir / "data" / "resumes"
 			resume_dir.mkdir(parents=True)
 			md_path = resume_dir / "solo.md"
-			md_path.write_text("# keep me\n", encoding="utf-8")
+			md_path.write_text("# delete me\n", encoding="utf-8")
 			(base_dir / "config.yaml").write_text(
 				yaml.dump({"profile": {"resume_path": str(md_path)}}, allow_unicode=True),
 				encoding="utf-8",
@@ -732,9 +732,25 @@ class ResumeApiPreviewRouteTests(unittest.TestCase):
 			config = yaml.safe_load((base_dir / "config.yaml").read_text(encoding="utf-8"))
 			self.assertTrue(status.startswith("200"), body)
 			self.assertEqual(config["profile"]["resume_path"], "")
-			self.assertTrue(md_path.is_file())
-			self.assertEqual(md_path.read_text(encoding="utf-8"), "# keep me\n")
+			self.assertFalse(md_path.is_file())
 
+
+
+	def test_delete_keeps_resume_file_outside_managed_resumes_dir(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			base_dir = Path(tmp)
+			md_path = base_dir / "my-resume.md"
+			md_path.write_text("# mine\n", encoding="utf-8")
+			(base_dir / "config.yaml").write_text(
+				yaml.dump({"profile": {"resume_path": str(md_path)}}, allow_unicode=True),
+				encoding="utf-8",
+			)
+			server.set_base_dir(base_dir)
+			status, _, body = self._request("/api/resume", method="DELETE")
+			config = yaml.safe_load((base_dir / "config.yaml").read_text(encoding="utf-8"))
+			self.assertTrue(status.startswith("200"), body)
+			self.assertEqual(config["profile"]["resume_path"], "")
+			self.assertTrue(md_path.is_file())
 
 if __name__ == "__main__":
 	unittest.main()
