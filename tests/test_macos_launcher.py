@@ -38,6 +38,7 @@ class MacOSLauncherTests(unittest.TestCase):
 		self.assertNotIn("shellcheck disable=SC2086", text)
 		# Dedicated profile is mandatory: Chrome 136+ blocks debug ports on it.
 		self.assertIn(".bosshunter-chrome", text)
+		self.assertEqual(text.count("curl -fsS --noproxy '127.0.0.1,localhost' --max-time 2"), 2)
 		self.assertNotIn("/Users/pikachu", text)
 
 	def test_installer_creates_a_double_click_entry(self):
