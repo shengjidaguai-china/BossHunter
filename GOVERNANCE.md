@@ -149,25 +149,39 @@ GitHub 的 `Write` 权限作用于整个仓库；正式维护者拥有相同的�
 
 `main` 要求通过 PR 合并。[基础规则](https://github.com/shengjidaguai-china/BossHunter/rules/22371372)要求至少一名正式维护者批准，两个贡献记录文件沿用项目负责人审核规则。推送改变差异的新提交后需重新审批。必需的 CI 检查、分支同步和 Code Owner 审核要求继续生效。
 
-以下三组规则分别要求维护团队中至少两人批准。命中多组时，同一对合格维护者可以共同完成审核。
+**普通技术 PR 只需一人批准。** 同一位合格维护者的一次批准可以同时满足基础审批、团队和 Code Owner 要求。不得把这些要求相加，也不按固定比例分配双审名额。确认满足要求后即可合并。
 
-- [治理、供应链与发送](https://github.com/shengjidaguai-china/BossHunter/rules/22371407)覆盖治理与维护者名单、CI、依赖、安装发布、数据库迁移目录和发送执行器。
-- [账号、凭据与数据](https://github.com/shengjidaguai-china/BossHunter/rules/22371414)覆盖浏览器控制、平台能力与风控、凭据、AI 本机授权与简历处理，以及 `web/server.py` 等关键入口。
-- [人工确认与敏感操作](https://github.com/shengjidaguai-china/BossHunter/rules/22371420)覆盖人工确认、任务取消、导出、简历文件处理、工作台投递与回收站永久删除等入口。
+以下三组规则保护专门的高风险路径，要求维护团队中至少两人批准。命中多组时，同一对合格维护者可以共同完成审核。
 
-共用文件按差异检查。下表路径均相对于 `src/bosshunter/`，实际生效范围以 `main` 中的必需检查 `shared-risk-review` 和上述规则为准。
+- [治理与供应链](https://github.com/shengjidaguai-china/BossHunter/rules/22371407)覆盖治理、维护者名单、自动检查、依赖和安装发布脚本。发行包内的两份纯文本系统使用说明按普通文档处理。
+- [账号、发送与数据](https://github.com/shengjidaguai-china/BossHunter/rules/22371414)覆盖浏览器控制、平台能力、风控、发送执行器和数据库迁移。浏览器站点说明文档按普通文档处理。
+- [人工确认与敏感操作](https://github.com/shengjidaguai-china/BossHunter/rules/22371420)覆盖人工确认、任务取消、简历文件处理和前端构建等敏感入口。
 
-| 共用文件 | 切换后可单审的示例 | 仍需双审的示例 |
+同一文件兼有展示和敏感逻辑时，以下路径交给必需检查 `shared-risk-review` 按差异判断，不重复要求整文件双审。路径相对于 `src/bosshunter/`。以下是判定示例，实际范围以主线检查和 GitHub 生效规则为准。
+
+| 共用文件 | 一人批准的示例 | 仍需双审的示例 |
 |---|---|---|
 | `db.py` | 只读统计查询 | 数据迁移、状态写入、删除 |
-| `config.py` | 城市编码、文件占用时的有限重试 | 密钥保存、发送额度或时段 |
+| `config.py` | 城市编码、文件占用时的有限重试、保留原校验的类型检查 | 密钥保存、发送额度或时段 |
 | `web/preflight.py` | 连接失败提示 | 改变是否允许继续执行的判断 |
 | `web/frontend/src/pages/DashboardPage.tsx` | 预检结果提示、普通标题 | 跳过确认、发送或重试 |
 | `main.py`、`web/tasks.py` | 普通命令帮助、只读任务名称 | 命令默认参数、执行模式或发送逻辑 |
 | `web/frontend/src/components/dashboard/RecycleBinPanel.tsx` | 静态表头、状态标签和删除时间展示 | 勾选、删除或恢复行为 |
 | `web/frontend/src/components/config/ResumeUploadSection.tsx`、`SendWindowsInput.tsx` | 普通字段标签、提示排版 | 简历读取与上传、时段校验和警告 |
+| `executor/monitor.py`、`executor/sender.py`、`pipeline.py` | 终端文字转义、进度条标题 | 改收件人、发送内容、重试条件 |
+| `browser/client.py`、`browser/runtime/__init__.py` | 健康检查收到错误格式时返回空值 | 切换连接地址、更改会话控制 |
+| `ai/credentials.py`、`ai/local_cli.py`、`ai/resume.py` | 纯排版、注释，模型列表分页上限和异常响应格式处理 | 请求目标、凭据、本机授权或简历外发 |
+| `web/server.py` | 只读列表参数校验、配置格式错误提示 | 允许跨域、保存密钥或启动任务 |
+| `job_export.py`、`web/resume_info.py`、`web/resume_upload.py` | 表头、时间格式、文件大小单位和表格空单元格占位 | 改导出字段、公式防护、上传或覆盖行为 |
+| `web/frontend/src/hooks/useConfig.ts`、`useDashboard.ts` | 普通成功或失败提示 | 更改请求、状态判断、密钥或确认操作 |
 
-扩展检查时，先在 `main` 启用可信版本，逐个文件验证纯展示可单审、敏感操作及混合改动缺少第二票会被阻止，并核对团队成员及独立复核要求。验证通过后才可按治理流程逐项将整文件双审切换为差异检查。切换前保留原路径保护，停用检查前先恢复对应路径双审。基础审批、Code Owner 和其他必需检查始终保留。
+每次调整须统一检查治理说明、必需检查和线上规则。先在 `main` 启用可信版本，逐个文件验证普通改动可单审、敏感及混合改动缺少第二票会被阻止，并核对团队成员及独立复核要求。再切换 GitHub 路径规则，读回实际配置并复测。停用检查前先恢复对应路径双审。基础审批、Code Owner 和其他必需检查始终保留。
+
+`shared-risk-review` 同时报告共用文件重复双审及关键路径遗漏。该提示不增加审批人数。维护者可在更新后的主线根目录只读复查。
+
+```sh
+gh api repos/shengjidaguai-china/BossHunter/rules/branches/main | python3 -I .github/actions/shared-risk/check_paths.py
+```
 
 检查同时核对删除和新增的内容。仅当改动全部属于已识别的普通范围，且没有其他双审要求时，才可单审。无法判定的改动按双审处理。高风险改动须有两名不同的在任正式维护者批准当前提交，其中至少一人独立复核。共用文件触发双审时，`shared-risk-review` 分别核对有效批准总人数和独立复核人数。其他路径和人工升级的高风险改动同样适用此规则，由合并人核实独立复核资格及安全检查记录。新增或移动敏感入口时应同步核对双审路径和检查范围。
 

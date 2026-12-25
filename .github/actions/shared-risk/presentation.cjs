@@ -85,8 +85,35 @@ function formattedRow(file, node, replace) {
   return true
 }
 
+// Only status messages. Preserve conditions, severity, fallback expressions,
+// URLs, fields, confirmation prompts, and every state transition.
+function hookMessage(node, replace) {
+  if (!ts.isCallExpression(node) || node.arguments.length !== 1) return
+  const fn = node.expression.getText()
+  const arg = node.arguments[0]
+  function label(value) {
+    if (ts.isStringLiteral(value) && value.text.trim()) replace(value, "'<message>'")
+  }
+  if (fn === 'setError') {
+    if (ts.isConditionalExpression(arg)) {
+      label(arg.whenTrue)
+      label(arg.whenFalse)
+    } else label(arg)
+  }
+  if (fn === 'setMessage' && ts.isObjectLiteralExpression(arg)) {
+    for (const prop of arg.properties) {
+      if (!ts.isPropertyAssignment(prop) || prop.name.getText() !== 'text') continue
+      const text = prop.initializer
+      if (ts.isBinaryExpression(text) && text.operatorToken.kind === ts.SyntaxKind.BarBarToken) label(text.right)
+      else label(text)
+    }
+  }
+}
+
 function normalize(source) {
-  const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const hook = name === 'useDashboard.ts' || name === 'useConfig.ts'
+  const kind = hook ? ts.ScriptKind.TS : ts.ScriptKind.TSX
+  const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true, kind)
   if (file.parseDiagnostics.length) return null
   const edits = []
   function replace(node, value, end = node.end) {
@@ -94,14 +121,19 @@ function normalize(source) {
   }
   function visit(node) {
     if (name === 'RecycleBinPanel.tsx' && formattedRow(file, node, replace)) return
-    if (ts.isJsxElement(node)) staticCaption(node, replace)
+    if (hook) hookMessage(node, replace)
+    else if (ts.isJsxElement(node)) staticCaption(node, replace)
     ts.forEachChild(node, visit)
   }
   visit(file)
   for (const [start, end, value] of edits.sort((a, b) => b[0] - a[0])) {
     source = source.slice(0, start) + value + source.slice(end)
   }
-  return source
+  // Compare parsed formatting, preserving comments (including TS directives),
+  // JSX text, automatic semicolon insertion, values and every expression.
+  const normalized = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true, kind)
+  if (normalized.parseDiagnostics.length) return null
+  return ts.createPrinter().printFile(normalized)
 }
 
 const left = normalize(before)
