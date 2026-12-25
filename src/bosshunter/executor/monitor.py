@@ -2,6 +2,7 @@
 
 import time
 import json
+from urllib.parse import urlparse
 
 from rich.console import Console
 
@@ -900,6 +901,31 @@ def _send_message_in_chat(target_id: str, message: str, config: dict | None = No
         return False
 
 
+def _is_boss_chat_url(url: object) -> bool:
+    """Return True only for an https BOSS chat page.
+
+    Substring checks (``"chat" in url`` / ``"zhipin.com" in url``) accept
+    look-alike URLs such as ``https://evil.example/chat?x=zhipin.com`` and
+    any non-chat BOSS page (job detail, login, verification). Parse the URL
+    instead: https scheme, hostname ``zhipin.com`` or a dot-boundary
+    subdomain, and a ``chat`` path segment (e.g. ``/web/geek/chat``).
+    Anything else returns False so the caller retries / falls back to the
+    chat list instead of running chat logic on the wrong page.
+    """
+    if not isinstance(url, str) or not url:
+        return False
+    try:
+        parsed = urlparse(url)
+        hostname = (parsed.hostname or "").rstrip(".").lower()
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https":
+        return False
+    if hostname != "zhipin.com" and not hostname.endswith(".zhipin.com"):
+        return False
+    return "chat" in parsed.path.split("/")
+
+
 def _open_conversation(job: dict, config: dict) -> str | None:
     """Open a conversation with HR. Returns target_id or None.
 
@@ -952,12 +978,11 @@ def _open_conversation(job: dict, config: dict) -> str | None:
                 if _wait_or_stop(config, 2):
                     close_tab(target_id)
                     return None
-                # Verify we're in a chat page
+                # Verify we're in a chat page (parsed host + path, not
+                # substrings: a look-alike or non-chat page must retry /
+                # fall back to the chat list, never run chat logic).
                 info = get_page_info(target_id)
-                if info and "chat" in (info.get("url") or ""):
-                    return target_id
-                # Sometimes click navigates to chat
-                if info and "zhipin.com" in (info.get("url") or ""):
+                if info and _is_boss_chat_url(info.get("url")):
                     return target_id
 
             close_tab(target_id)
