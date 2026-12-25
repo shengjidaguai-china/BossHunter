@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Play, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { parseServerTimestamp } from '@/lib/serverTimestamp'
 
 interface SessionSummary {
   id: string
@@ -39,6 +40,11 @@ const reasonLabels: Record<string, string> = {
   service_restarted: '服务重启，等待恢复', restart_retry_exhausted: '重启恢复次数已用完',
   retry_exhausted: '自动恢复次数已用完', clock_unreliable: '系统时间发生变化',
   session_error: '会话运行失败', list_load_unconfirmed: '列表尚未可靠加载',
+}
+
+function formatSessionTime(value: string | null | undefined): string {
+  const parsed = parseServerTimestamp(value)
+  return parsed ? parsed.toLocaleString() : '未知'
 }
 
 export function CollectionSessionsPanel() {
@@ -82,11 +88,11 @@ export function CollectionSessionsPanel() {
       const activeMinutes = Math.round((state.phase_seconds?.collecting || 0) / 60)
       const waitingMinutes = Math.round(Object.entries(state.phase_seconds || {}).reduce((sum, [phase, seconds]) => sum + (phase === 'collecting' ? 0 : seconds), 0) / 60)
       return <div key={session.id} className="break-words py-3 text-xs leading-6">
-        <div className="flex flex-wrap justify-between gap-x-4"><span className="font-semibold">{new Date(state.started_at).toLocaleString()} · {phaseLabels[state.phase] || state.phase}</span><span>新增 <strong className="tabular-nums">{session.collected_job_ids.length}</strong> · 第 {state.round} 轮</span></div>
-        <p className="text-muted">采集 {activeMinutes} 分钟 · 等待 {waitingMinutes} 分钟 · 截止 {new Date(state.deadline_at).toLocaleString()}</p>
+        <div className="flex flex-wrap justify-between gap-x-4"><span className="font-semibold">{formatSessionTime(state.started_at)} · {phaseLabels[state.phase] || state.phase}</span><span>新增 <strong className="tabular-nums">{session.collected_job_ids.length}</strong> · 第 {state.round} 轮</span></div>
+        <p className="text-muted">采集 {activeMinutes} 分钟 · 等待 {waitingMinutes} 分钟 · 截止 {formatSessionTime(state.deadline_at)}</p>
         <div className="flex flex-wrap gap-x-4 text-muted">{Object.entries(session.city_totals || {}).map(([city, count]) => <span key={city}>{city} {count}</span>)}</div>
         {(state.manual_pending_reason || state.reason_code) && <p className={state.manual_pending_reason ? 'text-warning' : 'text-muted'}>{state.manual_pending_reason ? '待处理：' : '原因：'}{reasonLabels[state.manual_pending_reason || state.reason_code || ''] || state.manual_pending_reason || state.reason_code}</p>}
-        {state.next_wake_at && <p className="text-muted">最早恢复 {new Date(state.next_wake_at).toLocaleString()}</p>}
+        {state.next_wake_at && parseServerTimestamp(state.next_wake_at) && <p className="text-muted">最早恢复 {formatSessionTime(state.next_wake_at)}</p>}
         {session.status === 'running' && <div className="mt-1 flex gap-2">
           {state.phase === 'waiting_user' && <Button size="sm" variant="secondary" disabled={Boolean(pending) || state.stop_requested} onClick={() => void act(session.id, 'continue')}><Play className="h-3.5 w-3.5" />继续采集</Button>}
           <Button size="sm" variant="secondary" disabled={Boolean(pending) || state.stop_requested} onClick={() => void act(session.id, 'stop')}><Square className="h-3.5 w-3.5" />{state.stop_requested ? '停止中' : '停止全部'}</Button>

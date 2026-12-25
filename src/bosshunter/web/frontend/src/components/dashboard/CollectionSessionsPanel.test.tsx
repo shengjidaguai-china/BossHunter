@@ -38,4 +38,5 @@ it('keeps a failed action visible and available for retry', async () => {
   fireEvent.click(await screen.findByRole('button', { name: '停止全部' }))
   await screen.findByText('会话已结束或不存在')
   expect((screen.getByRole('button', { name: '停止全部' }) as HTMLButtonElement).disabled).toBe(false)
+  expect(screen.queryByText(/Invalid Date/)).toBeNull()
 })
