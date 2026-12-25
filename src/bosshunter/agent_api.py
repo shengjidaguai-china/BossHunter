@@ -23,7 +23,8 @@ _ALLOWED_FIELDS = frozenset(
 )
 _MAX_AGENT_EVALUATIONS = 10
 _GREETING_URL_PATTERN = re.compile(
-    r"(?i)(?<![\w@.])(?:https?://[^\s<>()\[\]{}\"'，。！？；、：（）【】《》“”‘’`]+|"
+    r"(?i)(?<![A-Za-z0-9_@.])(?:[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,63}|"
+    r"https?://[^\s<>()\[\]{}\"'，。！？；、：（）【】《》“”‘’`]+|"
     r"www\.[^\s<>()\[\]{}\"'，。！？；、：（）【】《》“”‘’`]+|"
     r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}(?:[:/?#][^\s<>()\[\]{}\"'，。！？；、：（）【】《》“”‘’`]*)?)"
 )
@@ -55,7 +56,7 @@ _KNOWN_TLDS = {
 def _is_bare_non_url(candidate: str) -> bool:
     """True for a scheme/path-less token that is a tech name or file name."""
     host = candidate.strip().rstrip(".,;:!?").lower()
-    if "://" in host or host.startswith("www.") or any(c in host for c in ":?#"):
+    if "@" in host or "://" in host or host.startswith("www.") or any(c in host for c in ":?#"):
         return False
     if "/" in host:
         # "Node.js/Vue.js" lists technologies; a real host/path does not.

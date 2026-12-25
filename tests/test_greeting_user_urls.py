@@ -124,6 +124,9 @@ def test_technology_names_and_file_names_are_not_urls(text):
         ("作品集 https://example.com/work 欢迎查看", {"example.com/work"}),
         ("代码在 github.com/me/proj", {"github.com/me/proj"}),
         ("文档 node.js/docs", {"node.js/docs"}),
+        ("邮箱 test@example.com 欢迎联系", {"test@example.com"}),
+        ("熟悉 Node.js，邮箱 test@example.com", {"test@example.com"}),
+        ("邮箱test@example.com欢迎联系", {"test@example.com"}),
     ],
 )
 def test_real_urls_are_still_extracted(text, expected):

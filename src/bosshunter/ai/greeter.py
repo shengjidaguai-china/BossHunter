@@ -62,7 +62,8 @@ GREETING_PROMPT = """以求职者身份，写一条在{platform}发给HR的简�
 """
 
 URL_PATTERN = re.compile(
-    r"(?i)(?<![\w@.])(?:"
+    r"(?i)(?<![A-Za-z0-9_@.])(?:"
+    r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,63}|"
     r"(?:https?://|www\.)[^\s<>()\[\]{}\"'，。！？；、：（）【】《》“”‘’「」『』`]+|"
     r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
     r"[a-z]{2,63}(?:[/:?#][^\s<>()\[\]{}\"'，。！？；、：（）【】《》“”‘’「」『』`]+)?"
@@ -223,7 +224,7 @@ _KNOWN_TLDS = {
 def _is_bare_non_url(candidate: str) -> bool:
     """True for a scheme/path-less token that is a tech name or file name."""
     host = candidate.strip().rstrip(".,;:!?").lower()
-    if "://" in host or host.startswith("www.") or any(c in host for c in ":?#"):
+    if "@" in host or "://" in host or host.startswith("www.") or any(c in host for c in ":?#"):
         return False
     if "/" in host:
         # "Node.js/Vue.js" lists technologies; a real host/path does not.

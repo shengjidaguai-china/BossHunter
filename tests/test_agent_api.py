@@ -75,6 +75,9 @@ class AgentPreferencesTests(unittest.TestCase):
             "您好，作品集 https://example.com/work 欢迎查看，希望沟通",
             "您好，作品集 www.example.com 欢迎查看，希望进一步沟通",
             "您好，代码在 github.com/me/proj 欢迎查看，希望进一步沟通",
+            "您好，我的邮箱 test@example.com 欢迎联系，希望进一步沟通",
+            "您好，熟悉 Node.js，邮箱 test@example.com 欢迎联系沟通",
+            "您好，我的邮箱test@example.com欢迎联系，希望进一步沟通",
         ):
             with self.subTest(greeting=greeting):
                 with self.assertRaises(AgentRequestError):
