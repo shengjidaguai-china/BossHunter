@@ -232,5 +232,49 @@ class WebConfigApiTests(unittest.TestCase):
 		self.assertNotIn("has_auth_token", cleaned["ai"])
 
 
+	def test_partial_config_post_preserves_other_sections_and_credentials(self):
+		import io
+		import json
+		with tempfile.TemporaryDirectory() as tmp:
+			config_path = Path(tmp) / "config.yaml"
+			config_path.write_text(yaml.dump({
+				"profile": {"target_cities": ["长沙"], "salary_min": 8, "salary_max": 13},
+				"ai": {"service": "anthropic", "model": "old-model", "api_key": "test-api-key-12345678"},
+			}, sort_keys=False), encoding="utf-8")
+			server.set_base_dir(Path(tmp))
+			server._write_config(server.load_config(config_path))
+			credentials = Path(tmp) / ".config.credentials.yaml"
+			self.assertTrue(credentials.exists())
+			body = json.dumps({"throttle": {"send_windows": ["10:00-12:00"]}}).encode()
+			environ = {
+				"REQUEST_METHOD": "POST", "PATH_INFO": "/api/config", "QUERY_STRING": "",
+				"CONTENT_LENGTH": str(len(body)), "CONTENT_TYPE": "application/json",
+				"SERVER_NAME": "127.0.0.1", "SERVER_PORT": "8686",
+				"wsgi.version": (1, 0), "wsgi.url_scheme": "http",
+				"wsgi.input": io.BytesIO(body), "wsgi.errors": io.StringIO(),
+				"wsgi.multithread": False, "wsgi.multiprocess": False, "wsgi.run_once": False,
+			}
+			status = {}
+			response = b"".join(
+				chunk if isinstance(chunk, bytes) else chunk.encode()
+				for chunk in server.app(environ, lambda s, h, e=None: status.update(status=s))
+			)
+			saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+			self.assertTrue(status["status"].startswith("200"), response)
+			self.assertEqual(saved["throttle"]["send_windows"], ["10:00-12:00"])
+			self.assertEqual(saved["profile"]["target_cities"], ["长沙"])
+			self.assertTrue(credentials.exists())
+			self.assertEqual(server.load_config(config_path)["ai"]["api_key"], "test-api-key-12345678")
+
+	def test_merge_config_post_honours_explicit_credential_clear(self):
+		existing = {
+			"ai": {"service": "anthropic", "api_key": "old-key", "auth_token": "old-token"},
+			"profile": {"salary_min": 8},
+		}
+		merged = server._merge_config_post(existing, {"ai": {"service": "deepseek"}})
+		self.assertNotIn("api_key", merged["ai"])
+		self.assertNotIn("auth_token", merged["ai"])
+		self.assertEqual(merged["profile"]["salary_min"], 8)
+
 if __name__ == "__main__":
 	unittest.main()
