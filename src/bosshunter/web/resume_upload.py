@@ -145,9 +145,9 @@ def _table_to_markdown(table: ElementTree.Element) -> list[str]:
 			cell_text = " / ".join(
 				text for paragraph in cell.findall(f"./{_W}p") if (text := _element_text(paragraph))
 			)
-			if cell_text:
-				cells.append(cell_text)
-		if cells:
+			# Keep empty cells as placeholders so later columns do not shift left.
+			cells.append(cell_text)
+		if any(cells):
 			rows.append(" | ".join(cells))
 	return rows
 
