@@ -87,12 +87,23 @@ def _validate_records(records: list[dict[str, Any]], *, min_count: int = 0) -> d
 	if min_count and len(records) < min_count:
 		raise ValueError(f"城市快照数量不足（至少需要 {min_count} 个）")
 	by_code: dict[str, dict[str, Any]] = {}
+	seen_names: set[str] = set()
 	for record in records:
 		normalized = _city_record(record)
 		if not normalized:
 			raise ValueError("城市快照包含空名称或无效编码")
 		if normalized["code"] in by_code:
 			raise ValueError("城市编码重复")
+		# Lookup is by name (get_city_map), so a duplicate name with a second
+		# code would silently shadow the first entry depending on sort order.
+		if normalized["name"] in seen_names:
+			raise ValueError("城市名称重复")
+		# 全国 is a synthetic entry with a fixed code: a snapshot that binds
+		# the name to another code, or the code to another city, would make
+		# 全国 search the wrong place and suppress the synthetic entry.
+		if (normalized["name"] == _NATIONAL_CITY["name"]) != (normalized["code"] == _NATIONAL_CITY["code"]):
+			raise ValueError("全国城市编码不正确")
+		seen_names.add(normalized["name"])
 		by_code[normalized["code"]] = normalized
 	for name, code in _REQUIRED_CITY_CODES.items():
 		if not any(item["name"] == name and item["code"] == code for item in by_code.values()):
