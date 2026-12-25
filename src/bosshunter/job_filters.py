@@ -60,12 +60,27 @@ def matching_blocked_company(company: str, blocked_companies: list[str]) -> str 
 
 
 _HR_ACTIVE_NOISE = ("来自boss直聘", "boss直聘", "kanzhun", "直聘", "boss", "来自")
-_HR_ACTIVE_DAY_PATTERNS = (
-    (re.compile(r"(\d+)\s*日内"), 1),
-    (re.compile(r"(\d+)\s*周内"), 7),
-    (re.compile(r"(\d+)\s*月内"), 30),
-    (re.compile(r"(\d+)\s*年内"), 365),
+# 采集器（collection/platforms/boss.py 的 HR_ACTIVE_PATTERN）产出的文案包括
+# 「3天内活跃」「两天内活跃」「3个月内活跃」「十天内活跃」：单位有天/个月，
+# 数字可能是中文。解析器必须覆盖同一集合，否则返回 None 会让预筛放行陈旧 HR。
+_HR_ACTIVE_UNIT_DAYS = {"日": 1, "天": 1, "周": 7, "个月": 30, "月": 30, "年": 365}
+_HR_ACTIVE_PATTERN = re.compile(
+    r"([0-9]+|[一二两三四五六七八九十]+)\s*(个月|日|天|周|月|年)内"
 )
+_CN_DIGITS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+              "六": 6, "七": 7, "八": 8, "九": 9}
+
+
+def _parse_hr_active_number(raw: str) -> int | None:
+    """Parse an Arabic or Chinese numeral as used in HR activity labels."""
+    if raw.isdigit():
+        return int(raw)
+    if "十" in raw:
+        tens, _, ones = raw.partition("十")
+        if (tens and tens not in _CN_DIGITS) or (ones and ones not in _CN_DIGITS):
+            return None
+        return _CN_DIGITS.get(tens, 1) * 10 + _CN_DIGITS.get(ones, 0)
+    return _CN_DIGITS.get(raw)
 
 
 def parse_hr_active_days(value: str) -> int | None:
@@ -80,12 +95,14 @@ def parse_hr_active_days(value: str) -> int | None:
     text = text.replace(" ", "")
     if not text:
         return None
-    if "刚刚" in text or "今日" in text:
+    # 「不在线/未在线」含「在线」子串，否定前缀时不能判 0 天（离线同理走未知）。
+    if re.search(r"(?<![不未])在线", text) or "刚刚" in text or "今日" in text:
         return 0
-    for pattern, unit_days in _HR_ACTIVE_DAY_PATTERNS:
-        match = pattern.search(text)
-        if match:
-            return int(match.group(1)) * unit_days
+    match = _HR_ACTIVE_PATTERN.search(text)
+    if match:
+        amount = _parse_hr_active_number(match.group(1))
+        if amount is not None:
+            return amount * _HR_ACTIVE_UNIT_DAYS[match.group(2)]
     if "本周" in text:
         return 7
     if "本月" in text:

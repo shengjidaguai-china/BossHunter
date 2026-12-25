@@ -49,6 +49,21 @@ class JobFilterTests(unittest.TestCase):
             "2周内活跃": 14,
             "本月活跃": 30,
             "2月内活跃": 60,
+            "在线": 0,
+            "当前在线": 0,
+            "不在线": None,
+            "未在线": None,
+            "离线": None,
+            "HR不在线": None,
+            "当前未在线": None,
+            "3天内活跃": 3,
+            "两天内活跃": 2,
+            "十天内活跃": 10,
+            "十五天内活跃": 15,
+            "二十天内活跃": 20,
+            "3个月内活跃": 90,
+            "三个月内活跃": 90,
+            "两周内活跃": 14,
             "近半年活跃": 180,
             "半年前活跃": 181,
             "刚刚kanzhun活跃": 0,
@@ -67,6 +82,14 @@ class JobFilterTests(unittest.TestCase):
             {"profile": {"hr_active_max_days": 30}},
         )
 
+        self.assertEqual(score, 0)
+        self.assertIn("HR 活跃度过旧", reason)
+
+    def test_quick_score_filters_stale_collector_format_hr_activity(self):
+        score, reason = quick_score(
+            {"title": "Java 开发", "company": "某科技", "salary": "15-25K", "hr_active": "3个月内活跃"},
+            {"profile": {"hr_active_max_days": 30}},
+        )
         self.assertEqual(score, 0)
         self.assertIn("HR 活跃度过旧", reason)
 
