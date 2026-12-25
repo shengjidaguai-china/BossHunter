@@ -27,6 +27,13 @@ TERMINAL_STATUSES = {"completed", "failed", "stopped"}
 ACTIVE_STATUSES = {"running", "stopping"}
 DEADLINE_MODES = {"full", "monitor", "deliver"}
 
+# Bounds so a long-lived workbench process cannot grow without limit: each
+# task keeps only its most recent log lines, and only the most recent
+# terminal tasks are retained for status polling. The frontend reads the
+# active/last task (and the tail of its logs), never the full history.
+MAX_TASK_LOGS = 500
+MAX_RETAINED_TERMINAL_TASKS = 20
+
 
 class TaskAlreadyRunningError(RuntimeError):
     """Raised when a mutually exclusive workbench task is already active."""
@@ -49,13 +56,19 @@ class WorkbenchTask:
     progress: dict[str, Any] = field(default_factory=dict)
     context: dict[str, Any] = field(default_factory=dict, repr=False)
 
+    def append_log(self, message: str) -> None:
+        self.logs.append(message)
+        if len(self.logs) > MAX_TASK_LOGS:
+            del self.logs[: len(self.logs) - MAX_TASK_LOGS]
+
     def snapshot(self) -> dict:
         return {
             "id": self.id,
             "mode": self.mode,
             "label": self.label,
             "status": self.status,
-            "logs": list(self.logs),
+            # Slice defensively: some callers still append to logs directly.
+            "logs": list(self.logs[-MAX_TASK_LOGS:]),
             "error": self.error,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -123,9 +136,10 @@ class WorkbenchTaskRunner:
                 task.stop_requested.set()
                 task.status = "stopped"
                 task.stop_reason = "今日发送时间窗口已截止，后台未启动"
-                task.logs.append(task.stop_reason)
+                task.append_log(task.stop_reason)
                 task.updated_at = datetime.now().isoformat(timespec="seconds")
                 self._tasks[task.id] = task
+                self._prune_terminal_tasks_locked()
                 return task.snapshot()
 
             # Persist start settings under the same lock as admission. A failed
@@ -146,10 +160,13 @@ class WorkbenchTaskRunner:
 
     def status(self) -> dict:
         with self._lock:
-            active = self._active_task_locked()
             tasks = [task.snapshot() for task in self._tasks.values()]
+            active = next(
+                (snap for snap in tasks if snap["status"] in ACTIVE_STATUSES),
+                None,
+            )
             return {
-                "active": active.snapshot() if active else None,
+                "active": active,
                 "last_task": tasks[-1] if tasks else None,
                 "tasks": tasks,
             }
@@ -171,7 +188,7 @@ class WorkbenchTaskRunner:
             task.status = "stopping"
             task.stop_reason = reason
             if reason and (not task.logs or task.logs[-1] != reason):
-                task.logs.append(reason)
+                task.append_log(reason)
             task.updated_at = datetime.now().isoformat(timespec="seconds")
             confirmation_event = task.context.get("confirmation_event")
             if isinstance(confirmation_event, Event):
@@ -210,6 +227,7 @@ class WorkbenchTaskRunner:
         finally:
             with self._lock:
                 timer = self._deadline_timers.pop(task.id, None)
+                self._prune_terminal_tasks_locked()
             if timer:
                 timer.cancel()
 
@@ -218,6 +236,23 @@ class WorkbenchTaskRunner:
             self.stop(task_id, "已到发送时间窗口截止时间，后台自动停止")
         except KeyError:
             return
+
+    def _prune_terminal_tasks_locked(self) -> None:
+        """Drop all but the most recent terminal tasks. Caller holds _lock."""
+        terminal_ids = [
+            task_id
+            for task_id, task in self._tasks.items()
+            if task.status in TERMINAL_STATUSES
+        ]
+        excess = len(terminal_ids) - MAX_RETAINED_TERMINAL_TASKS
+        if excess <= 0:
+            return
+        for task_id in terminal_ids[:excess]:
+            del self._tasks[task_id]
+            self._threads.pop(task_id, None)
+            timer = self._deadline_timers.pop(task_id, None)
+            if timer:
+                timer.cancel()
 
     def _active_task_locked(self) -> WorkbenchTask | None:
         for task in self._tasks.values():
