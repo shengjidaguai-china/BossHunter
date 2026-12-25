@@ -314,6 +314,25 @@ def _salary_within_range(
     return score > 0
 
 
+def _parse_total(value: object, fallback: int = 0) -> int:
+    """Safely parse an API-reported total count.
+
+    The platform may return a non-numeric total (``"abc"``, ``"1,234"``,
+    a list/dict, ...); ``int(value or 0)`` then raises and aborts the whole
+    collection round. Degrade to ``fallback`` instead -- callers pass
+    ``len(items)`` (the same fallback already used when the field is
+    missing, so empty results degrade to 0 / ``no_results``). Numeric
+    strings keep parsing as before; negatives clamp to 0; bools are not
+    counts and also degrade to the fallback.
+    """
+    if isinstance(value, bool):
+        return max(fallback, 0)
+    try:
+        return max(int(value), 0)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return max(fallback, 0)
+
+
 def _analyze_api_response(http_status: int, content_type: str, body: str) -> dict:
     """分析 51job API 原始返回，输出 {ok, level, signal, note, jobs, total}。
 
@@ -356,6 +375,7 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
     if not isinstance(items, list):
         items = []
     total = job_block.get("totalCount") or job_block.get("total") or len(items)
+    total_value = _parse_total(total, len(items))
 
     if status != "1":
         combined = (message + " " + str(resultbody)[:200]).lower()
@@ -364,10 +384,9 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
         signal = "hard_risk" if level == 3 else "api_limited"
         return {"ok": False, "level": level, "signal": signal,
                 "note": f"status={status} message={message or '(空)'}",
-                "jobs": [], "total": int(total or 0)}
+                "jobs": [], "total": total_value}
 
     if not items:
-        total_value = int(total or 0)
         if total_value == 0:
             return {"ok": True, "level": 0, "signal": "no_results",
                     "note": "status=1 且搜索结果为空",
@@ -377,7 +396,7 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
                 "jobs": [], "total": total_value}
 
     return {"ok": True, "level": 0, "signal": "ok",
-            "note": "正常", "jobs": items, "total": int(total or len(items))}
+            "note": "正常", "jobs": items, "total": total_value}
 
 
 def _reason_code_for(analysis: dict) -> str:
@@ -407,7 +426,7 @@ class _ApiRateLimiter:
         self._set_tier(total_requests)
 
     def _set_tier(self, total_requests: int | None) -> None:
-        n = int(total_requests or 0)
+        n = _parse_total(total_requests, 0)
         if n <= API_ADAPTIVE_LIGHT:
             self._gap_range = (API_RATE_GAP_MIN, API_RATE_GAP_MAX)
             self._break_range = (API_BURST_BREAK_MIN, API_BURST_BREAK_MAX)
@@ -1039,7 +1058,7 @@ class Job51Collector:
         真实末页内，避免翻到「不存在的页」时拿到 HTML → 被误判 non_json（L3）→
         误停整个平台任务。fallback 为拿不到 total 时的兜底页数（保持原上限）。
         """
-        total = int(analysis.get("total") or 0)
+        total = _parse_total(analysis.get("total"), 0)
         if total <= 0:
             return fallback
         total_pages = (total + API_PAGE_SIZE - 1) // API_PAGE_SIZE
