@@ -944,5 +944,22 @@ class ThinkingRejectionCacheTests(unittest.TestCase):
         self.assertEqual(post.call_args.kwargs["json"]["thinking"], {"type": "disabled"})
 
 
+
+class CoerceIntTests(unittest.TestCase):
+    def test_infinite_thinking_budget_falls_back_to_default(self):
+        # YAML .inf/-.inf parse to float infinity; int() raises OverflowError,
+        # which used to escape _coerce_int and crash resolve_thinking_options.
+        for value in (float("inf"), float("-inf")):
+            with self.subTest(value=value):
+                mode, budget = credentials.resolve_thinking_options(
+                    {"ai": {"thinking_budget": value}}
+                )
+                self.assertEqual(budget, 2048)
+
+    def test_coerce_int_keeps_clamping_finite_values(self):
+        self.assertEqual(credentials._coerce_int(999999, 2048, 1024, 32768), 32768)
+        self.assertEqual(credentials._coerce_int("bad", 2048, 1024, 32768), 2048)
+        self.assertEqual(credentials._coerce_int(float("nan"), 2048, 1024, 32768), 2048)
+
 if __name__ == "__main__":
     unittest.main()
