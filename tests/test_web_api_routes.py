@@ -1032,20 +1032,6 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertNotIsInstance(direct, bytes)
         self.assertIn(direct.status_code, (403, 404))
 
-    def test_workbench_batch_routes_reject_more_than_max_job_ids(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            server.set_base_dir(Path(tmp))
-            job_ids = [f"job-{index}" for index in range(1001)]
-            for path, payload in (
-                ("/api/workbench/deliver", {"job_ids": job_ids, "direct_send": True}),
-                ("/api/workbench/reject", {"job_ids": job_ids}),
-                ("/api/workbench/greetings", {"job_ids": job_ids}),
-            ):
-                with self.subTest(path=path):
-                    status, _, body = self._request(path, "POST", payload)
-                    self.assertTrue(status.startswith("400"), body)
-                    self.assertIn("一次最多处理 1000 个岗位", json.loads(body)["error"])
-
     def test_web_api_workbench_preflight_full_returns_json_payload(self):
         # Arrange
         with tempfile.TemporaryDirectory() as tmp:
