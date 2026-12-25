@@ -93,4 +93,15 @@ describe('dashboard progress polling', () => {
     expect(result.current.workbench.task).toBeNull()
     expect(result.current.history).toEqual([])
   })
+
+  it('ignores non-array history and non-object workbench payloads', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) =>
+      jsonResponse(String(input).startsWith('/api/history') ? { bad: true } : null)
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const { result } = renderHook(() => useDashboard('all'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.history).toEqual([])
+    expect(result.current.workbench.pending_greetings).toEqual([])
+  })
 })
