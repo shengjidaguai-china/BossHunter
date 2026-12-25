@@ -448,7 +448,7 @@ def _task_config(extra: dict | None = None) -> dict:
 
 
 def _log(task: WorkbenchTask, message: str) -> None:
-	task.logs.append(message)
+	task.append_log(message)
 
 
 def _record_collect_progress(task: WorkbenchTask, state: dict) -> None:
