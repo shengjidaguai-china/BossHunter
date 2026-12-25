@@ -1010,6 +1010,28 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertTrue(headers["Content-Type"].startswith("application/javascript"))
         self.assertIn("console.log", body)
 
+    def test_web_assets_reject_sibling_prefix_traversal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            frontend_dir = Path(tmp)
+            assets_dir = frontend_dir / "assets"
+            secret_dir = frontend_dir / "assets-secret"
+            assets_dir.mkdir()
+            secret_dir.mkdir()
+            (assets_dir / "app.js").write_text("console.log('ok')\n", encoding="utf-8")
+            (secret_dir / "key.txt").write_text("SECRET_TOKEN", encoding="utf-8")
+
+            with patch.object(server, "FRONTEND_DIR", frontend_dir):
+                ok_status, _, ok_body = self._request("/assets/app.js")
+                bad_status, _, bad_body = self._request("/assets/../assets-secret/key.txt")
+                direct = server._serve_static("../assets-secret/key.txt", assets_dir)
+
+        self.assertTrue(ok_status.startswith("200"))
+        self.assertIn("console.log", ok_body)
+        self.assertTrue(bad_status.startswith(("403", "404")), bad_status)
+        self.assertNotIn("SECRET_TOKEN", bad_body)
+        self.assertNotIsInstance(direct, bytes)
+        self.assertIn(direct.status_code, (403, 404))
+
     def test_web_api_workbench_preflight_full_returns_json_payload(self):
         # Arrange
         with tempfile.TemporaryDirectory() as tmp:
@@ -1190,7 +1212,7 @@ class WebApiRouteTests(unittest.TestCase):
             finally:
                 db.close()
 
-            for days, expected_days in ((7, 7), (1, 1), (0, 1), (-1, 0)):
+            for days, expected_days in ((7, 7), (1, 1)):
                 with self.subTest(days=days):
                     status, _, body = self._request(f"/api/activity?days={days}")
                     self.assertTrue(status.startswith("200"), body)
@@ -5291,3 +5313,55 @@ class WebApiRouteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _get_status(path):
+    result = {}
+    path_info, _, query = path.partition("?")
+    environ = {
+        "REQUEST_METHOD": "GET", "PATH_INFO": path_info, "QUERY_STRING": query,
+        "SERVER_NAME": "127.0.0.1", "SERVER_PORT": "8686",
+        "wsgi.version": (1, 0), "wsgi.url_scheme": "http",
+        "wsgi.input": io.BytesIO(b""), "wsgi.errors": io.StringIO(),
+        "wsgi.multithread": False, "wsgi.multiprocess": False, "wsgi.run_once": False,
+    }
+    body = b"".join(
+        chunk if isinstance(chunk, bytes) else chunk.encode()
+        for chunk in server.app(environ, lambda s, h, e=None: result.update(status=s))
+    )
+    return result["status"], body
+
+
+def test_list_endpoints_reject_invalid_integer_params(tmp_path):
+    server.set_base_dir(tmp_path)
+    for path in (
+        "/api/activity?days=abc",
+        "/api/activity?days=0",
+        "/api/activity?days=91",
+        "/api/activity?days=-1",
+        "/api/top-companies?limit=abc",
+        "/api/top-companies?limit=-1",
+        "/api/top-companies?limit=0",
+        "/api/top-companies?limit=201",
+        "/api/history?limit=abc",
+        "/api/history?limit=-1",
+        "/api/history?limit=0",
+        "/api/history?limit=201",
+    ):
+        status, body = _get_status(path)
+        assert status.startswith("400"), (path, status, body)
+
+
+def test_list_endpoints_accept_valid_integer_params(tmp_path):
+    server.set_base_dir(tmp_path)
+    for path in (
+        "/api/activity",
+        "/api/activity?days=1",
+        "/api/activity?days=90",
+        "/api/top-companies?limit=1",
+        "/api/top-companies?limit=200",
+        "/api/history?limit=1",
+        "/api/history?limit=200",
+    ):
+        status, body = _get_status(path)
+        assert status.startswith("200"), (path, status, body)

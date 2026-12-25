@@ -278,13 +278,17 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
     if user_cfg:
         _deep_merge(cfg, user_cfg)
     _normalize_config_sections(cfg)
-    preset = AI_SERVICE_PRESETS.get(cfg["ai"].get("service"), {})
+    user_ai = user_cfg.get("ai") if isinstance(user_cfg.get("ai"), dict) else {}
+    service = cfg["ai"].get("service")
+    # A hand-edited non-string service must reach _validate_ai_provider as a
+    # readable ValueError, not crash here on an unhashable dict lookup.
+    preset = AI_SERVICE_PRESETS.get(service, {}) if isinstance(service, str) else {}
     # Only legacy presets inherit the global model when the field is absent.
-    if preset.get("missing_model") != "inherit" and "model" not in (user_cfg.get("ai") or {}):
+    if preset.get("missing_model") != "inherit" and "model" not in user_ai:
         cfg["ai"]["model"] = preset.get("default_model", "")
     if preset.get("provider") == "local_cli":
         cfg["_local_ai_config_path"] = str(config_path.resolve())
-    if cfg["ai"].get("service") == "custom" and "provider" not in (user_cfg.get("ai") or {}):
+    if cfg["ai"].get("service") == "custom" and "provider" not in user_ai:
         cfg["ai"]["provider"] = "openai_compatible"
     _validate_ai_provider(cfg)
     validate_config_send_windows(cfg)
@@ -480,14 +484,14 @@ def _validate_ai_provider(config: dict[str, Any]) -> None:
     """Fail fast when the configured AI provider is not supported."""
     ai_cfg = config.get("ai", {})
     provider = ai_cfg.get("provider", "anthropic")
-    if provider not in SUPPORTED_AI_PROVIDERS:
+    if not isinstance(provider, str) or provider not in SUPPORTED_AI_PROVIDERS:
         raise ValueError("当前版本支持 Anthropic、OpenAI 兼容接口或本机 AI 工具。")
     service = ai_cfg.get("service", "anthropic")
     if provider == "openai_compatible" and service == "anthropic":
         # Legacy configs only had `provider`; preserve them as custom OpenAI-compatible.
         ai_cfg["service"] = "custom"
         service = "custom"
-    if service not in SUPPORTED_AI_SERVICES:
+    if not isinstance(service, str) or service not in SUPPORTED_AI_SERVICES:
         raise ValueError("未知 AI 服务商，请选择服务商预设或使用 custom 自定义服务。")
     expected_provider = AI_SERVICE_PRESETS[service]["provider"]
     if service != "custom" and provider != expected_provider:
@@ -495,12 +499,12 @@ def _validate_ai_provider(config: dict[str, Any]) -> None:
     if service == "custom" and provider == "local_cli":
         raise ValueError("自定义服务请选择 OpenAI 兼容或 Anthropic 协议。")
     auth_mode = ai_cfg.get("auth_mode", AI_SERVICE_PRESETS[service]["auth_mode"])
-    if auth_mode not in {"api_key", "none"}:
+    if not isinstance(auth_mode, str) or auth_mode not in {"api_key", "none"}:
         raise ValueError("AI 认证方式仅支持 api_key 或 none。")
     if auth_mode == "none" and ai_cfg["provider"] != "openai_compatible":
         raise ValueError("无需认证模式仅适用于 OpenAI 兼容接口。")
     token_field = ai_cfg.get("token_limit_field", AI_SERVICE_PRESETS[service]["token_limit_field"])
-    if token_field not in {"max_tokens", "max_completion_tokens"}:
+    if not isinstance(token_field, str) or token_field not in {"max_tokens", "max_completion_tokens"}:
         raise ValueError("输出 Token 参数仅支持 max_tokens 或 max_completion_tokens。")
 
 
