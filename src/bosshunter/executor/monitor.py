@@ -1033,12 +1033,9 @@ def _open_conversation(job: dict, config: dict) -> str | None:
                 if _wait_or_stop(config, 2):
                     close_tab(target_id)
                     return None
-                # Verify we're in a chat page
+                # Verify we're actually on a chat page (job detail pages also contain zhipin.com).
                 info = get_page_info(target_id)
                 if info and "chat" in (info.get("url") or ""):
-                    return target_id
-                # Sometimes click navigates to chat
-                if info and "zhipin.com" in (info.get("url") or ""):
                     return target_id
 
             close_tab(target_id)
