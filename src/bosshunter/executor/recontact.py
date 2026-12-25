@@ -290,7 +290,7 @@ def send_recontacts(config: dict, *, db_path: Path | None = None) -> dict:
                     if result.get("success"):
                         with conn:
                             conn.execute(
-                                "UPDATE jobs SET status='follow_up_sent', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                                "UPDATE jobs SET status='follow_up_sent', updated_at=CURRENT_TIMESTAMP WHERE id=? AND deleted_at IS NULL AND status IN ('sent','follow_up_sent')",
                                 (job_id,),
                             )
                             conn.execute(
