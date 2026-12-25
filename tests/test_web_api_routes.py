@@ -2835,6 +2835,80 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertEqual(job_status, "ready")
         self.assertEqual(approved_history, 0)
 
+    def test_web_api_deliver_deadline_stopped_does_not_mark_approved(self):
+        executed = Event()
+        runner = WorkbenchTaskRunner({"deliver": lambda task, config: executed.set()})
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("ready-job"))
+                update_job_status(db, "ready-job", "ready")
+                update_job_greeting(db, "ready-job", "已经确认的招呼语")
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+            deadline = datetime.now() - timedelta(minutes=1)
+            with patch.object(server, "task_runner", runner), patch(
+                "bosshunter.web.tasks._deadline_from_config", return_value=deadline
+            ):
+                response_status, _, response_body = self._request(
+                    "/api/workbench/deliver",
+                    method="POST",
+                    json_body={"job_ids": ["ready-job"], "direct_send": True},
+                )
+            verify_db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                job_status = verify_db.execute(
+                    "SELECT status FROM jobs WHERE id = ?", ("ready-job",)
+                ).fetchone()["status"]
+                approved_history = verify_db.execute(
+                    "SELECT COUNT(*) FROM history WHERE job_id = ? AND action = ?",
+                    ("ready-job", "approved"),
+                ).fetchone()[0]
+            finally:
+                verify_db.close()
+        self.assertTrue(response_status.startswith("409"), response_body)
+        self.assertIn("今日发送时间窗口已截止", response_body)
+        self.assertFalse(executed.is_set())
+        self.assertEqual(job_status, "ready")
+        self.assertEqual(approved_history, 0)
+
+    def test_web_api_deliver_start_conflict_does_not_mark_approved(self):
+        runner = WorkbenchTaskRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("ready-job"))
+                update_job_status(db, "ready-job", "ready")
+                update_job_greeting(db, "ready-job", "已经确认的招呼语")
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+            with patch.object(server, "task_runner", runner), patch.object(
+                runner, "start", side_effect=TaskAlreadyRunningError("已有任务运行中")
+            ):
+                response_status, _, response_body = self._request(
+                    "/api/workbench/deliver",
+                    method="POST",
+                    json_body={"job_ids": ["ready-job"], "direct_send": True},
+                )
+            verify_db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                job_status = verify_db.execute(
+                    "SELECT status FROM jobs WHERE id = ?", ("ready-job",)
+                ).fetchone()["status"]
+                approved_history = verify_db.execute(
+                    "SELECT COUNT(*) FROM history WHERE job_id = ? AND action = ?",
+                    ("ready-job", "approved"),
+                ).fetchone()[0]
+            finally:
+                verify_db.close()
+        self.assertTrue(response_status.startswith("409"), response_body)
+        self.assertEqual(job_status, "ready")
+        self.assertEqual(approved_history, 0)
+
     def test_web_api_full_task_continues_delivery_and_monitoring_after_confirmation(self):
         # Arrange
         calls = []
