@@ -186,10 +186,12 @@ class YupaoCollector:
 
     def collect(self, request: PlatformCollectionRequest, hooks: CollectorHooks) -> PlatformCollectionResult:
         platform = self.platform
-        throttle = self.config.get("throttle", {})
+        # Align with job51/zhilian/liepin: config.yaml is hand-edited, so the
+        # throttle block may be a non-dict and the probability a string.
+        throttle = self.config.get("throttle", {}) if isinstance(self.config.get("throttle"), dict) else {}
         if not SendWindowChecker(throttle.get("send_windows", ["09:00-16:00"])).is_active():
             return PlatformCollectionResult(platform, "completed", "outside_window", "当前不在采集时间窗口")
-        if should_take_day_off(throttle.get("day_off_probability", 0.05)):
+        if should_take_day_off(float(throttle.get("day_off_probability", 0.05))):
             return PlatformCollectionResult(platform, "completed", "day_off", "今日按配置休息")
         if hooks.stop_event is not None and hooks.stop_event.is_set():
             return PlatformCollectionResult(platform, "stopped", "user_stopped", "用户已停止")

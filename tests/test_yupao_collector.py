@@ -240,3 +240,33 @@ def test_internship_filter_allows_terms_when_enabled():
     pages.detail["body"] = pages.detail["body"].replace("量化研究员", "Summer Intern")
     assert run(pages, hooks(saved)).status == "completed"
     assert [job.title for job in saved] == ["Summer Intern"]
+
+
+def test_string_day_off_probability_does_not_crash_collection():
+    # config.yaml is hand-edited; a quoted probability must not abort the
+    # whole run with TypeError (job51/zhilian/liepin already coerce with float).
+    pages, saved = Pages(), []
+    config = {
+        "profile": {"allow_internship": True, "filter_unparsed_salary": False},
+        "throttle": {"day_off_probability": "0", "send_windows": ["00:00-23:59"]},
+    }
+    request = PlatformCollectionRequest("yupao", [KEYWORD], ["上海"], {"上海": "25"}, max_pages=1)
+    with patch("bosshunter.collection.platforms.yupao.SendWindowChecker.is_active", return_value=True):
+        result = YupaoCollector(config, session=pages, delay=0).collect(request, hooks(saved))
+    assert result.status == "completed"
+
+
+def test_non_dict_throttle_block_falls_back_to_defaults():
+    # `throttle: null` in config.yaml must not raise AttributeError on .get.
+    pages, saved = Pages(), []
+    config = {
+        "profile": {"allow_internship": True, "filter_unparsed_salary": False},
+        "throttle": None,
+    }
+    request = PlatformCollectionRequest("yupao", [KEYWORD], ["上海"], {"上海": "25"}, max_pages=1)
+    with (
+        patch("bosshunter.collection.platforms.yupao.SendWindowChecker.is_active", return_value=True),
+        patch("bosshunter.collection.platforms.yupao.should_take_day_off", return_value=False),
+    ):
+        result = YupaoCollector(config, session=pages, delay=0).collect(request, hooks(saved))
+    assert result.status == "completed"
