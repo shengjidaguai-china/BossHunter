@@ -445,6 +445,24 @@ class RecontactTests(unittest.TestCase):
             self.assertIsNone(result)
             click.assert_not_called()
 
+    def test_send_success_does_not_overwrite_concurrent_replied_status(self):
+        self.seed("concurrent-reply")
+        def send_then_flip(job, text, cfg):
+            db = get_db(self.path)
+            db.execute("UPDATE jobs SET status='replied' WHERE id=?", (job["id"],))
+            db.commit()
+            db.close()
+            return {"success": True}, None
+        with (
+            patch("bosshunter.executor.sender._send_greeting_once", side_effect=send_then_flip),
+            patch("bosshunter.executor.sender.close_tab"),
+        ):
+            report = recontact.send_recontacts(self.config(["concurrent-reply"]), db_path=self.path)
+        self.assertEqual(report["sent"], 1)
+        db = get_db(self.path)
+        self.assertEqual(db.execute("SELECT status FROM jobs WHERE id='concurrent-reply'").fetchone()[0], "replied")
+        db.close()
+
 
 if __name__ == "__main__":
     unittest.main()
