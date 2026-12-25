@@ -958,7 +958,7 @@ class WebApiRouteTests(unittest.TestCase):
             finally:
                 db.close()
 
-            for days, expected_days in ((7, 7), (1, 1), (0, 1), (-1, 0)):
+            for days, expected_days in ((7, 7), (1, 1)):
                 with self.subTest(days=days):
                     status, _, body = self._request(f"/api/activity?days={days}")
                     self.assertTrue(status.startswith("200"), body)
@@ -5059,3 +5059,55 @@ class WebApiRouteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _get_status(path):
+    result = {}
+    path_info, _, query = path.partition("?")
+    environ = {
+        "REQUEST_METHOD": "GET", "PATH_INFO": path_info, "QUERY_STRING": query,
+        "SERVER_NAME": "127.0.0.1", "SERVER_PORT": "8686",
+        "wsgi.version": (1, 0), "wsgi.url_scheme": "http",
+        "wsgi.input": io.BytesIO(b""), "wsgi.errors": io.StringIO(),
+        "wsgi.multithread": False, "wsgi.multiprocess": False, "wsgi.run_once": False,
+    }
+    body = b"".join(
+        chunk if isinstance(chunk, bytes) else chunk.encode()
+        for chunk in server.app(environ, lambda s, h, e=None: result.update(status=s))
+    )
+    return result["status"], body
+
+
+def test_list_endpoints_reject_invalid_integer_params(tmp_path):
+    server.set_base_dir(tmp_path)
+    for path in (
+        "/api/activity?days=abc",
+        "/api/activity?days=0",
+        "/api/activity?days=91",
+        "/api/activity?days=-1",
+        "/api/top-companies?limit=abc",
+        "/api/top-companies?limit=-1",
+        "/api/top-companies?limit=0",
+        "/api/top-companies?limit=201",
+        "/api/history?limit=abc",
+        "/api/history?limit=-1",
+        "/api/history?limit=0",
+        "/api/history?limit=201",
+    ):
+        status, body = _get_status(path)
+        assert status.startswith("400"), (path, status, body)
+
+
+def test_list_endpoints_accept_valid_integer_params(tmp_path):
+    server.set_base_dir(tmp_path)
+    for path in (
+        "/api/activity",
+        "/api/activity?days=1",
+        "/api/activity?days=90",
+        "/api/top-companies?limit=1",
+        "/api/top-companies?limit=200",
+        "/api/history?limit=1",
+        "/api/history?limit=200",
+    ):
+        status, body = _get_status(path)
+        assert status.startswith("200"), (path, status, body)
