@@ -85,9 +85,14 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
     }
   }
 
-  const loadRuns = useCallback(async () => {
+  const loadRuns = useCallback(async (force = false) => {
     // A slow response must not overlap the next poll and overwrite a newer progress value.
-    if (runsRequestRef.current) return
+    if (runsRequestRef.current) {
+      if (!force) return
+      runsRequestRevisionRef.current += 1
+      runsRequestRef.current.abort()
+      runsRequestRef.current = null
+    }
     const controller = new AbortController()
     const revision = ++runsRequestRevisionRef.current
     runsRequestRef.current = controller
@@ -157,7 +162,7 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
       const res = await fetch(`/api/scoring/runs/${run.id}/${action}`, { method: 'POST' })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || '评分任务操作失败')
-      await loadRuns()
+      await loadRuns(true)
       await loadPreview()
       setMessage(action === 'resume' ? '已从剩余岗位继续评分。' : action === 'pause' ? '已请求暂停，当前完成结果会保留。' : res.status === 202 ? '已请求结束，正在等待评分处理退出。' : '已结束评分任务。')
     } catch (err) {
