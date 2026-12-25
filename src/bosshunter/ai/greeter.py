@@ -195,10 +195,54 @@ def _normalize_url(value: str) -> str:
     return f"{parsed.netloc.lower()}{path}{suffix}"
 
 
+# Bare "word.word" tokens in a greeting are usually technology names
+# (Node.js, ASP.NET) or file names (resume.pdf), not URLs. A bare token only
+# counts as a URL when its suffix is a well-known TLD (or it has a subdomain);
+# anything with a scheme, www., path, port, query or fragment always counts.
+_TECH_NAMES = {
+    "node.js", "vue.js", "next.js", "nuxt.js", "react.js", "angular.js",
+    "express.js", "three.js", "d3.js", "ember.js", "backbone.js",
+    "asp.net", "vb.net", "socket.io",
+}
+_FILE_SUFFIXES = {
+    "js", "ts", "jsx", "tsx", "py", "java", "go", "rs", "rb", "php", "html",
+    "css", "json", "xml", "csv", "md", "txt", "pdf", "doc", "docx", "xls",
+    "xlsx", "ppt", "pptx", "png", "jpg", "jpeg", "gif", "svg", "zip", "tar",
+    "gz", "mp3", "mp4", "mov", "log", "ini", "yaml", "yml", "toml", "exe", "dll",
+}
+_KNOWN_TLDS = {
+    "com", "cn", "net", "org", "io", "co", "me", "dev", "app", "xyz", "top",
+    "site", "online", "info", "biz", "cc", "tv", "ai", "tech", "blog", "shop",
+    "store", "club", "vip", "pro", "name", "work", "life", "world", "today",
+    "company", "network", "systems", "solutions", "services", "email", "group",
+    "zone", "city", "land", "gov", "edu", "hk", "tw", "jp", "kr", "uk", "de",
+    "fr", "us", "ca", "au", "in", "sg",
+}
+
+
+def _is_bare_non_url(candidate: str) -> bool:
+    """True for a scheme/path-less token that is a tech name or file name."""
+    host = candidate.strip().rstrip(".,;:!?").lower()
+    if "://" in host or host.startswith("www.") or any(c in host for c in ":?#"):
+        return False
+    if "/" in host:
+        # "Node.js/Vue.js" lists technologies; a real host/path does not.
+        parts = [part for part in host.split("/") if part]
+        return all(
+            part in _TECH_NAMES or part.rsplit(".", 1)[-1] in _FILE_SUFFIXES
+            for part in parts
+        )
+    labels = host.split(".")
+    if len(labels) < 2 or host in _TECH_NAMES or labels[-1] in _FILE_SUFFIXES:
+        return True
+    return len(labels) == 2 and labels[-1] not in _KNOWN_TLDS
+
+
 def _extract_urls(text: str) -> set[str]:
     return {
         normalized
         for match in URL_PATTERN.findall(str(text or ""))
+        if not _is_bare_non_url(match)
         if (normalized := _normalize_url(match))
     }
 

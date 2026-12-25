@@ -22,7 +22,52 @@ _ALLOWED_FIELDS = frozenset(
     (*_TEXT_LIST_FIELDS, *_OPTIONAL_TEXT_FIELDS, "salary", "allow_internship", "score_threshold", "platform_order", "max_pages")
 )
 _MAX_AGENT_EVALUATIONS = 10
-_GREETING_URL_PATTERN = re.compile(r"(?i)(?:https?://|www\.|[a-z0-9-]+\.[a-z]{2,})(?:/[^\s]*)?")
+_GREETING_URL_PATTERN = re.compile(
+    r"(?i)(?<![\w@.])(?:https?://[^\s<>()\[\]{}\"'，。！？；、：（）【】《》“”‘’`]+|"
+    r"www\.[^\s<>()\[\]{}\"'，。！？；、：（）【】《》“”‘’`]+|"
+    r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}(?:[:/?#][^\s<>()\[\]{}\"'，。！？；、：（）【】《》“”‘’`]*)?)"
+)
+# Bare "word.word" tokens in a greeting are usually technology names
+# (Node.js, ASP.NET) or file names (resume.pdf), not URLs. A bare token only
+# counts as a URL when its suffix is a well-known TLD (or it has a subdomain);
+# anything with a scheme, www., path, port, query or fragment always counts.
+_TECH_NAMES = {
+    "node.js", "vue.js", "next.js", "nuxt.js", "react.js", "angular.js",
+    "express.js", "three.js", "d3.js", "ember.js", "backbone.js",
+    "asp.net", "vb.net", "socket.io",
+}
+_FILE_SUFFIXES = {
+    "js", "ts", "jsx", "tsx", "py", "java", "go", "rs", "rb", "php", "html",
+    "css", "json", "xml", "csv", "md", "txt", "pdf", "doc", "docx", "xls",
+    "xlsx", "ppt", "pptx", "png", "jpg", "jpeg", "gif", "svg", "zip", "tar",
+    "gz", "mp3", "mp4", "mov", "log", "ini", "yaml", "yml", "toml", "exe", "dll",
+}
+_KNOWN_TLDS = {
+    "com", "cn", "net", "org", "io", "co", "me", "dev", "app", "xyz", "top",
+    "site", "online", "info", "biz", "cc", "tv", "ai", "tech", "blog", "shop",
+    "store", "club", "vip", "pro", "name", "work", "life", "world", "today",
+    "company", "network", "systems", "solutions", "services", "email", "group",
+    "zone", "city", "land", "gov", "edu", "hk", "tw", "jp", "kr", "uk", "de",
+    "fr", "us", "ca", "au", "in", "sg",
+}
+
+
+def _is_bare_non_url(candidate: str) -> bool:
+    """True for a scheme/path-less token that is a tech name or file name."""
+    host = candidate.strip().rstrip(".,;:!?").lower()
+    if "://" in host or host.startswith("www.") or any(c in host for c in ":?#"):
+        return False
+    if "/" in host:
+        # "Node.js/Vue.js" lists technologies; a real host/path does not.
+        parts = [part for part in host.split("/") if part]
+        return all(
+            part in _TECH_NAMES or part.rsplit(".", 1)[-1] in _FILE_SUFFIXES
+            for part in parts
+        )
+    labels = host.split(".")
+    if len(labels) < 2 or host in _TECH_NAMES or labels[-1] in _FILE_SUFFIXES:
+        return True
+    return len(labels) == 2 and labels[-1] not in _KNOWN_TLDS
 
 
 class AgentRequestError(ValueError):
@@ -80,7 +125,7 @@ def _validated_agent_greeting(value: Any) -> str:
     greeting = " ".join(value.split())
     if not 20 <= len(greeting) <= 150:
         raise AgentRequestError("greeting 必须在 20-150 字之间")
-    if _GREETING_URL_PATTERN.search(greeting):
+    if any(not _is_bare_non_url(m) for m in _GREETING_URL_PATTERN.findall(greeting)):
         raise AgentRequestError("greeting 不能包含网址；请由用户在确认时自行补充")
     return greeting
 
