@@ -12,7 +12,8 @@ const ZONE_LESS = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/
 export function parseServerTimestamp(value: string | null | undefined): Date | null {
   const trimmed = (value ?? '').trim()
   if (!trimmed) return null
-  const normalized = ZONE_LESS.test(trimmed) ? `${trimmed.replace(' ', 'T')}Z` : trimmed
+  const iso = trimmed.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/, '$1T$2')
+  const normalized = ZONE_LESS.test(trimmed) ? `${iso}Z` : iso
   const date = new Date(normalized)
   return Number.isNaN(date.getTime()) ? null : date
 }
