@@ -277,6 +277,29 @@ class SessionTests(TestCase):
         self.assertGreaterEqual((self.calls[0]["at"] - self.time.start).total_seconds(), 300)
         self.assertEqual(result["state"]["technical_retries"], 1)
 
+    def test_restart_during_normal_rest_preserves_phase_and_retry_budget(self):
+        for phase in ("waiting_round", "waiting_quota", "waiting_risk"):
+            with self.subTest(phase=phase):
+                self.calls = []
+                self.sequence = [("search_page_not_advanced", ["after-rest"])]
+                options = normalize_collection_options({}, self.options(minutes=60))
+                wake = self.time.now() + timedelta(minutes=10)
+                state = {"owner": "dead", "status": "running", "phase": phase,
+                         "deadline_at": options["continuous_collection"]["end_at"],
+                         "next_wake_at": wake.isoformat(), "reason_code": "resting",
+                         "round": 1, "zero_rounds": 0, "technical_retries": 0,
+                         "rate_limit_retries": 0, "keyword_start": {}}
+                session_id = f"restart-{phase}"
+                create_session(self.path, session_id, options, state)
+                result = self.session(session_id).run()
+                self.assertEqual(result["state"]["technical_retries"], 0)
+                self.assertNotIn("service_restarted",
+                                 [item["reason_code"] for item in result["state"]["history"]])
+                # Collection resumes at the preserved wake time, not after an
+                # extra technical-retry rest.
+                self.assertGreaterEqual(self.calls[0]["at"], wake)
+                self.assertLess(self.calls[0]["at"], wake + timedelta(minutes=1))
+
     def test_strict_config_and_supported_mode(self):
         for invalid in ({"max_technical_retries": 3}, {"max_rate_limit_retries": 2}, {"retry_rest_minutes": 1},
                         {"enabled": 1}, {"max_duration_hours": True}, {"unknown": 1}, {"zero_yield_rest_max_minutes": 15}):
