@@ -254,8 +254,16 @@ DEFAULTS: dict[str, Any] = {
 def credentials_path_for(config_path: Path | None = None) -> Path:
     """Return the local credentials file paired with a config file."""
     config_path = Path(config_path or "config.yaml")
-    stem = config_path.stem.lstrip(".") or "config"
-    return config_path.with_name(f".{stem}.credentials.yaml")
+    if config_path.suffix == ".yaml" and not config_path.name.startswith("."):
+        # Canonical name kept for compatibility with existing installs.
+        return config_path.with_name(f".{config_path.stem}.credentials.yaml")
+    # Other names (config.yml, .config.yaml, extensionless) must not share
+    # the canonical file: saving one config would overwrite or delete the
+    # credentials paired with the other.
+    name = config_path.name or "config"
+    if not config_path.suffix:
+        name = f"{name}."
+    return config_path.with_name(f".{name}.credentials.yaml")
 
 
 def load_config(config_path: Path | None = None) -> dict[str, Any]:

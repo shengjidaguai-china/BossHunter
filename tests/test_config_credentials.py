@@ -113,6 +113,32 @@ class ConfigCredentialsTests(unittest.TestCase):
             self.assertNotIn(api_key, config_path.read_text(encoding="utf-8"))
             self.assertTrue(private_path.exists())
 
+    def test_credentials_path_does_not_collide_across_config_names(self):
+        base = Path("runtime")
+        canonical = credentials_path_for(base / "config.yaml")
+        self.assertEqual(canonical, base / ".config.credentials.yaml")
+        others = {
+            credentials_path_for(base / name)
+            for name in ("config.yml", ".config.yaml", "config", "config.YAML")
+        }
+        self.assertNotIn(canonical, others)
+        self.assertEqual(len(others), 4)
+
+    def test_saving_one_config_keeps_other_configs_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            yaml_path = Path(tmp) / "config.yaml"
+            yml_path = Path(tmp) / "config.yml"
+            save_config({"ai": {"api_key": "yaml-config-key"}}, yaml_path)
+            save_config({"ai": {"api_key": "yml-config-key"}}, yml_path)
+
+            self.assertEqual(load_config(yaml_path)["ai"]["api_key"], "yaml-config-key")
+            self.assertEqual(load_config(yml_path)["ai"]["api_key"], "yml-config-key")
+
+            # Clearing credentials for one config must not delete the other's.
+            save_config({"ai": {"service": "anthropic"}}, yml_path)
+            self.assertEqual(load_config(yaml_path)["ai"]["api_key"], "yaml-config-key")
+            self.assertNotIn("api_key", load_config(yml_path)["ai"])
+
 
 if __name__ == "__main__":
     unittest.main()
