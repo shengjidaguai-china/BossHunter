@@ -120,4 +120,4 @@ class PanelTest(unittest.TestCase):
             return "@@ -1 +1 @@\n" if args[-1] == review.RECYCLE else ""
 
         with patch.object(review, "git", git):
-            self.assertEqual(review.sensitive_files("base", "head"), [review.RECYCLE])
+            self.assertEqual(list(review.review_files("base", "head")), [review.RECYCLE])

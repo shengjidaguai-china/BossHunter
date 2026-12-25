@@ -18,7 +18,7 @@ PROTECTED = {
     ".github/workflows/shared-risk.yml", ".github/actions/shared-risk/review.py",
     ".github/CODEOWNERS", "GOVERNANCE.md", "MAINTAINERS.md", "pyproject.toml",
     "scripts/dist/start_windows.ps1", "scripts/macos/install_launcher.command",
-    ROOT + "executor/new.py", ROOT + "browser/runtime/cdp-proxy.mjs",
+    ROOT + "executor/new.py", ROOT + "browser/runtime/new.mjs", ROOT + "browser/new.py",
     ROOT + "collection/capabilities.py", ROOT + "throttle.py", ROOT + "platform_safety.py",
     ROOT + "migrations/new.sql", ROOT + "web/resume_original.py", ROOT + "ui/confirm.py",
     ROOT + "cancellation.py", ROOT + "web/frontend/package-lock.json",
