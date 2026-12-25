@@ -2517,18 +2517,38 @@ def api_job_score_trace(job_id):
 
 @app.route("/api/jobs/<job_id>/mark-resume-sent", method="POST")
 def api_job_mark_resume_sent(job_id):
-	db = _get_web_db()
-	try:
-		row = db.execute("SELECT source_platform FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,)).fetchone()
-		if not row:
-			return _json_response({"error": "岗位不存在或已进入回收站"}, 404)
-		if not platform_supports(str(row["source_platform"] or "boss"), "deliver"):
-			return _json_response({"error": "该岗位来源平台当前不支持投递或简历发送链路"}, 403)
-		update_job_status(db, job_id, "resume_sent")
-		add_history(db, job_id, "resume_sent", "Web Dashboard 标记定制简历已发送")
-		return _json_response({"success": True})
-	finally:
-		db.close()
+	# The dashboard only offers this action from the needs_resume todo list
+	# (HR asked for the resume and the tailored file is waiting to be sent by
+	# hand), so that is the only state it may be marked from. Guard it like
+	# the other job mutations: under the mutation lock, not while a
+	# background task is running, and idempotently for repeat clicks.
+	with job_mutation_lock:
+		conflict = _active_task_mutation_error()
+		if conflict is not None:
+			return conflict
+		db = _get_web_db()
+		try:
+			row = db.execute(
+				"SELECT status, source_platform FROM jobs WHERE id = ? AND deleted_at IS NULL",
+				(job_id,),
+			).fetchone()
+			if not row:
+				return _json_response({"error": "岗位不存在或已进入回收站"}, 404)
+			if not platform_supports(str(row["source_platform"] or "boss"), "deliver"):
+				return _json_response({"error": "该岗位来源平台当前不支持投递或简历发送链路"}, 403)
+			status = str(row["status"] or "")
+			if status == "resume_sent":
+				return _json_response({"success": True, "already_marked": True})
+			if status != "needs_resume":
+				return _json_response({
+					"error": "只有待手动发简历的岗位才能标记简历已发送",
+					"code": "resume_sent_status_blocked",
+				}, 409)
+			update_job_status(db, job_id, "resume_sent")
+			add_history(db, job_id, "resume_sent", "Web Dashboard 标记定制简历已发送")
+			return _json_response({"success": True})
+		finally:
+			db.close()
 
 
 @app.route("/api/jobs/<job_id>/resume/download")
