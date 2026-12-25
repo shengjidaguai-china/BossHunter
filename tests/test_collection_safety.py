@@ -105,6 +105,19 @@ platforms:
             )
             db.close()
 
+    def test_nonfinite_safety_limits_fall_back_instead_of_crashing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = get_db(Path(tmp) / "bosshunter.db")
+            try:
+                config = {"safety": {"daily_platform_page_limit": float("inf"),
+                                     "risk_lock_minutes": float("inf")}}
+                guard = PlatformAccessGuard(db, config, "collection")
+                guard.reserve("search_page", daily_limit=float("inf"))
+                guard.lock("captcha")
+                self.assertIsNotNone(get_active_platform_safety_lock(db))
+            finally:
+                db.close()
+
     def test_global_page_budget_is_shared_across_workflows(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = get_db(Path(tmp) / "bosshunter.db")

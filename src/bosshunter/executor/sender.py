@@ -1302,7 +1302,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                         lock_minutes = config.get("safety", {}).get("risk_lock_minutes", 10)
                         try:
                             lock_minutes = max(int(lock_minutes), 1)
-                        except (TypeError, ValueError):
+                        except (TypeError, ValueError, OverflowError):
                             lock_minutes = 10
                         set_platform_safety_lock(db, error, minutes=lock_minutes)
                         send_report["stop_reason"] = error
@@ -1315,7 +1315,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                         lock_minutes = config.get("safety", {}).get("risk_lock_minutes", 10)
                         try:
                             lock_minutes = max(int(lock_minutes), 1)
-                        except (TypeError, ValueError):
+                        except (TypeError, ValueError, OverflowError):
                             lock_minutes = 10
                         set_platform_safety_lock(db, "consecutive_errors", minutes=lock_minutes)
                         send_report["stop_reason"] = "consecutive_errors"

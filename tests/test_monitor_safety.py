@@ -152,6 +152,21 @@ class MonitorThrottleTests(unittest.TestCase):
             1.5,
         )
 
+    def test_nonfinite_monitor_config_falls_back_to_defaults(self):
+        # Hand-edited YAML can carry .nan/.inf; NaN used to propagate into
+        # sleep intervals and int(inf) crashed the failure guard.
+        from bosshunter.executor import monitor
+
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            config = {
+                "collection": {"collection_delay_multiplier": bad},
+                "monitor": {"interval": bad, "max_consecutive_page_failures": bad},
+            }
+            self.assertEqual(monitor.get_boss_operation_interval_multiplier(config), 1.5)
+            self.assertEqual(monitor.get_effective_monitor_interval_minutes(config), 45)
+            self.assertEqual(monitor._positive_interval_seconds(bad, 60), 60)
+            self.assertEqual(monitor.MonitorSafetyGuard(config).limit, 3)
+
     def test_mark_makes_configured_request_interval_effective(self):
         throttle = RequestThrottle(delay_min=60, delay_max=60)
 

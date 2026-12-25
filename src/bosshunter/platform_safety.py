@@ -47,7 +47,7 @@ class PlatformAccessGuard:
                 stage=self.stage,
                 action=action,
             )
-            if stage_count >= max(int(daily_limit), 1):
+            if stage_count >= _positive_int(daily_limit, 1):
                 raise PlatformSafetyStop(f"daily_{action}_limit")
 
     def reserve(self, action: str, *, daily_limit: int | None = None) -> None:
@@ -95,5 +95,7 @@ class TransientPlatformAccessGuard:
 def _positive_int(value: object, default: int) -> int:
     try:
         return max(int(value), 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # int(float('inf')) raises OverflowError; a hand-edited .inf/.nan in
+        # config must fall back to the default, not crash the safety guard.
         return default
