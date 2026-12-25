@@ -674,5 +674,32 @@ class FullFlowMonitorCooldownTests(unittest.TestCase):
         self.assertIn("首次监测冷却已取消", task.logs)
 
 
+class MatchConversationToJobTests(unittest.TestCase):
+    def test_empty_or_single_character_company_never_fuzzy_matches(self):
+        from bosshunter.executor.monitor import _match_conversation_to_job
+
+        jobs = [{"id": "1", "hr_name": "张三", "company": "某科技有限公司"}]
+        for company in ("", "公"):
+            with self.subTest(company=company):
+                conv = {"hr_name": "张三", "company": company}
+                self.assertIsNone(_match_conversation_to_job(conv, jobs))
+
+    def test_empty_or_single_character_company_never_matches_without_hr(self):
+        from bosshunter.executor.monitor import _match_conversation_to_job
+
+        jobs = [{"id": "1", "hr_name": "", "company": "某科技有限公司"}]
+        for company in ("", "公"):
+            with self.subTest(company=company):
+                conv = {"hr_name": "张三", "company": company}
+                self.assertIsNone(_match_conversation_to_job(conv, jobs))
+
+    def test_partial_company_match_still_works(self):
+        from bosshunter.executor.monitor import _match_conversation_to_job
+
+        job = {"id": "1", "hr_name": "张三", "company": "某科技有限公司"}
+        conv = {"hr_name": "张三", "company": "某科技"}
+        self.assertIs(_match_conversation_to_job(conv, [job]), job)
+
+
 if __name__ == "__main__":
     unittest.main()
