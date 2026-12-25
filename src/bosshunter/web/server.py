@@ -409,7 +409,7 @@ def _preflight_messages(mode: str, config: dict, options: dict | None = None) ->
 			return messages
 		if collection_options.get("auto_score"):
 			resume_path = config.get("profile", {}).get("resume_path", "")
-			if not resume_path or not Path(str(resume_path)).exists():
+			if not resume_path or not Path(str(resume_path)).is_file():
 				messages.append("自动评分前请先在配置页上传 .md、.docx 或 .pdf 简历。")
 			if not (get_ai_api_key(config) or ai_uses_no_auth(config) or local_ai_authorized(config)):
 				messages.append("选择自动评分后，请先配置 AI API Key 或验证授权本机 AI 工具。")
@@ -417,7 +417,7 @@ def _preflight_messages(mode: str, config: dict, options: dict | None = None) ->
 
 	profile = config.get("profile", {})
 	resume_path = profile.get("resume_path", "")
-	if mode in {"full", "rescore"} and (not resume_path or not Path(str(resume_path)).exists()):
+	if mode in {"full", "rescore"} and (not resume_path or not Path(str(resume_path)).is_file()):
 		messages.append("请先在配置页上传 .md、.docx 或 .pdf 简历。")
 
 	if mode == "full":
