@@ -186,6 +186,17 @@ def _restrict_agent_to_local_requests():
 		)
 
 
+@app.hook("after_request")
+def _set_nosniff_header():
+	"""Forbid MIME sniffing on every panel response (API, static, PDF).
+
+	Content types are already set explicitly (JSON, the static MIME map,
+	application/pdf for the resume preview); nosniff is defense in depth
+	so a browser never reinterprets a response as another type.
+	"""
+	response.set_header("X-Content-Type-Options", "nosniff")
+
+
 class ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
 	"""Handle Chrome preconnect sockets without blocking other requests."""
 
@@ -3825,6 +3836,9 @@ def error404(error):
 
 @app.error(500)
 def error500(error):
+	# Bottle builds this HTTPError after after_request ran and overwrites
+	# response headers, so re-apply the nosniff header here.
+	_set_nosniff_header()
 	response.content_type = "application/json; charset=utf-8"
 	return json.dumps({"error": str(error.body)}, ensure_ascii=False)
 

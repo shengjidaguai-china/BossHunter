@@ -597,6 +597,48 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertEqual(json.loads(body), {"error": "Not found"})
         self.assertNotIn("<!doctype html", body.lower())
 
+    def test_nosniff_header_on_api_static_404_and_guard_403(self):
+        # Every panel response forbids MIME sniffing; content types are
+        # already explicit, so this is defense in depth only.
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+            frontend_dir = Path(tmp) / "frontend"
+            assets_dir = frontend_dir / "assets"
+            assets_dir.mkdir(parents=True)
+            (assets_dir / "app.js").write_text("console.log('ok')\n", encoding="utf-8")
+            (frontend_dir / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+
+            with patch.object(server, "FRONTEND_DIR", frontend_dir):
+                responses = {
+                    "health": self._request("/api/health"),
+                    "static": self._request("/assets/app.js"),
+                    "spa": self._request("/"),
+                    "api_404": self._request("/api/does-not-exist"),
+                    # Raised from the before_request guard as an HTTPResponse.
+                    "guard_403": self._request(
+                        "/api/agent/state",
+                        environ_overrides={"REMOTE_ADDR": "192.168.1.5"},
+                    ),
+                }
+                # Unhandled errors bypass after_request header mutation.
+                with patch.object(
+                    server, "_json_response", side_effect=RuntimeError("boom")
+                ):
+                    responses["error_500"] = self._request("/api/health")
+
+        expected_status = {
+            "health": "200",
+            "static": "200",
+            "spa": "200",
+            "api_404": "404",
+            "guard_403": "403",
+            "error_500": "500",
+        }
+        for name, (status, headers, body) in responses.items():
+            with self.subTest(response=name):
+                self.assertTrue(status.startswith(expected_status[name]), body)
+                self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
+
     def test_agent_state_redacts_credentials_and_advertises_tool_workflow(self):
         with tempfile.TemporaryDirectory() as tmp:
             base_dir = Path(tmp)
