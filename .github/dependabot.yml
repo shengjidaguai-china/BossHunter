@@ -1,0 +1,21 @@
+# Weekly dependency update PRs for the three ecosystems this repo uses.
+# Note: workflow actions are still referenced by major-version tags
+# (e.g. actions/checkout@v4). Once they are pinned to commit SHAs,
+# Dependabot's github-actions ecosystem will keep those pins updated.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+  - package-ecosystem: "npm"
+    directory: "/src/bosshunter/web/frontend"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
