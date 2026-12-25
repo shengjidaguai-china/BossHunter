@@ -28,7 +28,12 @@ def _utc_now_naive() -> datetime:
 
 
 class FollowUpIntervalTests(unittest.TestCase):
-    def _run_follow_ups(self, jobs: list[tuple[str, str]], config: dict) -> tuple[int, list[str]]:
+    def _run_follow_ups(
+        self,
+        jobs: list[tuple[str, str]],
+        config: dict,
+        seed_history: list[tuple[str, str]] | None = None,
+    ) -> tuple[int, list[str]]:
         with tempfile.TemporaryDirectory() as tmp:
             db = get_db(Path(tmp) / "bosshunter.db")
             try:
@@ -37,6 +42,11 @@ class FollowUpIntervalTests(unittest.TestCase):
                     db.execute(
                         "UPDATE jobs SET status = 'sent', updated_at = ? WHERE id = ?",
                         (updated_at, job_id),
+                    )
+                for job_id, created_at in seed_history or []:
+                    db.execute(
+                        "INSERT INTO history(job_id, action, detail, created_at) VALUES (?, 'sent', '今日已发送', ?)",
+                        (job_id, created_at),
                     )
                 db.commit()
                 sent_to: list[str] = []
@@ -81,6 +91,53 @@ class FollowUpIntervalTests(unittest.TestCase):
 
         self.assertEqual(count, 1)
         self.assertEqual(sent_to, ["due"])
+
+    def test_follow_ups_share_daily_outreach_quota(self):
+        # Follow-up messages must not exceed throttle.daily_limit even when many
+        # stale jobs are waiting; sender/recontact/follow_up share one day bucket.
+        now = _utc_now_naive()
+        stale = [(f"stale-{i}", (now - timedelta(hours=50)).strftime("%Y-%m-%d %H:%M:%S")) for i in range(3)]
+        business_day = datetime.now(timezone(timedelta(hours=8))).date()
+        day_start_utc = datetime.combine(business_day, datetime.min.time()) - timedelta(hours=8)
+        today_ts = (day_start_utc + timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
+        yesterday_ts = (day_start_utc - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
+        config = {
+            "follow_up": {"enabled": True, "interval_hours": 48, "skip_weekends": False},
+            "throttle": {"daily_limit": 2},
+        }
+
+        count, sent_to = self._run_follow_ups(
+            stale,
+            config,
+            seed_history=[
+                ("already-today", today_ts),
+                ("yesterday", yesterday_ts),
+            ],
+        )
+
+        # One sent today + one follow-up = daily_limit 2; the third stale job is stopped.
+        self.assertEqual(count, 1)
+        self.assertEqual(sent_to, ["stale-0"])
+
+    def test_follow_ups_stop_when_quota_already_exhausted(self):
+        now = _utc_now_naive()
+        stale = [(f"stale-{i}", (now - timedelta(hours=50)).strftime("%Y-%m-%d %H:%M:%S")) for i in range(2)]
+        business_day = datetime.now(timezone(timedelta(hours=8))).date()
+        day_start_utc = datetime.combine(business_day, datetime.min.time()) - timedelta(hours=8)
+        today_ts = (day_start_utc + timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
+        config = {
+            "follow_up": {"enabled": True, "interval_hours": 48, "skip_weekends": False},
+            "throttle": {"daily_limit": 2},
+        }
+
+        count, sent_to = self._run_follow_ups(
+            stale,
+            config,
+            seed_history=[("already-1", today_ts), ("already-2", today_ts)],
+        )
+
+        self.assertEqual(count, 0)
+        self.assertEqual(sent_to, [])
 
 
 if __name__ == "__main__":
