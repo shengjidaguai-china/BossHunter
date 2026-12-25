@@ -159,6 +159,14 @@ class CityCollectionTests(TestCase):
         self.assertEqual(options["platforms"]["boss"]["cities"], ["浙江", "杭州"])
         self.assertEqual(options["platforms"]["boss"]["city_codes"]["浙江"], "101210000")
 
+    def test_malformed_custom_city_code_falls_back_to_catalog(self):
+        options = normalize_collection_options({}, {"platform_order": ["boss"], "platforms": {"boss": {"keywords": ["AI"], "cities": ["北京"], "city_codes": {"北京": "101010100&page=99"}}}})
+        self.assertEqual(options["platforms"]["boss"]["city_codes"], {"北京": "101010100"})
+
+    def test_malformed_custom_code_does_not_resolve_unknown_region(self):
+        with self.assertRaisesRegex(ValueError, "没有可采集的有效城市"):
+            normalize_collection_options({}, {"platform_order": ["boss"], "platforms": {"boss": {"keywords": ["AI"], "cities": ["未知地区"], "city_codes": {"未知地区": "abc&sortType=2"}}}})
+
     def test_timing_gap_remains_stopped_and_preserves_its_reason(self):
         fake = Mock()
         fake.collect.return_value = PlatformCollectionResult("boss", "stopped", "timing_gap", "计时中断")
