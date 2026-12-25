@@ -1,6 +1,7 @@
 """Database module - SQLite storage for jobs, history and state tracking."""
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -93,14 +94,60 @@ class JobManualSentConflictError(ValueError):
         self.not_found = not_found or []
 
 
+def _is_default_data_db(path: Path) -> bool:
+    """True only for the default ``data/bosshunter.db`` layout.
+
+    A user-chosen external database path keeps whatever permissions the
+    user set; only the default data directory (which also holds resumes
+    and reply history) is tightened. Symlinks are left alone so chmod
+    never follows a link onto a file outside the data directory.
+    """
+    return (
+        os.name != "nt"
+        and path.name == "bosshunter.db"
+        and path.parent.name == "data"
+        and not path.is_symlink()
+        and not path.parent.is_symlink()
+    )
+
+
+def _chmod_best_effort(path: Path, mode: int) -> None:
+    # Portable installs may live on filesystems without POSIX modes
+    # (FAT/exFAT, some network mounts); failing to tighten must not
+    # stop the workbench from opening its database.
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def get_db(db_path: Path | None = None) -> sqlite3.Connection:
     """Get a database connection, creating tables if needed."""
     path = db_path or DB_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
+    private = _is_default_data_db(path)
+    if private:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _chmod_best_effort(path.parent, 0o700)
+        if not path.exists():
+            # Pre-create owner-only so the file is never briefly
+            # group/world-readable between sqlite creating it and chmod.
+            try:
+                os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+            except OSError:
+                pass
+        _chmod_best_effort(path, 0o600)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     _init_tables(conn)
+    if private:
+        # WAL/SHM sidecars carry the same HR/reply data as the database.
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            sidecar = Path(f"{path}{suffix}")
+            if sidecar.exists() and not sidecar.is_symlink():
+                _chmod_best_effort(sidecar, 0o600)
     return conn
 
 

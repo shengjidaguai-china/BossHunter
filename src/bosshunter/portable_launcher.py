@@ -91,7 +91,25 @@ def _spawn_workbench(dist_root: Path, python_exe: Path, port: int, log_path: Pat
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     else:
         kwargs["start_new_session"] = True
-    with log_path.open("wb") as log_file:
+    # The default log (reply previews included) is owner-only on POSIX.
+    # A user-chosen --log path elsewhere keeps the user's permissions,
+    # and a symlinked default log is never chmodded through the link.
+    private_log = (
+        os.name != "nt"
+        and not log_path.is_symlink()
+        and log_path.resolve() == (Path(dist_root).resolve() / "workbench.log")
+    )
+    if private_log:
+        try:
+            os.chmod(log_path, 0o600)
+        except OSError:
+            pass
+        log_file = os.fdopen(
+            os.open(log_path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600), "wb"
+        )
+    else:
+        log_file = log_path.open("wb")
+    with log_file:
         return subprocess.Popen(
             command,
             cwd=str(dist_root),
