@@ -165,7 +165,10 @@ def runtime_health(config: dict[str, Any] | None = None) -> dict[str, Any] | Non
     try:
         response = httpx.get(f"{get_runtime_url(config)}/health", timeout=3, trust_env=False)
         if response.status_code == 200:
-            return response.json()
+            data = response.json()
+            # A foreign service may occupy the port and return a JSON array
+            # or string; callers expect a dict or None.
+            return data if isinstance(data, dict) else None
     except (httpx.HTTPError, ValueError):
         return None
     return None
@@ -273,22 +276,28 @@ def ensure_runtime(config: dict[str, Any] | None = None, wait_seconds: float = 1
     needs_fallback = (health is not None and health.get("runtime") != "bosshunter") or (
         health is None and not _is_port_available(host, port)
     )
+    candidate_browser = browser
+    fallback_port: int | None = None
     if needs_fallback:
         fallback_port = _find_available_runtime_port(browser)
         if fallback_port is None:
             return False
-        _switch_runtime_port(config, browser, fallback_port)
+        candidate_browser = dict(browser)
+        candidate_browser["proxy_port"] = fallback_port
 
     # A healthy BossHunter runtime whose Chrome is not connected yet must
     # not be spawned again; only wait for its targets to appear.
     if not (health is not None and health.get("runtime") == "bosshunter"):
-        start_runtime(browser, str(node.get("executable") or "node"))
+        start_runtime(candidate_browser, str(node.get("executable") or "node"))
     deadline = time.time() + wait_seconds
     # Probe at least once even when a short startup window has just expired.
     # Selected from #227; no change to runtime identity or port validation.
     while True:
-        if runtime_targets(browser) is not None:
-            set_browser_config(browser)
+        if runtime_targets(candidate_browser) is not None:
+            if fallback_port is not None:
+                _switch_runtime_port(config, browser, fallback_port)
+            else:
+                set_browser_config(browser)
             return True
         if time.time() >= deadline:
             break

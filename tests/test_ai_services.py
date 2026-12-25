@@ -39,6 +39,18 @@ class AiServiceConfigTests(unittest.TestCase):
 		self.assertEqual(config["ai"]["service"], "deepseek")
 		self.assertEqual(config["ai"]["provider"], "openai_compatible")
 
+	def test_malformed_ai_field_types_raise_value_error_not_type_error(self):
+		for field in ("service", "provider", "auth_mode", "token_limit_field"):
+			with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp:
+				config_path = Path(tmp) / "config.yaml"
+				config_path.write_text(
+					yaml.dump({"ai": {field: ["not", "a", "string"]}}),
+					encoding="utf-8",
+				)
+
+				with self.assertRaises(ValueError):
+					load_config(config_path)
+
 
 class AiStatusCliTests(unittest.TestCase):
 	def test_ai_status_reports_connection_without_printing_key(self):
