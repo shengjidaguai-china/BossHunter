@@ -285,6 +285,31 @@ class BrowserRuntimeSourceTests(unittest.TestCase):
         self.assertIn("ensureSession(targetId)", new_route)
         self.assertNotIn("waitForLoad", new_route)
 
+    def test_cdp_proxy_exits_when_occupied_port_never_answers_health(self):
+        # A service that accepts TCP but never replies must not hang startup:
+        # http.get's timeout option only emits 'timeout', it does not abort.
+        import shutil
+        import socket
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        script = Path(__file__).parents[1] / "src" / "bosshunter" / "browser" / "runtime" / "cdp-proxy.mjs"
+        with socket.socket() as hung:
+            hung.bind(("127.0.0.1", 0))
+            hung.listen(1)
+            port = hung.getsockname()[1]
+            env = {**os.environ, "BOSSHUNTER_BROWSER_PROXY_PORT": str(port)}
+            try:
+                result = subprocess.run(
+                    [node, str(script)], env=env, capture_output=True, text=True, timeout=15,
+                )
+            except subprocess.TimeoutExpired:
+                self.fail("cdp-proxy hung on a non-answering occupied port")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("occupied by another service", result.stderr)
+
     def test_check_runtime_requires_bosshunter_runtime_identity(self):
         script = Path(__file__).parents[1] / "src" / "bosshunter" / "browser" / "runtime" / "check-runtime.mjs"
         source = script.read_text(encoding="utf-8")

@@ -679,18 +679,33 @@ function checkPortAvailable(port) {
 async function existingRuntimeHealthy(port) {
   try {
     return await new Promise((resolve) => {
-      http.get(`http://127.0.0.1:${port}/health`, { timeout: 2000 }, (response) => {
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      const request = http.get(`http://127.0.0.1:${port}/health`, { timeout: 2000 }, (response) => {
         let data = '';
         response.on('data', (chunk) => data += chunk);
         response.on('end', () => {
           try {
             const health = JSON.parse(data);
-            resolve(health.status === 'ok' && health.runtime === RUNTIME_NAME);
+            finish(health.status === 'ok' && health.runtime === RUNTIME_NAME);
           } catch {
-            resolve(false);
+            finish(false);
           }
         });
-      }).on('error', () => resolve(false));
+        response.on('error', () => finish(false));
+      });
+      // The timeout option only emits 'timeout'; without destroying the
+      // request, a service that accepts the connection but never answers
+      // would leave this promise (and startup) pending forever.
+      request.on('timeout', () => {
+        request.destroy();
+        finish(false);
+      });
+      request.on('error', () => finish(false));
     });
   } catch {
     return false;
