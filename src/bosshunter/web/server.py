@@ -2041,6 +2041,8 @@ def api_workbench_deliver():
 		job_ids = [str(job_id) for job_id in body.get("job_ids", []) if str(job_id)]
 		if not job_ids:
 			return _json_response({"error": "请选择要投递的岗位"}, 400)
+		if len(job_ids) > MAX_JOB_IDS:
+			return _json_response({"error": f"一次最多处理 {MAX_JOB_IDS} 个岗位"}, 400)
 		direct_send = bool(body.get("direct_send"))
 		if not direct_send:
 			from bosshunter.ai.greeter import greeting_config_error
@@ -2275,6 +2277,8 @@ def api_workbench_reject():
 		job_ids = [str(job_id) for job_id in body.get("job_ids", []) if str(job_id)]
 		if not job_ids:
 			return _json_response({"error": "请选择要放弃的岗位"}, 400)
+		if len(job_ids) > MAX_JOB_IDS:
+			return _json_response({"error": f"一次最多处理 {MAX_JOB_IDS} 个岗位"}, 400)
 
 		db = _get_web_db()
 		try:
@@ -2318,6 +2322,8 @@ def api_workbench_generate_greetings():
 		job_ids = [str(job_id) for job_id in body.get("job_ids", []) if str(job_id)]
 		if not job_ids:
 			return _json_response({"error": "请选择要生成招呼语的岗位"}, 400)
+		if len(job_ids) > MAX_JOB_IDS:
+			return _json_response({"error": f"一次最多处理 {MAX_JOB_IDS} 个岗位"}, 400)
 		from bosshunter.ai.greeter import greeting_config_error
 		if error := greeting_config_error(load_config(CONFIG_PATH)):
 			return _json_response({"error": error}, 400)
