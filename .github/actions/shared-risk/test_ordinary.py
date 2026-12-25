@@ -142,6 +142,12 @@ def format_file_size(size):
         self.verify("web/server.py", old, new, new.replace("400", "200"), new.replace("salary_max", "token"),
                     new.replace("_write_config(data)", "_write_config(profile)"))
 
+    def test_nested_city_codes_only_accept_literal_numeric_codes(self):
+        old = 'DEFAULTS = {\n    "search": {\n        "city_codes": {},\n    },\n}\n'
+        new = old.replace("{}", '{"上海": "020000"}')
+        self.verify("config.py", old, new, new.replace("020000", "123&extra=1"),
+                    new.replace('"020000"', "read_key()"), new.replace("city_codes", "auth_mode"))
+
     def test_provider_defaults_and_removed_keys(self):
         old = """def load_config():
     preset = AI_SERVICE_PRESETS.get(cfg['ai'].get('service'), {})

@@ -124,7 +124,14 @@ def ordinary(path, scope, line):
             return bool(re.fullmatch(r"""["'][^"']+["']:\s*["']\d+["'],?""", text))
         if scope == "DEFAULTS" and CONFIG_KEYS.match(text):
             try:
-                return isinstance(ast.literal_eval(text.split(":", 1)[1].rstrip(",").strip()), (str, int, list))
+                key, raw = text.split(":", 1)
+                value = ast.literal_eval(raw.rstrip(",").strip())
+                if ast.literal_eval(key.strip()) == "city_codes":
+                    return isinstance(value, dict) and all(
+                        isinstance(city, str) and city.strip() and isinstance(code, str)
+                        and re.fullmatch(r"[0-9]+", code) for city, code in value.items()
+                    )
+                return isinstance(value, (str, int, list))
             except (SyntaxError, ValueError):
                 return False
         return text == "import time"
