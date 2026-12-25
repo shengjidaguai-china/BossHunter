@@ -113,6 +113,37 @@ class ConfigCredentialsTests(unittest.TestCase):
             self.assertNotIn(api_key, config_path.read_text(encoding="utf-8"))
             self.assertTrue(private_path.exists())
 
+    def test_malformed_yaml_error_does_not_echo_file_contents(self):
+        # PyYAML error messages embed a snippet of the offending line; when
+        # that line holds an API key (legacy config or the credentials file
+        # itself) the raw exception would leak it into tracebacks and logs.
+        secret = "fake-secret-value-for-test"
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.yaml"
+            private_path = credentials_path_for(config_path)
+
+            config_path.write_text(f'ai:\n  api_key: "{secret}\n', encoding="utf-8")
+            for load in (load_config, migrate_legacy_credentials):
+                with self.assertRaises(ValueError) as caught:
+                    load(config_path)
+                self.assertNotIn(secret, str(caught.exception))
+                self.assertIn("config.yaml", str(caught.exception))
+
+            config_path.write_text("ai:\n  service: deepseek\n", encoding="utf-8")
+            private_path.write_text(f'ai:\n  api_key: "{secret}\n', encoding="utf-8")
+            with self.assertRaises(ValueError) as caught:
+                load_config(config_path)
+            self.assertNotIn(secret, str(caught.exception))
+            self.assertIn(private_path.name, str(caught.exception))
+
+    def test_non_utf8_config_error_is_readable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.yaml"
+            config_path.write_bytes(b"ai:\n  model: \xc4\xe3\xba\xc3\n")
+            with self.assertRaises(ValueError) as caught:
+                load_config(config_path)
+            self.assertIn("UTF-8", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

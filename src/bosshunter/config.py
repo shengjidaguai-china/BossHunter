@@ -1,12 +1,19 @@
 """Configuration loader for BossHunter."""
 
 import os
+import re
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+from bosshunter.job_filters import validate_hr_activity_config
+
+
+_CONFIG_IO_LOCK = threading.RLock()
 
 
 # BOSS直聘城市编码映射
@@ -37,7 +44,7 @@ CITY_CODES: dict[str, str] = {
 
 
 SUPPORTED_AI_PROVIDERS = {"anthropic", "openai_compatible", "local_cli"}
-AI_SERVICE_PRESETS: dict[str, dict[str, str]] = {
+AI_SERVICE_PRESETS: dict[str, dict[str, object]] = {
     "codex_cli": {"provider": "local_cli", "label": "本机 Codex", "base_url": "", "key_env": ""},
     "claude_cli": {"provider": "local_cli", "label": "本机 Claude Code", "base_url": "", "key_env": ""},
     "anthropic": {
@@ -60,6 +67,15 @@ AI_SERVICE_PRESETS: dict[str, dict[str, str]] = {
         "base_url": "https://ark.cn-beijing.volces.com/api/v3",
         "key_env": "ARK_API_KEY",
         "missing_model": "inherit",
+    },
+    "opencode_go": {
+        "provider": "openai_compatible",
+        "label": "OpenCode Go / Zen",
+        "base_url": "https://opencode.ai/zen/go/v1",
+        "key_env": "OPENCODE_API_KEY",
+        # 该网关的生成接口要求非空的 x-opencode-session 才会路由，
+        # 否则一律返回 400 MissingSessionID；/models 列表接口不要求。
+        "required_headers": {"x-opencode-session": "bosshunter"},
     },
     "custom": {
         "provider": "openai_compatible",
@@ -89,8 +105,10 @@ for _service, _label, _base_url, _key_env in (
         "base_url": _base_url, "key_env": _key_env,
     }
 
+_DEFAULT_MODELS = {"anthropic": "claude-sonnet-4-6", "opencode_go": "deepseek-v4.1-flash"}
+
 for _service, _preset in AI_SERVICE_PRESETS.items():
-    _preset["default_model"] = "claude-sonnet-4-6" if _service == "anthropic" else ""
+    _preset["default_model"] = _DEFAULT_MODELS.get(_service, "")
     _preset["auth_mode"] = "none" if _service in {"ollama", "lmstudio"} else "api_key"
     _preset["token_limit_field"] = "max_completion_tokens" if _service == "openai" else "max_tokens"
 
@@ -115,6 +133,7 @@ DEFAULTS: dict[str, Any] = {
         "filter_unparsed_salary": True,
         "hr_active_max_days": 0,
         "allow_internship": False,
+        "hr_active_keep_unknown": True,
         "deal_breakers": [],
         "jd_deal_breakers": [],
         "blocked_companies": [],
@@ -273,44 +292,58 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
     if user_cfg:
         _deep_merge(cfg, user_cfg)
     _normalize_config_sections(cfg)
-    preset = AI_SERVICE_PRESETS.get(cfg["ai"].get("service"), {})
+    user_ai = user_cfg.get("ai") if isinstance(user_cfg.get("ai"), dict) else {}
+    service = cfg["ai"].get("service")
+    # A hand-edited non-string service must reach _validate_ai_provider as a
+    # readable ValueError, not crash here on an unhashable dict lookup.
+    preset = AI_SERVICE_PRESETS.get(service, {}) if isinstance(service, str) else {}
     # Only legacy presets inherit the global model when the field is absent.
-    if preset.get("missing_model") != "inherit" and "model" not in (user_cfg.get("ai") or {}):
+    if preset.get("missing_model") != "inherit" and "model" not in user_ai:
         cfg["ai"]["model"] = preset.get("default_model", "")
     if preset.get("provider") == "local_cli":
         cfg["_local_ai_config_path"] = str(config_path.resolve())
-    if cfg["ai"].get("service") == "custom" and "provider" not in (user_cfg.get("ai") or {}):
+    if cfg["ai"].get("service") == "custom" and "provider" not in user_ai:
         cfg["ai"]["provider"] = "openai_compatible"
     _validate_ai_provider(cfg)
+    # Older versions accepted quoted integers and had no upper bound.
+    days = cfg["profile"].get("hr_active_max_days")
+    if isinstance(days, str) and days.strip().isdecimal():
+        days = int(days.strip())
+    if isinstance(days, float) and days.is_integer():
+        days = int(days)
+    # Keep legacy files readable. New UI writes are strictly validated separately.
+    cfg["profile"]["hr_active_max_days"] = max(0, days) if type(days) is int else 0
+    validate_hr_activity_config(cfg["profile"], stored=True)
     validate_config_send_windows(cfg)
     return cfg
 
 
 def save_config(config: dict[str, Any], config_path: Path | None = None) -> None:
     """Persist settings without writing AI credentials to config.yaml."""
-    validate_config_send_windows(config)
-    config_path = Path(config_path or "config.yaml")
-    public_config = _deep_copy_dict(config)
-    _normalize_internship_salary_filter(public_config)
-    ai_cfg = public_config.get("ai")
-    credentials: dict[str, Any] = {}
-    if isinstance(ai_cfg, dict):
-        for field in AI_CREDENTIAL_FIELDS:
-            value = ai_cfg.pop(field, None)
-            if value is not None and str(value).strip():
-                credentials[field] = value
+    with _CONFIG_IO_LOCK:
+        validate_config_send_windows(config)
+        config_path = Path(config_path or "config.yaml")
+        public_config = _deep_copy_dict(config)
+        _normalize_internship_salary_filter(public_config)
+        ai_cfg = public_config.get("ai")
+        credentials: dict[str, Any] = {}
+        if isinstance(ai_cfg, dict):
+            for field in AI_CREDENTIAL_FIELDS:
+                value = ai_cfg.pop(field, None)
+                if value is not None and str(value).strip():
+                    credentials[field] = value
 
-    private_path = credentials_path_for(config_path)
-    if credentials:
-        _write_yaml_atomic(private_path, {"ai": credentials})
+        private_path = credentials_path_for(config_path)
+        if credentials:
+            _write_yaml_atomic(private_path, {"ai": credentials})
 
-    _write_yaml_atomic(config_path, public_config)
+        _write_yaml_atomic(config_path, public_config)
 
-    if not credentials:
-        try:
-            private_path.unlink()
-        except FileNotFoundError:
-            pass
+        if not credentials:
+            try:
+                private_path.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def validate_config_send_windows(config: dict[str, Any]) -> None:
@@ -360,52 +393,69 @@ def migrate_legacy_credentials(config_path: Path | None = None) -> bool:
 
 
 def _load_yaml_mapping(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
-    # Release the Windows read handle before parsing so concurrent saves can
-    # atomically replace the file while YAML processing is in progress.
-    content = yaml.safe_load(text) or {}
-    return content if isinstance(content, dict) else {}
+    with _CONFIG_IO_LOCK:
+        if not path.exists():
+            return {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except UnicodeDecodeError:
+            raise ValueError(
+                f"配置文件 {path.name} 不是 UTF-8 编码，请另存为 UTF-8 后重试"
+            ) from None
+        # Release the Windows read handle before parsing so concurrent saves can
+        # atomically replace the file while YAML processing is in progress.
+        try:
+            content = yaml.safe_load(text) or {}
+        except yaml.YAMLError as exc:
+            # PyYAML messages embed a snippet of the offending line, which may
+            # hold an API key in a legacy config or the credentials file.
+            # Report only the file and position, never the file contents.
+            mark = getattr(exc, "problem_mark", None) or getattr(exc, "context_mark", None)
+            location = f"（第 {mark.line + 1} 行）" if mark is not None else ""
+            raise ValueError(
+                f"配置文件 {path.name} 的 YAML 格式有误{location}，请检查后重试"
+            ) from None
+        return content if isinstance(content, dict) else {}
 
 
 def _write_yaml_atomic(path: Path, data: dict[str, Any]) -> None:
     """Atomically write a local YAML file with owner-only permissions."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as temporary:
-            temporary_path = Path(temporary.name)
-            yaml.safe_dump(data, temporary, allow_unicode=True, default_flow_style=False, sort_keys=False)
-            temporary.flush()
-            os.fsync(temporary.fileno())
-        os.chmod(temporary_path, 0o600)
-        for attempt in range(6):
-            try:
-                os.replace(temporary_path, path)
-                temporary_path = None
-                break
-            except OSError as exc:
-                # Windows readers (including antivirus/indexers) can briefly
-                # prevent replacement. Keep the original intact and retry only
-                # access/sharing/lock errors, with a bounded total wait of 1.15s.
-                if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 5:
-                    raise
-                time.sleep(min(0.05 * 2**attempt, 0.4))
-    finally:
-        if temporary_path is not None:
-            try:
-                temporary_path.unlink()
-            except FileNotFoundError:
-                pass
+    with _CONFIG_IO_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary:
+                temporary_path = Path(temporary.name)
+                yaml.safe_dump(data, temporary, allow_unicode=True, default_flow_style=False, sort_keys=False)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.chmod(temporary_path, 0o600)
+            for attempt in range(6):
+                try:
+                    os.replace(temporary_path, path)
+                    temporary_path = None
+                    break
+                except OSError as exc:
+                    # Windows readers (including antivirus/indexers) can briefly
+                    # prevent replacement. Keep the original intact and retry only
+                    # access/sharing/lock errors, with a bounded total wait of 1.15s.
+                    if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 5:
+                        raise
+                    time.sleep(min(0.05 * 2**attempt, 0.4))
+        finally:
+            if temporary_path is not None:
+                try:
+                    temporary_path.unlink()
+                except FileNotFoundError:
+                    pass
 
 
 def _normalize_internship_salary_filter(config: dict[str, Any]) -> None:
@@ -422,7 +472,28 @@ def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
             config[section] = _deep_copy_dict(defaults)
 
     _normalize_internship_salary_filter(config)
+    _normalize_legacy_send_windows(config)
     return remove_retired_collection_settings(config)
+
+
+def _normalize_legacy_send_windows(config: dict[str, Any]) -> None:
+    """Normalize old one-digit-hour windows before strict validation."""
+    throttle = config.get("throttle")
+    windows = throttle.get("send_windows") if isinstance(throttle, dict) else None
+    if not isinstance(windows, list):
+        return
+    normalized: list[Any] = []
+    for window in windows:
+        if not isinstance(window, str):
+            normalized.append(window)
+            continue
+        match = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*", window)
+        if not match:
+            normalized.append(window)
+            continue
+        start_hour, start_minute, end_hour, end_minute = match.groups()
+        normalized.append(f"{int(start_hour):02d}:{start_minute}-{int(end_hour):02d}:{end_minute}")
+    throttle["send_windows"] = normalized
 
 
 def remove_retired_collection_settings(config: dict[str, Any]) -> dict[str, Any]:
@@ -451,14 +522,14 @@ def _validate_ai_provider(config: dict[str, Any]) -> None:
     """Fail fast when the configured AI provider is not supported."""
     ai_cfg = config.get("ai", {})
     provider = ai_cfg.get("provider", "anthropic")
-    if provider not in SUPPORTED_AI_PROVIDERS:
+    if not isinstance(provider, str) or provider not in SUPPORTED_AI_PROVIDERS:
         raise ValueError("当前版本支持 Anthropic、OpenAI 兼容接口或本机 AI 工具。")
     service = ai_cfg.get("service", "anthropic")
     if provider == "openai_compatible" and service == "anthropic":
         # Legacy configs only had `provider`; preserve them as custom OpenAI-compatible.
         ai_cfg["service"] = "custom"
         service = "custom"
-    if service not in SUPPORTED_AI_SERVICES:
+    if not isinstance(service, str) or service not in SUPPORTED_AI_SERVICES:
         raise ValueError("未知 AI 服务商，请选择服务商预设或使用 custom 自定义服务。")
     expected_provider = AI_SERVICE_PRESETS[service]["provider"]
     if service != "custom" and provider != expected_provider:
@@ -466,12 +537,12 @@ def _validate_ai_provider(config: dict[str, Any]) -> None:
     if service == "custom" and provider == "local_cli":
         raise ValueError("自定义服务请选择 OpenAI 兼容或 Anthropic 协议。")
     auth_mode = ai_cfg.get("auth_mode", AI_SERVICE_PRESETS[service]["auth_mode"])
-    if auth_mode not in {"api_key", "none"}:
+    if not isinstance(auth_mode, str) or auth_mode not in {"api_key", "none"}:
         raise ValueError("AI 认证方式仅支持 api_key 或 none。")
     if auth_mode == "none" and ai_cfg["provider"] != "openai_compatible":
         raise ValueError("无需认证模式仅适用于 OpenAI 兼容接口。")
     token_field = ai_cfg.get("token_limit_field", AI_SERVICE_PRESETS[service]["token_limit_field"])
-    if token_field not in {"max_tokens", "max_completion_tokens"}:
+    if not isinstance(token_field, str) or token_field not in {"max_tokens", "max_completion_tokens"}:
         raise ValueError("输出 Token 参数仅支持 max_tokens 或 max_completion_tokens。")
 
 
