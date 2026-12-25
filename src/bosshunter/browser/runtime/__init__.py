@@ -165,7 +165,10 @@ def runtime_health(config: dict[str, Any] | None = None) -> dict[str, Any] | Non
     try:
         response = httpx.get(f"{get_runtime_url(config)}/health", timeout=3, trust_env=False)
         if response.status_code == 200:
-            return response.json()
+            data = response.json()
+            # A foreign service may occupy the port and return a JSON array
+            # or string; callers expect a dict or None.
+            return data if isinstance(data, dict) else None
     except (httpx.HTTPError, ValueError):
         return None
     return None
