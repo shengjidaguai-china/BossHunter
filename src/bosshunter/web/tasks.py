@@ -24,6 +24,9 @@ MODE_LABELS = {
 }
 
 TERMINAL_STATUSES = {"completed", "failed", "stopped"}
+# Terminal tasks kept for status/history display; older ones are pruned so a
+# long-lived dashboard process does not accumulate tasks/threads forever.
+MAX_RETAINED_TERMINAL_TASKS = 20
 ACTIVE_STATUSES = {"running", "stopping"}
 DEADLINE_MODES = {"full", "monitor", "deliver"}
 
@@ -126,6 +129,7 @@ class WorkbenchTaskRunner:
                 task.logs.append(task.stop_reason)
                 task.updated_at = datetime.now().isoformat(timespec="seconds")
                 self._tasks[task.id] = task
+                self._prune_locked()
                 return task.snapshot()
 
             # Persist start settings under the same lock as admission. A failed
@@ -142,10 +146,12 @@ class WorkbenchTaskRunner:
                 self._deadline_timers[task.id] = timer
                 timer.start()
             thread.start()
+            self._prune_locked()
             return task.snapshot()
 
     def status(self) -> dict:
         with self._lock:
+            self._prune_locked()
             active = self._active_task_locked()
             tasks = [task.snapshot() for task in self._tasks.values()]
             return {
@@ -210,6 +216,8 @@ class WorkbenchTaskRunner:
         finally:
             with self._lock:
                 timer = self._deadline_timers.pop(task.id, None)
+                self._threads.pop(task.id, None)
+                self._prune_locked()
             if timer:
                 timer.cancel()
 
@@ -218,6 +226,20 @@ class WorkbenchTaskRunner:
             self.stop(task_id, "已到发送时间窗口截止时间，后台自动停止")
         except KeyError:
             return
+
+    def _prune_locked(self) -> None:
+        """Drop oldest terminal tasks beyond the retention cap (lock held)."""
+        terminal_ids = [
+            task_id for task_id, task in self._tasks.items()
+            if task.status in TERMINAL_STATUSES
+        ]
+        excess = len(terminal_ids) - MAX_RETAINED_TERMINAL_TASKS
+        for task_id in terminal_ids[:excess] if excess > 0 else []:
+            del self._tasks[task_id]
+            self._threads.pop(task_id, None)
+            timer = self._deadline_timers.pop(task_id, None)
+            if timer:
+                timer.cancel()
 
     def _active_task_locked(self) -> WorkbenchTask | None:
         for task in self._tasks.values():

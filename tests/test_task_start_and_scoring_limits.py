@@ -297,3 +297,39 @@ def test_collection_auto_scores_1001_new_jobs(runtime, monkeypatch):
     assert runner.status()["last_task"]["status"] == "completed"
     assert ai.call_count == 1001
     assert_all_scored(path, 1001)
+
+
+def test_task_runner_prunes_old_terminal_tasks_and_threads():
+    from bosshunter.web.tasks import MAX_RETAINED_TERMINAL_TASKS, WorkbenchTask
+
+    runner = WorkbenchTaskRunner()
+    for index in range(MAX_RETAINED_TERMINAL_TASKS + 5):
+        task = WorkbenchTask(
+            id=f"done-{index}", mode="collect", label="单独采集", status="completed"
+        )
+        runner._tasks[task.id] = task
+        runner._threads[task.id] = Mock()
+    active = WorkbenchTask(id="active", mode="collect", label="单独采集", status="running")
+    runner._tasks[active.id] = active
+
+    status = runner.status()
+
+    retained_ids = [task["id"] for task in status["tasks"]]
+    assert len(retained_ids) == MAX_RETAINED_TERMINAL_TASKS + 1
+    assert retained_ids[0] == "done-5"
+    assert status["active"]["id"] == "active"
+    assert status["last_task"]["id"] == "active"
+    assert all(f"done-{index}" not in runner._threads for index in range(5))
+
+
+def test_task_runner_releases_thread_reference_when_task_finishes():
+    runner = WorkbenchTaskRunner({"score": lambda task, config: None})
+    task = runner.start("score", {"throttle": {"send_windows": []}})
+    runner.wait(timeout=1)
+    # wait() may return before the worker's finally block runs; poll briefly.
+    for _ in range(100):
+        if task["id"] not in runner._threads:
+            break
+        __import__("time").sleep(0.01)
+    assert task["id"] not in runner._threads
+    assert runner.status()["last_task"]["status"] == "completed"
