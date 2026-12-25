@@ -386,6 +386,14 @@ class ParseSalaryRangeTests(TestCase):
         self.assertAlmostEqual(lo, 25 * 10000 / 12 / 1000, places=1)
         self.assertAlmostEqual(hi, 38 * 10000 / 12 / 1000, places=1)
 
+    def test_single_yearly_salary_converts_to_monthly_k(self):
+        self.assertEqual(_parse_salary_range("25万/年"), (20.8, 20.8))
+        self.assertEqual(_parse_salary_range("24万 / 年"), (20.0, 20.0))
+
+    def test_single_daily_salary_is_not_monthly(self):
+        self.assertIsNone(_parse_salary_range("1千/天"))
+        self.assertIsNone(_parse_salary_range("0.2万/天"))
+
     def test_cn_range_wan_to_wan(self):
         lo, hi = _parse_salary_range("1万-2万")
         self.assertEqual(lo, 10.0)
