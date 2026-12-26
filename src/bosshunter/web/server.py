@@ -161,10 +161,17 @@ def _is_loopback_address(value: str) -> bool:
 
 
 @app.hook("before_request")
-def _restrict_agent_to_local_requests():
-	"""Keep sensitive Agent routes local even when the workbench binds to LAN."""
-	if not (request.path == "/api/agent" or request.path.startswith("/api/agent/")
-		or request.path.startswith("/api/config/local-ai/")):
+def _restrict_api_to_local_requests():
+	"""Keep every API route local, even when the workbench binds to LAN.
+
+	The dashboard API has no authentication of its own: it can read the
+	resume and config, replace the resume, rewrite AI settings and trigger
+	delivery. Guarding only the Agent routes left the rest reachable from a
+	malicious website through DNS rebinding (which makes the request look
+	same-origin) or a cross-origin form post, so the loopback-peer, Host
+	and Origin checks apply to all of ``/api``.
+	"""
+	if not (request.path == "/api" or request.path.startswith("/api/")):
 		return
 	# Read the transport peer, never X-Forwarded-For/Forwarded supplied by a client.
 	peer = request.environ.get("REMOTE_ADDR", "")
@@ -178,10 +185,23 @@ def _restrict_agent_to_local_requests():
 		valid_origin = origin is None or origin == f"{request.environ.get('wsgi.url_scheme', 'http')}://{host}"
 	except ValueError:
 		valid_host = valid_origin = False
-	if not (_is_loopback_address(peer) and valid_host and valid_origin):
+	# Browsers label cross-site subresource/form requests even when they omit
+	# Origin (e.g. a plain GET image), so reject those labels outright.
+	# Same-origin dashboard requests and non-browser local clients either
+	# send "same-origin"/"none" or no header at all.
+	sec_fetch_site = request.environ.get("HTTP_SEC_FETCH_SITE")
+	valid_fetch_site = sec_fetch_site is None or sec_fetch_site in {"same-origin", "none"}
+	if not (_is_loopback_address(peer) and valid_host and valid_origin and valid_fetch_site):
+		is_agent_route = request.path == "/api/agent" or request.path.startswith("/api/agent/")
 		raise HTTPResponse(
 			status=403,
-			body=json.dumps({"error": "Agent API 仅允许本机同源访问", "code": "agent_local_only"}, ensure_ascii=False),
+			body=json.dumps(
+				{
+					"error": "本地 API 仅允许本机同源访问",
+					"code": "agent_local_only" if is_agent_route else "api_local_only",
+				},
+				ensure_ascii=False,
+			),
 			headers={"Content-Type": "application/json; charset=utf-8"},
 		)
 
