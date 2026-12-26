@@ -189,7 +189,9 @@ def _coerce_int(value: object, default: int, minimum: int, maximum: int) -> int:
 def _coerce_timeout(value: object, default: float = 60.0) -> float:
     try:
         parsed = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # A huge YAML integer literal (e.g. timeout_seconds: 999...9) parses
+        # to an int too large for float(); fall back like other bad values.
         parsed = default
     return max(5.0, min(parsed, 600.0))
 
