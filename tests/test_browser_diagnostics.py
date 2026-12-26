@@ -134,6 +134,39 @@ class BrowserDiagnosticsTests(unittest.TestCase):
         self.assertFalse(result["runtime"])
         self.assertTrue(any("non-BossHunter" in error for error in result["errors"]))
 
+    @patch("bosshunter.browser.diagnostics.evaluate")
+    @patch("bosshunter.browser.diagnostics.find_zhilian_tab")
+    @patch("bosshunter.browser.diagnostics.find_boss_tab")
+    @patch("bosshunter.browser.diagnostics.runtime_targets")
+    @patch("bosshunter.browser.diagnostics.ensure_runtime")
+    @patch("bosshunter.browser.diagnostics.check_node_available")
+    def test_diagnostics_falls_back_to_targets_when_browser_busy(
+        self, check_node, ensure_runtime, runtime_targets, find_boss_tab, find_zhilian_tab, evaluate
+    ):
+        from bosshunter.browser.diagnostics import run_browser_diagnostics
+        from bosshunter.browser.ownership import BrowserBusyError
+
+        check_node.return_value = {"available": True, "version": "v22.1.0"}
+        ensure_runtime.return_value = True
+        runtime_targets.return_value = [
+            "junk",
+            {"targetId": "0", "url": None},
+            {"targetId": "1", "url": "https://www.zhipin.com/web/geek/chat"},
+            {"targetId": "2", "url": "https://www.zhaopin.com/"},
+        ]
+        find_boss_tab.side_effect = BrowserBusyError("busy")
+        find_zhilian_tab.side_effect = BrowserBusyError("busy")
+        evaluate.side_effect = BrowserBusyError("busy")
+
+        result = run_browser_diagnostics({})
+
+        self.assertTrue(result["runtime"])
+        self.assertTrue(result["chrome"])
+        self.assertEqual(result["boss_tab"]["targetId"], "1")
+        self.assertEqual(result["zhilian_tab"]["targetId"], "2")
+        # Page inspection needs the lock too; it degrades to unknown, not a crash.
+        self.assertEqual(result["zhilian_page"]["status"], "unknown")
+
     @patch("bosshunter.browser.diagnostics.run_browser_diagnostics")
     def test_print_browser_diagnostics_shows_non_bosshunter_service_message(self, run_browser_diagnostics):
         from bosshunter.browser.diagnostics import print_browser_diagnostics

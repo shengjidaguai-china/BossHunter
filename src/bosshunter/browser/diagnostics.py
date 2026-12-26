@@ -9,6 +9,7 @@ import httpx
 from rich.console import Console
 
 from bosshunter.browser import evaluate, find_boss_tab, find_zhilian_tab
+from bosshunter.browser.ownership import BrowserBusyError
 from bosshunter.browser.runtime import check_node_available, ensure_runtime, get_runtime_url, runtime_health, runtime_targets
 
 
@@ -57,6 +58,23 @@ def inspect_zhilian_page(target: dict[str, Any] | None) -> dict[str, str]:
     return {"status": "unknown", "message": "智联页面状态检查未返回有效结果"}
 
 
+def _find_tab(find_tab, targets, domain):
+    """Find a platform tab, falling back to the fetched target list when busy.
+
+    ``find_boss_tab``/``find_zhilian_tab`` re-probe through the browser
+    ownership lock, so a diagnostics/preflight check made while a task is
+    using the browser raised ``BrowserBusyError`` instead of reporting state.
+    The targets fetched above already answer the question without the lock.
+    """
+    try:
+        return find_tab()
+    except BrowserBusyError:
+        for target in targets or []:
+            if isinstance(target, dict) and domain in str(target.get("url") or ""):
+                return target
+        return None
+
+
 def run_browser_diagnostics(config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Collect Browser Runtime readiness state."""
     node = check_node_available()
@@ -74,8 +92,8 @@ def run_browser_diagnostics(config: dict[str, Any] | None = None) -> dict[str, A
         # so browser product/version information is available to diagnostics.
         health = runtime_health(config) or health
     chrome_ready = isinstance(targets, list)
-    boss_tab = find_boss_tab() if chrome_ready else None
-    zhilian_tab = find_zhilian_tab() if chrome_ready else None
+    boss_tab = _find_tab(find_boss_tab, targets, "zhipin.com") if chrome_ready else None
+    zhilian_tab = _find_tab(find_zhilian_tab, targets, "zhaopin.com") if chrome_ready else None
     zhilian_page = inspect_zhilian_page(zhilian_tab) if zhilian_tab else None
     browser_product, browser_name = _browser_identity(health)
 
