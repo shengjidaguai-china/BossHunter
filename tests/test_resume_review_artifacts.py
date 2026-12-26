@@ -106,6 +106,25 @@ class ResumeMasterPolicyTests(unittest.TestCase):
         self.assertIn("width: 210mm", rendered)
         self.assertIn("min-height: 297mm", rendered)
 
+    def test_resume_html_escapes_raw_html_from_markdown(self):
+        # Rendered as file:// in the logged-in Chrome; Markdown may carry
+        # AI output derived from untrusted job descriptions, so raw HTML
+        # must never become live markup.
+        from bosshunter.ai.resume import _resume_html
+
+        rendered = _resume_html(
+            "# 张三\n\n<script>alert(1)</script>\n\n"
+            '<img src="x" onerror="alert(2)">\n\n'
+            "[点我](javascript:alert(3))\n\n- **技能：**Python\n"
+        )
+
+        self.assertNotIn("<script>alert(1)</script>", rendered)
+        self.assertIn("&lt;script&gt;", rendered)
+        self.assertIn("&lt;img", rendered)
+        self.assertNotIn('<img src="x" onerror=', rendered)
+        self.assertNotIn("javascript:alert(3)", rendered)
+        self.assertIn("<strong>技能</strong>", rendered)
+
     @patch("bosshunter.ai.resume.close_tab")
     @patch("bosshunter.ai.resume.screenshot")
     @patch("bosshunter.ai.resume.evaluate")
