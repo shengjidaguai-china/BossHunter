@@ -3899,6 +3899,41 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertTrue(status.startswith("400"), body)
         self.assertIn("300", json.loads(body)["error"])
 
+    def test_web_api_greeting_edit_rejects_non_string_greeting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("edit-nonstring"))
+                update_job_status(db, "edit-nonstring", "ready")
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            for path, payload in (
+                ("/api/jobs/edit-nonstring/greeting", {"confirmed": True, "greeting": ["您好"]}),
+                (
+                    "/api/workbench/greetings/bulk-edit",
+                    {"confirmed": True, "job_ids": ["edit-nonstring"], "greeting": {"text": "您好"}},
+                ),
+                (
+                    "/api/jobs/edit-nonstring/greeting-selection",
+                    {"confirmed": True, "selection": "edited", "greeting": ["您好"]},
+                ),
+            ):
+                with self.subTest(path=path):
+                    status, _, body = self._request(path, method="POST", json_body=payload)
+                    self.assertTrue(status.startswith("400"), body)
+
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                row = db.execute(
+                    "SELECT greeting FROM jobs WHERE id = 'edit-nonstring'"
+                ).fetchone()
+            finally:
+                db.close()
+            self.assertNotIn("[", row["greeting"] or "")
+
     def test_db_greeting_mutations_refuse_terminal_or_stale_statuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = get_db(Path(tmp) / "bosshunter.db")
