@@ -5,6 +5,7 @@ from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.markup import escape
 
 from bosshunter import __version__
 from bosshunter.config import load_config, migrate_legacy_credentials
@@ -296,7 +297,7 @@ def monitor(ctx: click.Context, once: bool, interval: int | None) -> None:
                         console.print("[red]检测到平台风险信号，持续监测已安全停止[/red]")
                         break
                 except Exception as e:
-                    console.print(f"[red]本轮监听出错: {e}[/red]")
+                    console.print(f"[red]本轮监听出错: {escape(str(e))}[/red]")
                     console.print("[dim]将在下一轮重试...[/dim]")
                 console.print(f"\n[dim]等待 {interval_min:g} 分钟后再次检查...[/dim]\n")
                 import time
