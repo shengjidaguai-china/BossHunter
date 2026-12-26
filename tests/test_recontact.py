@@ -445,6 +445,18 @@ class RecontactTests(unittest.TestCase):
             self.assertIsNone(result)
             click.assert_not_called()
 
+    def test_record_hr_reply_and_job_closed_skip_duplicate_history_when_already_changed(self):
+        self.seed("already-replied", status="replied")
+        self.seed("already-skipped", status="skipped")
+        db = get_db(self.path)
+        try:
+            recontact._record_hr_reply(db, {"id": "already-replied"})
+            recontact._record_job_closed(db, {"id": "already-skipped"})
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM history WHERE job_id='already-replied' AND action='hr_reply_detected'").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM history WHERE job_id='already-skipped' AND action='job_closed'").fetchone()[0], 0)
+        finally:
+            db.close()
+
 
 if __name__ == "__main__":
     unittest.main()
