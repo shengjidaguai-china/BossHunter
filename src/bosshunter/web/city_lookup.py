@@ -18,14 +18,17 @@ def _normalize_name(value: object) -> str:
 
 
 def _iter_city_entries(value: object) -> Iterable[dict[str, Any]]:
-    if isinstance(value, dict):
-        if value.get("name") and value.get("code") is not None:
-            yield value
-        for child in value.values():
-            yield from _iter_city_entries(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from _iter_city_entries(child)
+    # Iterative DFS: a malformed deeply nested catalog must not exhaust the
+    # Python call stack (RecursionError) while walking the payload.
+    stack: list[object] = [value]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, dict):
+            if current.get("name") and current.get("code") is not None:
+                yield current
+            stack.extend(reversed(list(current.values())))
+        elif isinstance(current, list):
+            stack.extend(reversed(current))
 
 
 def lookup_city(name: str) -> dict[str, str]:
@@ -50,7 +53,8 @@ def lookup_city(name: str) -> dict[str, str]:
                 return {"name": str(entry["name"]).strip(), "code": str(entry["code"])}
     except httpx.TimeoutException as exc:
         raise CityLookupError("城市目录查询超时，请稍后重试") from exc
-    except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+    except (httpx.HTTPError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        # RecursionError: response.json() itself recurses on deeply nested JSON.
         raise CityLookupError("城市目录查询失败，请检查网络后重试") from exc
 
     raise CityLookupError(f"未找到城市“{name.strip()}”，请确认名称")
