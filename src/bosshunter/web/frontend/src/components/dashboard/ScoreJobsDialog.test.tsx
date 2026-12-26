@@ -85,4 +85,15 @@ describe('ScoreJobsDialog cooperative end', () => {
     expect((screen.getByRole('button', { name: '结束' }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: '确认开始评分' }) as HTMLButtonElement).disabled).toBe(true)
   })
+
+  it('treats pending runs as active and blocks starting another run', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+      String(input) === '/api/scoring/runs'
+        ? [{ id: 'run-p', status: 'pending', remaining_job_ids: ['a', 'b'], progress: {} }]
+        : { eligible_jobs: 2 }
+    ), { status: 200 })))
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
+    expect(await screen.findByText('准备中 · 剩余 2 个岗位')).toBeTruthy()
+    expect((screen.getByRole('button', { name: '确认开始评分' }) as HTMLButtonElement).disabled).toBe(true)
+  })
 })
