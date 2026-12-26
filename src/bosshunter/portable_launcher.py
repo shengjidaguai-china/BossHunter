@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -193,6 +194,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         print(f"Invalid port: {args.port}", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        print(f"Invalid timeout: {args.timeout}", file=sys.stderr)
         return 2
     dist_root = Path(args.dist_root).resolve()
     log_path = Path(args.log_path).resolve() if args.log_path else dist_root / "workbench.log"
