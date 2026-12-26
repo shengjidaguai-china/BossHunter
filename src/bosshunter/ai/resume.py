@@ -9,6 +9,7 @@ from html import unescape
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape
 
 from bosshunter.ai.credentials import call_anthropic_text
 from bosshunter.browser import close_tab, evaluate, new_tab, print_pdf, screenshot, wait_for_load
@@ -651,7 +652,7 @@ def _call_claude(prompt: str, config: dict) -> str | None:
         raise
     except Exception as e:
         _last_resume_api_error = str(e)
-        console.print(f"[red]API 调用失败: {e}[/red]")
+        console.print(f"[red]API 调用失败: {escape(str(e))}[/red]")
         return None
 
 
@@ -1040,11 +1041,11 @@ def _save_resume_artifacts(
     )
     db.commit()
     if image_ready:
-        console.print(f"[green]✓ 图片简历已生成: {image_path}[/green]")
+        console.print(f"[green]✓ 图片简历已生成: {escape(str(image_path))}[/green]")
     if pdf_ready:
-        console.print(f"[green]✓ PDF 已生成: {pdf_path}[/green]")
+        console.print(f"[green]✓ PDF 已生成: {escape(str(pdf_path))}[/green]")
     else:
-        console.print(f"[yellow]PDF 渲染失败，已保留 Markdown: {md_path}[/yellow]")
+        console.print(f"[yellow]PDF 渲染失败，已保留 Markdown: {escape(str(md_path))}[/yellow]")
     return preferred_path
 
 
@@ -1112,7 +1113,7 @@ def generate_tailored_resume(job_id: str, config: dict) -> Path | None:
 
     def fail(reason: str) -> None:
         _set_resume_failure_reason(job_id, reason)
-        console.print(f"[red]定制简历生成失败：{reason}[/red]")
+        console.print(f"[red]定制简历生成失败：{escape(reason)}[/red]")
         db.close()
         return None
 
@@ -1136,7 +1137,7 @@ def generate_tailored_resume(job_id: str, config: dict) -> Path | None:
     resume_max_chars = _resume_max_chars_from_config(config, resume_max_pages)
 
     # Generate tailored resume via AI
-    console.print(f"[bold]为 {job['company']} - {job['title']} 生成定制简历...[/bold]")
+    console.print(f"[bold]为 {escape(str(job['company'] or ''))} - {escape(str(job['title'] or ''))} 生成定制简历...[/bold]")
 
     base_prompt = _build_resume_prompt(job, resume_text, resume_max_pages)
 
@@ -1181,7 +1182,7 @@ def generate_tailored_resume(job_id: str, config: dict) -> Path | None:
             if artifacts:
                 retry_issues.append(f"包含定制过程性措辞：{', '.join(artifacts)}")
             issue_text = "; ".join(dict.fromkeys(retry_issues))
-            console.print(f"[yellow]生成结果校验未通过，尝试修正一次：{issue_text}[/yellow]")
+            console.print(f"[yellow]生成结果校验未通过，尝试修正一次：{escape(issue_text)}[/yellow]")
             prompt = RESUME_RETRY_PROMPT.format(
                 base_prompt=base_prompt,
                 quality_issues=issue_text,
@@ -1200,7 +1201,7 @@ def generate_tailored_resume(job_id: str, config: dict) -> Path | None:
             delivery_warnings.append(marker_issue)
         if delivery_warnings:
             console.print(
-                f"[yellow]生成结果存在质量提示，仍保留并提供下载: {'; '.join(delivery_warnings)}[/yellow]"
+                f"[yellow]生成结果存在质量提示，仍保留并提供下载: {escape('; '.join(delivery_warnings))}[/yellow]"
             )
         tailored_md = candidate_md
         break
