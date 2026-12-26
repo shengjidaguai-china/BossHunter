@@ -39,6 +39,21 @@ def close_tab(target_id: str) -> bool:
     return _browser_close_tab(target_id)
 
 
+def _config_bool(value: object, *, default: bool) -> bool:
+    """Parse a boolean config switch; quoted YAML strings must not enable it."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"false", "off", "no", "0"}:
+            return False
+        if normalized in {"true", "on", "yes", "1"}:
+            return True
+    return default
+
+
 def get_boss_operation_interval_multiplier(config: dict) -> float:
     """Return the bounded BOSS page-operation interval multiplier."""
     raw_value = config.get("collection", {}).get("collection_delay_multiplier", 1.5)
@@ -1868,7 +1883,7 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
 
     console.print(f"[dim]    回复内容: {reply[:80]}...[/dim]")
 
-    if not config.get("monitor", {}).get("auto_reply_hr_questions", False):
+    if not _config_bool(config.get("monitor", {}).get("auto_reply_hr_questions", False), default=False):
         if stop_requested(config):
             close_tab(target_id)
             return "stopped"
@@ -2134,11 +2149,11 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
     if stop_event and stop_event.is_set():
         return 0
     follow_up_cfg = config.get("follow_up", {})
-    if not follow_up_cfg.get("enabled", False):
+    if not _config_bool(follow_up_cfg.get("enabled", False), default=False):
         return 0
 
     # Skip weekends if configured
-    if follow_up_cfg.get("skip_weekends", True):
+    if _config_bool(follow_up_cfg.get("skip_weekends", True), default=True):
         today = datetime.now().weekday()
         if today >= 5:  # Saturday=5, Sunday=6
             return 0
