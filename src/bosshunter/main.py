@@ -75,7 +75,7 @@ def _prompt_setup(port: int = 8686) -> None:
 
 @click.group(name="bosshunter", invoke_without_command=True)
 @click.version_option(version=__version__, prog_name="bosshunter")
-@click.option("--config", "config_path", default=None, type=click.Path(exists=False), help="配置文件路径（默认 config.yaml）")
+@click.option("--config", "config_path", default=None, type=click.Path(exists=True, dir_okay=False), help="配置文件路径（默认 config.yaml）")
 @click.pass_context
 def cli(ctx: click.Context, config_path: str | None) -> None:
     """BossHunter - 某直聘智能求职Agent"""
