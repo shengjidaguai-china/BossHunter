@@ -10,7 +10,7 @@ import yaml
 from bosshunter.config import load_config, save_config
 from bosshunter.db import get_db, insert_job, update_job_greeting, update_job_status
 from bosshunter.executor import monitor, sender
-from bosshunter.throttle import SendWindowChecker
+from bosshunter.throttle import SendWindowChecker, should_take_day_off
 from bosshunter.web.tasks import WorkbenchTaskRunner
 
 INVALID_WINDOWS = [
@@ -184,3 +184,19 @@ def test_chat_navigation_crossing_boundary_cannot_submit_message():
         )
     assert result["error"] == "outside_window"
     submit.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "probability",
+    [5, 1.5, -0.5, float("inf"), float("-inf"), float("nan"), "abc", "", None, True, [0.05]],
+)
+def test_day_off_rejects_malformed_probability(probability):
+    with pytest.raises(ValueError, match="day_off_probability"):
+        should_take_day_off(probability)
+
+
+def test_day_off_accepts_boundary_and_numeric_string_probability():
+    assert should_take_day_off(0) is False
+    assert should_take_day_off(1) is True
+    assert should_take_day_off("0") is False
+    assert should_take_day_off("1") is True
