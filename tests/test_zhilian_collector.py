@@ -106,6 +106,35 @@ class ZhilianFixtureTests(TestCase):
         self.assertEqual(items[0]["source_job_id"], "NOHREF-1")
         self.assertEqual(items[0]["url"], "https://www.zhaopin.com/jobdetail/NOHREF-1.htm")
 
+    def test_deeply_nested_html_parses_without_recursion_error(self):
+        depth = 3000
+        card = """
+            <div class="joblist-box__item" data-positionid="DEEP-1">
+              <span class="jobinfo__name">人力专员</span>
+              <p class="jobinfo__salary">8千-1万</p>
+              <span class="jobinfo__other-info-item">深圳·南山</span>
+              <div class="companyinfo__name">示例公司</div>
+            </div>
+        """
+        items = parse_zhilian_list_html(
+            "<div>" * depth + card + "</div>" * depth,
+            city="深圳",
+            source_keyword="人力",
+        )
+        self.assertEqual(items[0]["source_job_id"], "DEEP-1")
+        self.assertEqual(items[0]["title"], "人力专员")
+
+        detail_html = (
+            '<div class="summary-planes__title">人力专员</div>'
+            '<div class="company-info__name">示例公司</div>'
+            '<div class="address-info__content">深圳南山区</div>'
+            + "<div>" * depth
+            + '<div class="describtion-card__detail-content">负责招聘。</div>'
+            + "</div>" * depth
+        )
+        detail = parse_zhilian_detail_html(detail_html, source_job_id="DEEP-1")
+        self.assertEqual(detail["jd"], "负责招聘。")
+
     def test_current_dom_selectors_cover_anchor_company_and_detail_jd(self):
         self.assertIn(".companyinfo__name", JS_EXTRACT_LIST)
         self.assertIn("div.job-card", JS_EXTRACT_LIST)

@@ -530,20 +530,36 @@ class _Node:
     children: list["_Node | str"] = field(default_factory=list)
 
     def text(self) -> str:
-        return " ".join(
-            item.text() if isinstance(item, _Node) else str(item)
-            for item in self.children
-        ).strip()
+        # Iterative post-order: malformed pages can nest thousands of
+        # elements deep, and recursion here raised RecursionError.
+        computed: dict[int, str] = {}
+        stack: list[tuple["_Node", bool]] = [(self, False)]
+        while stack:
+            node, expanded = stack.pop()
+            if not expanded:
+                stack.append((node, True))
+                stack.extend(
+                    (item, False) for item in node.children if isinstance(item, _Node)
+                )
+                continue
+            computed[id(node)] = " ".join(
+                computed[id(item)] if isinstance(item, _Node) else str(item)
+                for item in node.children
+            ).strip()
+        return computed[id(self)]
 
     def has_class(self, class_name: str) -> bool:
         return class_name in set(self.attrs.get("class", "").split())
 
     def descendants(self) -> list["_Node"]:
         result: list[_Node] = []
-        for item in self.children:
-            if isinstance(item, _Node):
-                result.append(item)
-                result.extend(item.descendants())
+        stack = [item for item in reversed(self.children) if isinstance(item, _Node)]
+        while stack:
+            node = stack.pop()
+            result.append(node)
+            stack.extend(
+                item for item in reversed(node.children) if isinstance(item, _Node)
+            )
         return result
 
     def find_class(self, names: tuple[str, ...]) -> "_Node | None":
