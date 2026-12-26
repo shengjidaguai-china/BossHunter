@@ -1287,3 +1287,27 @@ class ZhilianSplitPaneAndTTLRegressionTests(TestCase):
                 mark_done.assert_not_called()
             finally:
                 conn.close()
+
+
+class ZhilianCandidateUrlHostTests(TestCase):
+    def test_foreign_api_url_falls_back_to_canonical_detail_url(self):
+        for url in (
+            "https://evil.example/jobdetail/CC123.htm",
+            "https://evilzhaopin.com/jobdetail/CC123.htm",
+            "https://zhaopin.com.evil.example/jobdetail/CC123.htm",
+            "http://www.zhaopin.com/jobdetail/CC123.htm",
+            "javascript:alert(1)",
+            "https://[::1/jobdetail/CC123.htm",
+        ):
+            with self.subTest(url=url):
+                cand = ZhilianCollector._item_to_candidate(
+                    _api_item(url=url), "北京", "530", "AI",
+                )
+                self.assertEqual(cand.url, "https://www.zhaopin.com/jobdetail/CC123.htm")
+
+    def test_platform_api_url_is_kept(self):
+        cand = ZhilianCollector._item_to_candidate(
+            _api_item(url="https://www.zhaopin.com/jobdetail/CC123.htm"),
+            "北京", "530", "AI",
+        )
+        self.assertEqual(cand.url, "https://www.zhaopin.com/jobdetail/CC123.htm")
