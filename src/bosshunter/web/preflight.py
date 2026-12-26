@@ -425,8 +425,9 @@ def check_browser_connection(config: dict, collection_options: dict | None = Non
 		selected_platforms = set(collection_options.get("platform_order", [])) if collection_options else {"boss"}
 		if "boss" in selected_platforms:
 			boss_tab = result.get("boss_tab")
-			if boss_tab:
-				url = str(boss_tab.get("url") or "")
+			boss_url = boss_tab.get("url") if isinstance(boss_tab, dict) else None
+			if isinstance(boss_url, str):
+				url = boss_url
 				if any(marker in url.lower() for marker in ("/login", "/user/", "signin")):
 					checks.append(
 						_check(
@@ -454,7 +455,7 @@ def check_browser_connection(config: dict, collection_options: dict | None = Non
 						"boss_tab",
 						"BOSS 直聘页面",
 						"warning",
-						"未发现已打开的 BOSS 直聘页面",
+						"无法确认已打开的 BOSS 直聘页面" if boss_tab else "未发现已打开的 BOSS 直聘页面",
 						"请在已连接的 Google Chrome 中打开 www.zhipin.com 并确认已经登录。",
 						"browser",
 					)
