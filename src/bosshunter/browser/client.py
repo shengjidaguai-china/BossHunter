@@ -29,7 +29,13 @@ class RuntimeClient:
         if background:
             params["background"] = "1"
         data = self._get_json("/new", params=params, timeout=30)
-        return data.get("targetId") if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        target_id = data.get("targetId")
+        # A malformed/foreign runtime can answer with a non-string id;
+        # callers treat a truthy value as an opened tab and pass it back
+        # as a request parameter, so degrade to "not opened" instead.
+        return target_id if isinstance(target_id, str) and target_id else None
 
     def close_tab(self, target_id: str) -> bool:
         return self._get_ok("/close", params={"target": target_id}, timeout=5)
@@ -55,13 +61,20 @@ class RuntimeClient:
             if response.status_code == 200:
                 if not response.content:
                     return None
-                data = response.json()
+                try:
+                    data = response.json()
+                except (ValueError, RecursionError):
+                    # Non-JSON, huge-integer, or deeply nested bodies from
+                    # a malformed/foreign runtime degrade like _get_json.
+                    return None
                 return data.get("value") if isinstance(data, dict) else None
             try:
                 return response.json()
-            except ValueError:
+            except (ValueError, RecursionError):
                 return None
-        except httpx.HTTPError:
+        except (httpx.HTTPError, UnicodeEncodeError):
+            # UnicodeEncodeError: lone surrogates in the expression
+            # (e.g. from model/platform JSON) fail UTF-8 encoding.
             return None
 
     def click(self, target_id: str, selector: str) -> bool:
@@ -89,7 +102,7 @@ class RuntimeClient:
                 trust_env=False,
             )
             return response.status_code == 200
-        except httpx.HTTPError:
+        except (httpx.HTTPError, UnicodeEncodeError):
             return False
 
     def scroll(self, target_id: str, y: int = 0, direction: str = "") -> bool:
@@ -118,7 +131,7 @@ class RuntimeClient:
             response = httpx.get(f"{self.base_url}{path}", params=params, timeout=timeout, trust_env=False)
             if response.status_code == 200:
                 return response.json()
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError, RecursionError, UnicodeEncodeError):
             return None
         return None
 
@@ -126,7 +139,7 @@ class RuntimeClient:
         try:
             response = httpx.get(f"{self.base_url}{path}", params=params, timeout=timeout, trust_env=False)
             return response.status_code == 200
-        except httpx.HTTPError:
+        except (httpx.HTTPError, UnicodeEncodeError):
             return False
 
     def _post_ok(self, path: str, params: dict[str, Any], content: str, timeout: float = 10) -> bool:
@@ -139,5 +152,5 @@ class RuntimeClient:
                 trust_env=False,
             )
             return response.status_code == 200
-        except httpx.HTTPError:
+        except (httpx.HTTPError, UnicodeEncodeError):
             return False
