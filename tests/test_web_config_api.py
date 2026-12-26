@@ -135,6 +135,90 @@ class WebConfigApiTests(unittest.TestCase):
 		self.assertEqual(cleaned["ai"]["model"], "new")
 		self.assertNotIn("api_key_masked", cleaned["ai"])
 
+	def _sanitize_with_saved_ai(self, saved_ai, posted_ai):
+		with tempfile.TemporaryDirectory() as tmp:
+			config_path = Path(tmp) / "config.yaml"
+			config_path.write_text(yaml.dump({"ai": saved_ai}, sort_keys=False), encoding="utf-8")
+			with patch.object(server, "CONFIG_PATH", config_path):
+				return server._sanitize_config_for_write({"ai": posted_ai})
+
+	def test_sanitize_config_preserves_key_when_only_base_url_path_changes(self):
+		saved = {
+			"service": "custom", "provider": "openai_compatible",
+			"base_url": "https://saved.example/v1",
+			"api_key": "saved-api-key-12345678", "auth_token": "saved-auth-token-12345678",
+		}
+		for base_url in ("https://saved.example/other", "https://saved.example:443/other"):
+			with self.subTest(base_url=base_url):
+				cleaned = self._sanitize_with_saved_ai(saved, {
+					"service": "custom", "provider": "openai_compatible",
+					"base_url": base_url, "api_key": "", "auth_token": "",
+				})
+				self.assertEqual(cleaned["ai"]["api_key"], "saved-api-key-12345678")
+				self.assertEqual(cleaned["ai"]["auth_token"], "saved-auth-token-12345678")
+
+	def test_sanitize_config_clears_preserved_key_when_base_url_origin_changes(self):
+		saved = {
+			"service": "custom", "provider": "openai_compatible",
+			"base_url": "https://saved.example/v1",
+			"api_key": "saved-api-key-12345678", "auth_token": "saved-auth-token-12345678",
+		}
+		# Blank, masked and omitted credentials all mean "keep the saved one";
+		# none of them may be carried to a different host or port.
+		for posted_key in ("", "save***5678", None):
+			posted = {"service": "custom", "provider": "openai_compatible",
+				"base_url": "https://other.example/v1", "auth_token": ""}
+			if posted_key is not None:
+				posted["api_key"] = posted_key
+			with self.subTest(posted_key=posted_key):
+				cleaned = self._sanitize_with_saved_ai(saved, posted)
+				self.assertNotIn("api_key", cleaned["ai"])
+				self.assertNotIn("auth_token", cleaned["ai"])
+		cleaned = self._sanitize_with_saved_ai(saved, {
+			"service": "custom", "provider": "openai_compatible",
+			"base_url": "https://saved.example:8443/v1", "api_key": "",
+		})
+		self.assertNotIn("api_key", cleaned["ai"])
+
+	def test_sanitize_config_uses_preset_origin_when_saved_base_url_is_empty(self):
+		saved = {"service": "deepseek", "provider": "openai_compatible",
+			"base_url": "", "api_key": "saved-deepseek-key-12345678"}
+		cleaned = self._sanitize_with_saved_ai(saved, {
+			"service": "deepseek", "base_url": "https://api.deepseek.com/v1", "api_key": "",
+		})
+		self.assertEqual(cleaned["ai"]["api_key"], "saved-deepseek-key-12345678")
+		cleaned = self._sanitize_with_saved_ai(saved, {
+			"service": "deepseek", "base_url": "https://other.example/v1", "api_key": "",
+		})
+		self.assertNotIn("api_key", cleaned["ai"])
+
+	def test_sanitize_config_clears_preserved_key_on_http_downgrade(self):
+		saved = {
+			"service": "custom", "provider": "openai_compatible",
+			"base_url": "https://saved.example/v1", "api_key": "saved-api-key-12345678",
+		}
+		cleaned = self._sanitize_with_saved_ai(saved, {
+			"service": "custom", "provider": "openai_compatible",
+			"base_url": "http://saved.example/v1", "api_key": "",
+		})
+		self.assertNotIn("api_key", cleaned["ai"])
+
+	def test_sanitize_config_keeps_newly_typed_key_when_base_url_origin_changes(self):
+		saved = {
+			"service": "custom", "provider": "openai_compatible",
+			"base_url": "https://saved.example/v1",
+			"api_key": "saved-api-key-12345678", "auth_token": "saved-auth-token-12345678",
+		}
+		cleaned = self._sanitize_with_saved_ai(saved, {
+			"service": "custom", "provider": "openai_compatible",
+			"base_url": "https://other.example/v1",
+			"api_key": "newly-typed-key", "auth_token": "",
+		})
+		# The newly typed key was supplied for the new endpoint; the preserved
+		# auth token was not, so only the latter is cleared.
+		self.assertEqual(cleaned["ai"]["api_key"], "newly-typed-key")
+		self.assertNotIn("auth_token", cleaned["ai"])
+
 	def test_sanitize_config_discards_retired_collection_count_fields_without_ai_section(self):
 		cleaned = server._sanitize_config_for_write({
 			"search": {"target_count": 9},

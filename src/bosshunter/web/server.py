@@ -346,6 +346,42 @@ def _write_config(config: dict, *, local_cli_grant_update: bool = False) -> None
 		save_config(config, CONFIG_PATH)
 
 
+def _base_url_origin(value):
+	"""Return the (scheme, host, port) origin a credential would be sent to."""
+	if not isinstance(value, str) or not value.strip():
+		return None
+	text = value.strip()
+	# Browsers/httpx and urlsplit disagree on backslashes and embedded
+	# whitespace/control characters; treat those spellings as a distinct
+	# invalid origin so a preserved credential is never carried across.
+	if any(char.isspace() or ord(char) < 0x20 or char == "\\" for char in text):
+		return ("invalid", text)
+	try:
+		parts = urlsplit(text)
+		port = parts.port
+	except ValueError:
+		return ("invalid", text)
+	scheme = parts.scheme.lower()
+	if scheme not in {"http", "https"} or not parts.hostname:
+		return ("invalid", text)
+	return (scheme, parts.hostname.lower(), port or (443 if scheme == "https" else 80))
+
+
+def _effective_base_url_origin(ai_cfg, service, provider):
+	"""Origin of the endpoint actually used: config, preset, or Anthropic default."""
+	raw = ai_cfg.get("base_url")
+	if isinstance(raw, str) and raw.strip():
+		return _base_url_origin(raw)
+	if raw is not None and not isinstance(raw, str):
+		return ("invalid", type(raw).__name__)
+	preset = AI_SERVICE_PRESETS.get(service, {}).get("base_url") or ""
+	if preset:
+		return _base_url_origin(preset)
+	if provider == "anthropic":
+		return _base_url_origin("https://api.anthropic.com")
+	return None
+
+
 def _sanitize_config_for_write(data):
 	"""Remove browser-only fields and preserve existing secrets on blank posts."""
 	cleaned = remove_retired_collection_settings(deepcopy(data))
@@ -391,6 +427,21 @@ def _sanitize_config_for_write(data):
 	clear_credentials = bool(ai_cfg.pop("clear_credentials", False)) or (
 		service != existing_ai.get("service") or ai_cfg["provider"] != existing_ai.get("provider")
 	)
+	# A blank/masked credential means "keep the saved one". Keeping it while
+	# the effective endpoint origin changes would silently send the saved
+	# secret to a different host (or over plain http). Only the origin
+	# matters: path-only edits keep the credential, and a newly typed
+	# credential is kept because the user supplied it for the new endpoint.
+	# This also covers /api/config/models, which sanitizes the unsaved draft
+	# through here before any request is made.
+	existing_service = existing_ai.get("service")
+	if existing_service not in AI_SERVICE_PRESETS:
+		existing_service = "custom" if existing_ai.get("provider") == "openai_compatible" else "anthropic"
+	existing_provider = existing_ai.get("provider") if existing_service == "custom" else AI_SERVICE_PRESETS[existing_service]["provider"]
+	endpoint_origin_changed = (
+		_effective_base_url_origin(ai_cfg, service, ai_cfg["provider"])
+		!= _effective_base_url_origin(existing_ai, existing_service, existing_provider)
+	)
 	if (
 		not clear_credentials
 		and service == existing_ai.get("service")
@@ -400,7 +451,7 @@ def _sanitize_config_for_write(data):
 		ai_cfg["local_cli_grant"] = existing_ai["local_cli_grant"]
 
 	for field in ("api_key", "auth_token"):
-		if clear_credentials:
+		if clear_credentials or endpoint_origin_changed:
 			posted_value = ai_cfg.get(field)
 			existing_mask = _mask_api_key(str(existing_ai[field])) if existing_ai.get(field) else None
 			if posted_value is None or str(posted_value).strip() == "" or posted_value == existing_mask:
