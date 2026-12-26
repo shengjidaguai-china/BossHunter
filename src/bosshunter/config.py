@@ -452,13 +452,28 @@ def _normalize_internship_salary_filter(config: dict[str, Any]) -> None:
 
 def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
     """Replace malformed sections and discard retired collection-count settings."""
-    for section, defaults in DEFAULTS.items():
-        if isinstance(defaults, dict) and not isinstance(config.get(section), dict):
-            config[section] = _deep_copy_dict(defaults)
+    _restore_malformed_sections(config, DEFAULTS)
 
     _normalize_internship_salary_filter(config)
     _normalize_legacy_send_windows(config)
     return remove_retired_collection_settings(config)
+
+
+def _restore_malformed_sections(config: dict[str, Any], defaults: dict[str, Any]) -> None:
+    """Restore defaults wherever a nested mapping was hand-edited to a scalar.
+
+    Top-level sections were already guarded, but e.g. ``platforms.boss: hello``
+    or ``platforms.boss.search: hello`` survived loading and crashed downstream
+    code that unpacks those mappings. Walk the defaults tree so every level
+    that must be a mapping falls back to its default when it is not one.
+    """
+    for key, default in defaults.items():
+        if not isinstance(default, dict):
+            continue
+        if not isinstance(config.get(key), dict):
+            config[key] = _deep_copy_dict(default)
+        else:
+            _restore_malformed_sections(config[key], default)
 
 
 def _normalize_legacy_send_windows(config: dict[str, Any]) -> None:
