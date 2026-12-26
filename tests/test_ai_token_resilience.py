@@ -194,6 +194,24 @@ class ScorerTokenResilienceTests(unittest.TestCase):
 
         self.assertIsNone(scorer._validated_score_result(response))
 
+    def test_structured_score_rejects_nonfinite_component_score(self):
+        # json.loads accepts Infinity and 1e999 (both become float inf);
+        # int(inf) raises OverflowError, which must degrade to an invalid
+        # score instead of crashing the scoring run.
+        for bad in ("Infinity", "-Infinity", "1e999", "NaN"):
+            response = """{
+              "role_summary": "客户成功",
+              "core_duties": {"score": %s, "evidence": "畸形分数"},
+              "transferable_evidence": {"score": 20, "evidence": "匹配"},
+              "hard_requirements": {"score": 12, "evidence": "匹配"},
+              "tools_industry": {"score": 8, "evidence": "匹配"},
+              "practical_fit": {"score": 8, "evidence": "匹配"},
+              "caps": [], "hard_gaps": [], "reason": "匹配", "missing": ""
+            }""" % bad
+            with self.subTest(score=bad):
+                self.assertIsNone(scorer._validated_score_result(response))
+                self.assertIn("字段值无效", scorer._score_validation_failure_reason(response))
+
     def test_legacy_total_score_json_is_rejected(self):
         self.assertIsNone(
             scorer._validated_score_result('{"score": 82, "reason": "匹配", "missing": ""}')

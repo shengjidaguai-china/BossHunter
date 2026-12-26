@@ -352,7 +352,10 @@ def _structured_score_result(result: dict, *, reviewed: bool = False) -> ScoreRe
             return None
         try:
             score = int(raw_value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # int(float('inf')) raises OverflowError; a model can emit
+            # Infinity / 1e999, which json.loads parses to inf. Treat it as
+            # an invalid score (retry/failure path), not a crash.
             return None
         if score != raw_value or not 0 <= score <= limit:
             return None
