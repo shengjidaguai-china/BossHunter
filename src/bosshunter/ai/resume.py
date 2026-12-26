@@ -608,9 +608,11 @@ def _resume_max_chars_from_config(config: dict, max_pages: int) -> int:
 
 
 def _positive_int(value: object, default: int) -> int:
+    if isinstance(value, bool):
+        return default
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return number if number > 0 else default
 
@@ -642,7 +644,7 @@ def _call_claude(prompt: str, config: dict) -> str | None:
     _last_resume_api_error = ""
     try:
         ai_cfg = config.get("ai", {}) if isinstance(config, dict) else {}
-        max_tokens = int(ai_cfg.get("resume_max_tokens") or 8000)
+        max_tokens = _positive_int(ai_cfg.get("resume_max_tokens"), 8000)
         return run_cancellable(
             lambda: call_anthropic_text(prompt, config, max_tokens),
             config,
