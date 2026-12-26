@@ -457,8 +457,36 @@ def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
             config[section] = _deep_copy_dict(defaults)
 
     _normalize_internship_salary_filter(config)
+    _normalize_ai_bool_fields(config)
     _normalize_legacy_send_windows(config)
     return remove_retired_collection_settings(config)
+
+
+def _normalize_ai_bool_fields(config: dict[str, Any]) -> None:
+    """Parse quoted ai switches so "false"/"true" match downstream checks.
+
+    Consumers disagree on truthiness: greeting_style_suggestions uses
+    ``is not False`` (so the string "false" enables it) while
+    scoring_second_review uses ``is True`` (so "true"/1 never enable it).
+    Normalizing to real booleans at load time fixes both directions.
+    """
+    ai = config.get("ai")
+    if not isinstance(ai, dict):
+        return
+    for key, default in DEFAULTS["ai"].items():
+        if not isinstance(default, bool) or key not in ai:
+            continue
+        value = ai[key]
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) and value in (0, 1):
+            ai[key] = bool(value)
+        elif isinstance(value, str) and value.strip().lower() in {"false", "off", "no", "0"}:
+            ai[key] = False
+        elif isinstance(value, str) and value.strip().lower() in {"true", "on", "yes", "1"}:
+            ai[key] = True
+        else:
+            ai[key] = default
 
 
 def _normalize_legacy_send_windows(config: dict[str, Any]) -> None:
