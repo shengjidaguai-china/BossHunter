@@ -938,12 +938,14 @@ class ZhilianCollector:
             detail = self._parse_payload(
                 self.browser.evaluate(target_id, _build_detail_script(city))
             )
-            if not detail:
-                raise CollectionError("parse_failed", "智联详情返回格式无效")
-            if detail.get("status") not in {"login_required", "selector_changed"}:
+            if detail and detail.get("status") not in {"login_required", "selector_changed"}:
                 return detail
+            # An empty payload is a transient SPA render state, like the
+            # false login/selector states above: recheck before failing.
             if attempt + 1 < attempts:
                 self.sleep(retry_delay)
+        if not detail:
+            raise CollectionError("parse_failed", "智联详情返回格式无效")
         return detail
 
     def _wait_for_search_results(
@@ -1502,6 +1504,13 @@ class ZhilianCollector:
                             try:
                                 self.browser.wait_for_load(detail_target, timeout=10)
                                 detail = self._read_detail_with_retry(detail_target, city)
+                            except CollectionBlockedError:
+                                raise
+                            except (CollectionError, json.JSONDecodeError, TypeError, ValueError) as exc:
+                                # One unreadable detail skips that job, matching
+                                # the sidebar path, instead of aborting the run.
+                                hooks.on_parse_failed(str(exc) or "智联详情解析失败")
+                                continue
                             finally:
                                 self.browser.close_tab(detail_target)
                             try:

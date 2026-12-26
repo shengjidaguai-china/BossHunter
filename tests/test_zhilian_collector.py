@@ -392,6 +392,81 @@ class ZhilianFixtureTests(TestCase):
         self.assertEqual(detail["status"], "ready")
         self.assertEqual(waits, [0.8])
 
+    def test_detail_reader_rechecks_a_transient_empty_payload(self):
+        responses = iter([
+            {},
+            {
+                "status": "ready",
+                "title": "AI 产品运营",
+                "company": "示例科技",
+                "city": "北京",
+                "jd": "负责 AI 产品运营。",
+                "url": "https://www.zhaopin.com/jobdetail/zl-retry.htm",
+            },
+        ])
+        waits = []
+        browser = ZhilianBrowser(
+            evaluate=lambda _target, _script: json.dumps(next(responses)),
+        )
+        collector = ZhilianCollector(browser=browser, sleep=waits.append)
+
+        detail = collector._read_detail_with_retry("tab-current", "北京")
+
+        self.assertEqual(detail["status"], "ready")
+        self.assertEqual(waits, [0.8])
+
+    def test_unreadable_detail_tab_skips_one_job_and_continues(self):
+        jobs = [
+            {"source_job_id": "zl-1", "title": "AI", "company": "公司", "city": "北京",
+             "salary": "15-25K", "url": "/job/zl-1.html"},
+            {"source_job_id": "zl-2", "title": "AI2", "company": "公司", "city": "北京",
+             "salary": "15-25K", "url": "/job/zl-2.html"},
+        ]
+        detail_calls = {"n": 0}
+
+        def evaluate(_target, script):
+            if "describtion__detail-content" in script:
+                detail_calls["n"] += 1
+                if detail_calls["n"] <= 3:  # first job stays unreadable
+                    return "{}"
+                return json.dumps({
+                    "source_job_id": "zl-2", "title": "AI2", "company": "公司",
+                    "city": "北京", "jd": "JD 内容", "status": "ready",
+                }, ensure_ascii=False)
+            if "expectedCity" not in script:
+                return json.dumps({"items": [], "status": "ready"})
+            return json.dumps({"items": jobs, "status": "ready"}, ensure_ascii=False)
+
+        browser = ZhilianBrowser(
+            new_tab=lambda _url, **_kw: "tab-1",
+            close_tab=lambda _t: True,
+            evaluate=evaluate,
+            scroll=lambda *_a, **_kw: True,
+            wait_for_load=lambda *_a, **_kw: True,
+            click_action=lambda *_a, **_kw: True,
+            type_text_action=lambda *_a, **_kw: True,
+            press_key_action=lambda *_a, **_kw: True,
+        )
+        collected = []
+        failures = []
+        hooks = CollectorHooks(
+            stop_event=None,
+            on_list_candidate=lambda _c: True,
+            on_candidate=lambda c: collected.append(c) or True,
+            on_parse_failed=failures.append,
+            on_event=lambda **_kw: None,
+        )
+        collector = ZhilianCollector(browser=browser, sleep=lambda _s: None, uniform=lambda _a, _b: 0.0)
+
+        result = collector.collect(
+            PlatformCollectionRequest("zhilian", ["AI"], ["北京"], {"北京": "530"}, max_pages=1),
+            hooks,
+        )
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual([c.source_job_id for c in collected], ["zl-2"])
+        self.assertEqual(len(failures), 1)
+
 
 class ZhilianEnhancedTests(TestCase):
     """智联采集器增强：时间窗口 / 过滤链 / config 集成。"""
