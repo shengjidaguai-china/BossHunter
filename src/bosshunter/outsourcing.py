@@ -573,6 +573,35 @@ def _has_match(
     )
 
 
+# HR denials such as 不是外包 / 非外包、不驻场 / 不涉及劳务派遣 name the hard
+# signal only to rule it out. L4 hits are confirmed-level evidence, so
+# counting a denial would poison a legitimate employer's record — the exact
+# failure the opt-in gate exists to avoid. The coordinated form covers
+# lists sharing one negation (非外包/驻场), and the 均/都 form covers
+# 外包和驻场均不接受. The (?<!得) guard keeps 不得不驻场 (must station)
+# affirmative.
+_REPLY_NEGATION_PREFIX = (
+    r"(?:并非|不是|不属于|不涉及|不接受|不需要|不用|无需|不会|不能|没有"
+    r"|拒绝|谢绝|无|非|(?<!得)不)"
+)
+
+
+def _strip_negated_reply_signals(text: str, keywords) -> str:
+    cleaned = [kw.strip() for kw in keywords or () if isinstance(kw, str) and kw.strip()]
+    if not cleaned:
+        return text
+    alternation = "|".join(re.escape(kw) for kw in sorted(cleaned, key=len, reverse=True))
+    coordinated = rf"(?:{alternation})(?:\s*[/、和与及]\s*(?:{alternation}))*"
+    pattern = re.compile(
+        rf"{_REPLY_NEGATION_PREFIX}\s*(?:一家|一间|任何|相关)?\s*{coordinated}"
+        # Post-negation needs the quantifier: bare 驻场没有补贴 / 外包不接受
+        # 应届生 are affirmative mentions, only 均/都不接受 denies the signal.
+        rf"|{coordinated}\s*(?:(?:均|都|一律)\s*(?:不接受|不涉及|不存在|没有)|不存在)",
+        re.IGNORECASE,
+    )
+    return pattern.sub(" ", text)
+
+
 def classify_reply_text(text: str, rules: Rules) -> list[dict]:
     """L4: scan an HR reply body for outsourcing signals.
 
@@ -587,7 +616,7 @@ def classify_reply_text(text: str, rules: Rules) -> list[dict]:
     if not text:
         return []
     hits: list[dict] = []
-    text_lower = text.lower()
+    text_lower = _strip_negated_reply_signals(str(text), rules.keywords_hard).lower()
     for kw in rules.keywords_hard:
         if kw.lower() in text_lower and not any(h["keyword"] == kw for h in hits):
             hits.append({"layer": "L4", "keyword": kw, "field": "reply"})

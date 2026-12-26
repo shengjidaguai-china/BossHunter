@@ -194,3 +194,33 @@ def test_classify_reply_text_matches_case_insensitively():
     assert hits == [{'layer': 'L4', 'keyword': 'IT人力', 'field': 'reply'}]
     keywords = [h['keyword'] for h in classify_reply_text('这是it外包岗位', rules)]
     assert 'IT外包' in keywords
+
+
+def test_classify_reply_text_ignores_negated_hard_signals():
+    rules = load_rules({'outsourcing_rules': {'use_reply_history': True}})
+    for text in (
+        '我们不是外包公司，是自研团队',
+        '这个岗位非外包，不驻场',
+        '不涉及劳务派遣，正式编制',
+        '没有驻场要求，也不用外派',
+        '外包和驻场均不接受',
+        '并非一家人力外包公司',
+    ):
+        assert classify_reply_text(text, rules) == [], text
+
+
+def test_classify_reply_text_keeps_affirmative_hard_signals():
+    rules = load_rules({'outsourcing_rules': {'use_reply_history': True}})
+    keywords = [h['keyword'] for h in classify_reply_text('是外包岗位，需要驻场', rules)]
+    assert '外包' in keywords and '驻场' in keywords
+    # Mixed denial + affirmation: only the affirmed signal survives.
+    keywords = [
+        h['keyword']
+        for h in classify_reply_text('不是外包，但要驻场客户现场', rules)
+    ]
+    assert keywords == ['驻场']
+    # Bare post-negation without quantifier stays affirmative.
+    keywords = [h['keyword'] for h in classify_reply_text('驻场没有补贴', rules)]
+    assert keywords == ['驻场']
+    keywords = [h['keyword'] for h in classify_reply_text('不得不驻场开发', rules)]
+    assert keywords == ['驻场']
