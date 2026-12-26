@@ -4,13 +4,40 @@ import hashlib
 import os
 import re
 import threading
+import time
 
 import httpx
 
 from bosshunter.config import AI_SERVICE_PRESETS
 
 
-_MODEL_RESOLVE_CACHE: dict[tuple[str, str, str], str] = {}
+_MODEL_RESOLVE_CACHE: dict[tuple[str, str, str], tuple[str, float | None]] = {}
+_MODEL_RESOLVE_CACHE_LOCK = threading.Lock()
+_MODEL_RESOLVE_CACHE_MAX = 256
+# Failed lookups are remembered briefly so a down gateway does not add a
+# timeout to every call, but never for the life of the process: after the
+# TTL the alias is resolved again once the gateway recovers.
+_MODEL_RESOLVE_FAILURE_TTL_SECONDS = 60.0
+
+
+def _cached_model_resolution(key: tuple[str, str, str]) -> str | None:
+    with _MODEL_RESOLVE_CACHE_LOCK:
+        entry = _MODEL_RESOLVE_CACHE.get(key)
+        if entry is None:
+            return None
+        value, expires_at = entry
+        if expires_at is not None and time.monotonic() >= expires_at:
+            del _MODEL_RESOLVE_CACHE[key]
+            return None
+        return value
+
+
+def _cache_model_resolution(key: tuple[str, str, str], value: str, *, failure: bool = False) -> None:
+    expires_at = time.monotonic() + _MODEL_RESOLVE_FAILURE_TTL_SECONDS if failure else None
+    with _MODEL_RESOLVE_CACHE_LOCK:
+        if key not in _MODEL_RESOLVE_CACHE and len(_MODEL_RESOLVE_CACHE) >= _MODEL_RESOLVE_CACHE_MAX:
+            _MODEL_RESOLVE_CACHE.clear()
+        _MODEL_RESOLVE_CACHE[key] = (value, expires_at)
 # (base_url, model, credential fingerprint) combinations whose gateway rejected the
 # probing ``thinking`` parameter. Only ``auto`` mode consults it, so an explicit
 # ``disabled``/``enabled`` choice is never silently skipped (issue #316).
@@ -573,8 +600,9 @@ def resolve_anthropic_model(model: str, config: dict) -> str:
         auth_token = os.environ.get("ANTHROPIC_AUTH_TOKEN")
         api_key = os.environ.get("ANTHROPIC_API_KEY")
     cache_key = (base_url.rstrip("/"), model, _credential_fingerprint(auth_token or api_key or ""))
-    if cache_key in _MODEL_RESOLVE_CACHE:
-        return _MODEL_RESOLVE_CACHE[cache_key]
+    cached = _cached_model_resolution(cache_key)
+    if cached is not None:
+        return cached
 
     headers = {}
     if auth_token:
@@ -590,13 +618,19 @@ def resolve_anthropic_model(model: str, config: dict) -> str:
             trust_env=False,
         )
         response.raise_for_status()
-        model_ids = [item.get("id", "") for item in response.json().get("data", [])]
+        payload = response.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+            raise ValueError("model list payload must contain a data list")
+        model_ids = [
+            item["id"] for item in payload["data"]
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        ]
     except Exception:
-        _MODEL_RESOLVE_CACHE[cache_key] = model
+        _cache_model_resolution(cache_key, model, failure=True)
         return model
 
     resolved = _match_model_name(model, model_ids) or model
-    _MODEL_RESOLVE_CACHE[cache_key] = resolved
+    _cache_model_resolution(cache_key, resolved)
     return resolved
 
 
@@ -814,32 +848,34 @@ def resolve_openai_model(model: str, config: dict) -> str:
 
     base = base_url.rstrip("/")
     cache_key = (base, model, _credential_fingerprint(api_key))
-    if cache_key in _MODEL_RESOLVE_CACHE:
-        return _MODEL_RESOLVE_CACHE[cache_key]
+    cached = _cached_model_resolution(cache_key)
+    if cached is not None:
+        return cached
 
     urls = [f"{base}/models"]
     if not base.endswith("/v1"):
         urls.append(f"{base}/v1/models")
 
-    resolved = model
     headers = {"Authorization": f"Bearer {api_key}"}
     for url in urls:
         try:
             response = httpx.get(url, headers=headers, timeout=10, trust_env=False)
             response.raise_for_status()
             payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                raise ValueError("model list payload must contain a data list")
             model_ids = [
-                str(item.get("id") or "")
-                for item in payload.get("data", [])
-                if isinstance(item, dict)
+                item["id"] for item in payload["data"]
+                if isinstance(item, dict) and isinstance(item.get("id"), str)
             ]
         except Exception:
             continue
         resolved = _match_model_name(model, model_ids) or model
-        break
+        _cache_model_resolution(cache_key, resolved)
+        return resolved
 
-    _MODEL_RESOLVE_CACHE[cache_key] = resolved
-    return resolved
+    _cache_model_resolution(cache_key, model, failure=True)
+    return model
 
 
 def _match_model_name(requested: str, available: list[str]) -> str | None:

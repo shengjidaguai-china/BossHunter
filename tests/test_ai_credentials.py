@@ -247,6 +247,45 @@ class AnthropicCredentialTests(unittest.TestCase):
         self.assertEqual(second, "claude-sonnet-4-6")
         self.assertEqual(models_get.call_count, 1)
 
+    def test_model_resolution_failure_cache_expires_and_retries(self):
+        class ModelsResponse:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"data": [{"id": 123}, {"id": "Claude Sonnet 4.6"}]}
+
+        clock = {"now": 1000.0}
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "ANTHROPIC_BASE_URL": "https://api-gateway.example.com",
+                    "ANTHROPIC_AUTH_TOKEN": "token-a",
+                },
+                clear=True,
+            ),
+            patch.object(credentials.time, "monotonic", side_effect=lambda: clock["now"]),
+        ):
+            with patch("httpx.get", side_effect=RuntimeError("network down")) as models_get:
+                first = credentials.resolve_anthropic_model("claude-sonnet-4-6", {"ai": {}})
+                second = credentials.resolve_anthropic_model("claude-sonnet-4-6", {"ai": {}})
+            self.assertEqual((first, second), ("claude-sonnet-4-6", "claude-sonnet-4-6"))
+            self.assertEqual(models_get.call_count, 1)
+
+            clock["now"] += credentials._MODEL_RESOLVE_FAILURE_TTL_SECONDS + 1
+            with patch("httpx.get", return_value=ModelsResponse()) as models_get:
+                third = credentials.resolve_anthropic_model("claude-sonnet-4-6", {"ai": {}})
+            self.assertEqual(third, "Claude Sonnet 4.6")
+            self.assertEqual(models_get.call_count, 1)
+
+    def test_model_resolution_cache_is_bounded(self):
+        for index in range(credentials._MODEL_RESOLVE_CACHE_MAX + 20):
+            credentials._cache_model_resolution(
+                ("https://api.example/v1", f"model-{index}", "fingerprint"), f"model-{index}"
+            )
+        self.assertLessEqual(len(credentials._MODEL_RESOLVE_CACHE), credentials._MODEL_RESOLVE_CACHE_MAX)
+
     def test_compatible_api_model_cache_is_separated_by_auth_token(self):
         class ModelsResponse:
             def __init__(self, model):
