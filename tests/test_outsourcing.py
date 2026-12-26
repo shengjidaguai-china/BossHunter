@@ -17,6 +17,7 @@ from bosshunter.outsourcing import (
     _match_company_strict,
     classify_reply_text,
     compute_outsourcing_columns,
+    detect_outsourcing_signals,
     load_rules,
     parse_persisted_columns,
 )
@@ -194,3 +195,52 @@ def test_classify_reply_text_matches_case_insensitively():
     assert hits == [{'layer': 'L4', 'keyword': 'IT人力', 'field': 'reply'}]
     keywords = [h['keyword'] for h in classify_reply_text('这是it外包岗位', rules)]
     assert 'IT外包' in keywords
+
+
+@pytest.mark.parametrize('jd', [
+    '无需出差，不外派',
+    '没有出差安排，无需到客户现场',
+    '不提供出差补贴，也没有项目奖金',
+    '非现场办公，远程为主',
+    '无工作地点限制，远程办公',
+    '零出差，固定办公地点',
+    '出差/外派均无',
+    '出差补贴：无，项目奖金：无',
+    '无需出差和外派',
+])
+def test_negated_soft_and_structural_mentions_are_clean(jd):
+    job = {'title': 'Java开发', 'company': '测试企业', 'jd': jd}
+    result = compute_outsourcing_columns(job, load_rules({}))
+    assert result['outsourcing_level'] == 'clean'
+    assert result['outsourcing_matches'] is None
+    assert detect_outsourcing_signals(job)['outsourcing'] is False
+
+
+@pytest.mark.parametrize('jd', [
+    '出差补贴齐全，需到客户现场',
+    '不出差，但需外派到客户现场',
+    '不定期出差',
+    '出差无补贴',
+    '无出差补贴，但需经常出差',
+    '现场办公，不接受远程',
+    '无固定工作地点，需到客户现场',
+    '不出差，现场办公',
+])
+def test_positive_soft_mentions_still_suspected(jd):
+    job = {'title': 'Java开发', 'company': '测试企业', 'jd': jd}
+    assert compute_outsourcing_columns(job, load_rules({}))['outsourcing_level'] == 'suspected'
+
+
+def test_negated_structural_title_clue_is_clean():
+    job = {'title': '非兼职工程师', 'company': '测试企业', 'jd': '自研产品开发'}
+    assert compute_outsourcing_columns(job, load_rules({}))['outsourcing_level'] == 'clean'
+
+
+def test_negated_驻场补贴_leaves_no_soft_or_structural_layer():
+    # The hard 驻场 hit inside 驻场补贴 is #574's scope; this change only
+    # removes the L2/L3 evidence for the negated mention.
+    job = {'title': 'Java开发', 'company': '测试企业', 'jd': '不出差，无驻场补贴'}
+    result = compute_outsourcing_columns(job, load_rules({}))
+    layers = json.loads(result['outsourcing_layers'] or '[]')
+    assert 'L2' not in layers
+    assert 'L3' not in layers
