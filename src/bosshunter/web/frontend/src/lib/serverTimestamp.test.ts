@@ -11,6 +11,8 @@ describe('parseServerTimestamp', () => {
   it('keeps timestamps that already declare a zone', () => {
     expect(parseServerTimestamp('2026-12-03T08:19:00Z')?.toISOString()).toBe('2026-12-03T08:19:00.000Z')
     expect(parseServerTimestamp('2026-12-03T16:19:00+08:00')?.toISOString()).toBe('2026-12-03T08:19:00.000Z')
+    expect(parseServerTimestamp('2026-12-03 08:19:00+00:00')?.toISOString()).toBe('2026-12-03T08:19:00.000Z')
+    expect(parseServerTimestamp('2026-12-03 08:19:00Z')?.toISOString()).toBe('2026-12-03T08:19:00.000Z')
   })
 
   it('returns null for empty or unparsable values', () => {
