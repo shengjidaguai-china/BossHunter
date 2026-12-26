@@ -503,12 +503,29 @@ def get_last_resume_failure_reason(job_id: str) -> str:
     return _resume_failure_reasons.get(str(job_id), "")
 
 
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_CONTROL_CHARS_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]"
+)
+
+
+def _strip_control_characters(markdown_text: str) -> str:
+    """Strip ANSI/control/bidi characters that can spoof the displayed resume.
+
+    Tabs and newlines are Markdown structure and stay; ZWJ emoji sequences
+    and normal punctuation are untouched.
+    """
+    return _CONTROL_CHARS_RE.sub("", _ANSI_CSI_RE.sub("", markdown_text))
+
+
 def _strip_completion_marker(markdown_text: str) -> tuple[str | None, str | None]:
     """Return any non-empty resume body, removing the optional completion marker."""
     marker_issue = None
     if RESUME_COMPLETION_MARKER not in markdown_text:
         marker_issue = "生成结果缺少完成标记，可能不完整"
-    body = markdown_text.split(RESUME_COMPLETION_MARKER, 1)[0].strip()
+    body = _strip_control_characters(
+        markdown_text.split(RESUME_COMPLETION_MARKER, 1)[0]
+    ).strip()
     if not body:
         return None, "生成结果为空"
     return f"{body}\n", marker_issue
@@ -1056,7 +1073,7 @@ def save_resume_draft(
     source: str = "human_edit",
 ) -> Path:
     """Validate an edited draft, then regenerate reviewable artifacts."""
-    candidate = str(markdown_text or "").strip()
+    candidate = _strip_control_characters(str(markdown_text or "")).strip()
     if not candidate:
         raise ValueError("图片简历内容不能为空")
     candidate += "\n"
