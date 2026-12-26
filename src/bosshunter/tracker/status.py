@@ -4,6 +4,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
 from rich.columns import Columns
+from rich.markup import escape
 
 from bosshunter.db import (
     get_db, get_stats, get_funnel_stats,
@@ -63,10 +64,14 @@ def show_status() -> None:
     table.add_column("占比", width=8, justify="right")
 
     for status, count in sorted(stats.items(), key=lambda x: list(STATUS_LABELS.keys()).index(x[0]) if x[0] in STATUS_LABELS else 99):
-        label = STATUS_LABELS.get(status, status)
+        label = STATUS_LABELS.get(status) or (str(status) if status else "未知状态")
         style = STATUS_STYLES.get(status, "")
         pct = f"{count/total*100:.0f}%" if total > 0 else "0%"
-        table.add_row(f"[{style}]{label}[/{style}]", str(count), pct)
+        # Unknown/NULL status (future version, manual DB edit, import) has no
+        # style; wrapping it as "[]label[/]" raises MarkupError. Render the
+        # raw label escaped and unstyled instead of crashing the whole view.
+        styled = f"[{style}]{escape(label)}[/{style}]" if style else escape(label)
+        table.add_row(styled, str(count), pct)
 
     table.add_row("[bold]总计[/bold]", f"[bold]{total}[/bold]", "100%")
 
