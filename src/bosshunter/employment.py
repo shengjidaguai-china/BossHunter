@@ -104,6 +104,30 @@ def classify_employment(job: Mapping[str, Any]) -> EmploymentType:
     return next(iter(signals)) if len(signals) == 1 else "unknown"
 
 
+# Title mentions that do not offer an internship role: refusal/negation
+# (不招实习生/非实习), mentoring interns (实习生导师), or the candidate's own
+# past experience (实习经验优先). Stripped before the positive title check so
+# full-time titles are not filtered as internships. 非实习生勿投 (only interns
+# may apply) is deliberately not stripped.
+_NON_OFFERING_INTERN_TITLE = re.compile(
+    r"(?:不招收?|不接受|谢绝|拒绝|并非|不是|非|无)[^，。；、/]{0,4}?(?:实习|管培)(?:生)?(?!\s*生?\s*勿投)"
+    r"|(?<!非)(?:实习|管培)(?:生)?(?:勿投|不予考虑|谢绝)"
+    r"|(?:实习|管培)(?:生)?[\s　]*(?:导师|带教|经验|经历|背景)"
+)
+
+
+def title_is_internship_role(title: str) -> bool:
+    """Collector title gate: does the title offer an internship/trainee role?
+
+    English intern matches as a whole word (Internal/International/Internet
+    are full-time titles); negated, mentoring and candidate-experience
+    mentions are stripped first. 管培 remains an internship-side signal, as
+    in the collectors' previous per-platform copies.
+    """
+    text = _NON_OFFERING_INTERN_TITLE.sub("", str(title or "").lower())
+    return "实习" in text or "管培" in text or bool(re.search(r"\bintern(?:ship)?\b", text))
+
+
 def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 

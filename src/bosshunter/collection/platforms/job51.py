@@ -47,6 +47,7 @@ from bosshunter.db import (
     prune_page_progress,
     upsert_page_progress,
 )
+from bosshunter.employment import title_is_internship_role
 from bosshunter.job_filters import matching_blocked_company, matching_deal_breaker
 from bosshunter.throttle import SendWindowChecker, should_take_day_off
 
@@ -133,8 +134,6 @@ _GENERIC_ROLE_WORDS = [
     "工程师", "管理员", "顾问", "助理", "实习生", "管培生", "培训生",
     "专家", "主任", "副总裁", "总裁", "高级", "资深", "初级", "中级", "师",
 ]
-_INTERNSHIP_TITLE_TERMS = ("实习", "intern", "internship", "管培")
-
 
 # 城市快照从 JSON 数据文件加载（160 城市已核验编码）。
 CITY_SNAPSHOT_PATH = Path(__file__).resolve().parents[2] / "data" / "51job_cities.json"
@@ -300,8 +299,7 @@ def _is_relevant_to_keyword(title: str, jd: str, kw: str) -> bool:
 
 def _is_internship(title: str, experience: str) -> bool:
     """判断岗位是否为实习/管培（只查标题，experience 的「无需经验」会误伤 entry-level）。"""
-    t = (title or "").lower()
-    return any(s in t for s in _INTERNSHIP_TITLE_TERMS)
+    return title_is_internship_role(title)
 
 
 def _salary_within_range(
@@ -592,39 +590,30 @@ class Job51Collector:
         item: dict, city: str, code: str, keyword: str
     ) -> JobCandidate | None:
         """把 51job API item 转成平台中立的 JobCandidate（含 jobDescribe 作为 jd）。"""
-        if not isinstance(item, dict):
-            return None
-
-        def text(value: object) -> str:
-            # API field types can drift (numbers, lists, objects); a malformed
-            # optional field degrades to "" instead of crashing the whole run.
-            return value.strip() if isinstance(value, str) else ""
-
-        raw_id = item.get("jobId")
-        job_id = str(raw_id).strip() if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool) else ""
-        title = text(item.get("jobName"))
+        job_id = str(item.get("jobId") or "").strip()
+        title = (item.get("jobName") or "").strip()
         if not job_id or not title:
             return None
-        year = text(item.get("workYearString"))
-        degree = text(item.get("degreeString"))
+        year = (item.get("workYearString") or "").strip()
+        degree = (item.get("degreeString") or "").strip()
         experience = (year + "·" + degree) if (year and degree) else (year or degree)
-        area_str = text(item.get("jobAreaString"))
+        area_str = str(item.get("jobAreaString") or "").strip()
         resolved_city = (area_str.split("·")[0].strip() if area_str else city)
         return JobCandidate(
             platform="51job",
             source_job_id=job_id,
             title=title,
-            company=text(item.get("fullCompanyName")) or text(item.get("companyName")),
-            salary=text(item.get("provideSalaryString")),
+            company=(item.get("fullCompanyName") or item.get("companyName") or "").strip(),
+            salary=(item.get("provideSalaryString") or "").strip(),
             city=resolved_city,
             city_code=code,
             experience=experience,
-            jd=text(item.get("jobDescribe")),
-            hr_name=text(item.get("hrName")),
-            hr_title=text(item.get("hrPosition")),
-            company_size=text(item.get("companySizeString")),
-            company_industry=text(item.get("industryType1Str")),
-            url=text(item.get("jobHref")),
+            jd=(item.get("jobDescribe") or "").strip(),
+            hr_name=(item.get("hrName") or "").strip(),
+            hr_title=(item.get("hrPosition") or "").strip(),
+            company_size=(item.get("companySizeString") or "").strip(),
+            company_industry=(item.get("industryType1Str") or "").strip(),
+            url=(item.get("jobHref") or "").strip(),
             source_keyword=keyword,
         )
 
