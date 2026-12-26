@@ -8,7 +8,7 @@ import pytest
 from bosshunter.collection.base import CollectionError, CollectorHooks
 from bosshunter.collection.models import PlatformCollectionRequest
 from bosshunter.collection.orchestrator import CollectionOrchestrator, normalize_collection_options
-from bosshunter.collection.platforms.yupao import YupaoCollector, job_id, matches_search, search_url
+from bosshunter.collection.platforms.yupao import YupaoCollector, job_id, matches_search, parse_detail, search_url
 from bosshunter.db import get_db, mark_external_jobs_sent
 
 
@@ -289,3 +289,27 @@ def test_malformed_payload_recovers_on_retry():
     ]):
         assert run(pages, hooks(saved)).status == "completed"
     assert [job.source_job_id for job in saved] == ["123"]
+
+
+@pytest.mark.parametrize("city,address,expected", [
+    ("深圳", "广东省深圳市南山区科技园", "深圳"),
+    ("成都", "四川省成都市武侯区", "成都"),
+    ("全国", "广东省深圳市南山区", "深圳"),
+    ("全国", "上海市南京西路", "上海"),
+    ("上海", "上海市浦东新区", "上海"),
+    # A different province-prefixed city stays unreported so the
+    # city-mismatch filter still drops it.
+    ("上海", "广东省深圳市南山区", "广东省深圳市南山区"),
+    # A city name inside a street/building name is not the job's city.
+    ("深圳", "广州市深圳大厦", "广州市深圳大厦"),
+])
+def test_parse_detail_province_prefixed_address_city(city, address, expected):
+    page = {
+        "heading": "量化研究员", "company": "",
+        "body": (
+            "量化研究员\n1.5-2万/月\n职位详情\n维护因子模型\n职位总结\n"
+            f"公司名称：\n示例资管\n法定代表人：\n某某\n工作地址\n{address}\n搜索\n"
+        ),
+    }
+    candidate = parse_detail(page, city, KEYWORD, LINK)
+    assert candidate.city == expected
