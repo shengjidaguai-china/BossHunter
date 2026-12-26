@@ -26,8 +26,9 @@ export function MultiSelect({ value, options, placeholder, onChange, className, 
 
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !detailsRef.current?.open) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !detailsRef.current?.open) return
       event.preventDefault()
+      event.stopPropagation()
       detailsRef.current.open = false
       triggerRef.current?.focus()
     }

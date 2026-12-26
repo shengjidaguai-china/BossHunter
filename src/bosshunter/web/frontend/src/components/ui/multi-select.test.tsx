@@ -58,4 +58,17 @@ describe('MultiSelect', () => {
 
     expect(screen.getByRole('group', { name: '全部状态选项' })).toBeTruthy()
   })
+
+  it('stops Escape propagation so parent listeners do not also close', () => {
+    const onWindowEscape = vi.fn()
+    window.addEventListener('keydown', onWindowEscape)
+    try {
+      render(<MultiSelect value={[]} options={options} placeholder="全部状态" onChange={vi.fn()} />)
+      fireEvent.click(screen.getByText('全部状态').closest('summary')!)
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(onWindowEscape).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('keydown', onWindowEscape)
+    }
+  })
 })
