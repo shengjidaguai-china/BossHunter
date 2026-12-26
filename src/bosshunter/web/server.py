@@ -424,6 +424,23 @@ def _sanitize_config_for_write(data):
 	return cleaned
 
 
+def _config_int(config: dict, section: str, key: str, default: int) -> int:
+	"""Read an integer config value, falling back to the default when malformed.
+
+	Hand-edited config.yaml values such as ``threshold: high`` or
+	``daily_limit: .inf`` must not crash the dashboard with TypeError or
+	OverflowError; other config readers already fall back to defaults.
+	"""
+	section_value = config.get(section) if isinstance(config, dict) else None
+	value = section_value.get(key, default) if isinstance(section_value, dict) else default
+	if isinstance(value, bool):
+		return default
+	try:
+		return int(value)
+	except (TypeError, ValueError, OverflowError):
+		return default
+
+
 def _preflight_messages(mode: str, config: dict, options: dict | None = None) -> list[str]:
 	"""Return user-actionable blockers before starting a dashboard task."""
 	messages: list[str] = []
@@ -803,7 +820,7 @@ def _execute_full(task: WorkbenchTask, config: dict) -> None:
 
 	db = _get_web_db()
 	try:
-		threshold = int(config.get("scoring", {}).get("threshold", 60))
+		threshold = _config_int(config, "scoring", "threshold", 60)
 		pending_confirmation = [
 			job for job in get_jobs_pending_confirmation(db)
 			if int(job.get("score") or 0) >= threshold
@@ -1613,8 +1630,8 @@ def api_workbench():
 	db = _get_web_db()
 	try:
 		config = load_config(CONFIG_PATH)
-		threshold = config.get("scoring", {}).get("threshold", 60)
-		daily_limit = int(config.get("throttle", {}).get("daily_limit", 30) or 30)
+		threshold = _config_int(config, "scoring", "threshold", 60)
+		daily_limit = _config_int(config, "throttle", "daily_limit", 30) or 30
 		today_sent_row = db.execute(
 			"SELECT COUNT(*) AS cnt FROM history WHERE action IN ('sent','follow_up_sent') AND date(created_at)=date('now')"
 		).fetchone()
@@ -3218,7 +3235,7 @@ def api_agent_submit_evaluations():
 			try:
 				from bosshunter.ai.prefilter import quick_score
 				config = load_config(CONFIG_PATH)
-				threshold = int(config.get("scoring", {}).get("threshold", 71))
+				threshold = _config_int(config, "scoring", "threshold", 71)
 				evaluations = validate_agent_evaluations(body["evaluations"], threshold)
 				for evaluation in evaluations:
 					job = db.execute("SELECT * FROM jobs WHERE id = ?", (evaluation["job_id"],)).fetchone()
