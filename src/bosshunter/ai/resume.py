@@ -3,6 +3,7 @@
 import json
 import math
 import re
+import unicodedata
 from collections import Counter
 from difflib import SequenceMatcher
 from html import unescape
@@ -981,10 +982,23 @@ def _resume_generation_source(config: dict, fallback: str = "configured_ai") -> 
     return "deepseek" if "deepseek" in identity else fallback
 
 
+# Bidi embedding/override/isolate controls in platform-supplied company/title
+# text can make the displayed artifact filename differ from the stored name
+# (e.g. an RLO reversing the tail and faking the extension).
+_BIDI_CONTROL_CHARS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
 def _safe_resume_basename(job: dict) -> str:
-    safe_company = "".join(c for c in str(job.get("company") or "") if c not in r'\/:*?"<>|')[:20]
-    safe_title = "".join(c for c in str(job.get("title") or "") if c not in r'\/:*?"<>|')[:20]
-    return f"{safe_company}_{safe_title}_{job['id']}"
+    def clean(value) -> str:
+        return "".join(
+            c
+            for c in str(value or "")
+            if c not in r'\/:*?"<>|'
+            and unicodedata.category(c) != "Cc"
+            and c not in _BIDI_CONTROL_CHARS
+        )[:20]
+
+    return f"{clean(job.get('company'))}_{clean(job.get('title'))}_{job['id']}"
 
 
 def _save_resume_artifacts(
