@@ -3,6 +3,7 @@
 import json
 from contextlib import nullcontext
 import re
+import unicodedata
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -234,6 +235,30 @@ def _notify(config: dict, message: str, *, error: bool = False) -> None:
         callback(message)
 
 
+_BIDI_CONTROL_CHARACTERS = frozenset(
+    chr(code) for code in (*range(0x202A, 0x202F), *range(0x2066, 0x206A))
+)
+
+
+def _strip_control_characters(text: str) -> str:
+    """Drop Cc/bidi controls from model text; keep whitespace and ZWJ.
+
+    ANSI escapes could repaint the confirmation terminal and bidi
+    overrides could make the confirmed greeting differ from what is
+    actually sent to HR. Tab/newline/carriage return stay untouched.
+    """
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    return "".join(
+        char
+        for char in text
+        if char in "\t\n\r"
+        or (
+            char not in _BIDI_CONTROL_CHARACTERS
+            and unicodedata.category(char) != "Cc"
+        )
+    )
+
+
 def _json_greeting_text(value: object) -> str | None:
     if isinstance(value, str):
         return value.strip() or None
@@ -297,6 +322,7 @@ def _normalize_greeting_response(response: str | None) -> str | None:
     if parsed_greeting is not None:
         greeting = parsed_greeting
 
+    greeting = _strip_control_characters(greeting)
     greeting = re.sub(
         r"^\s*(?:最终)?(?:打招呼语|招呼语|消息内容|回复)\s*[:：]\s*",
         "",
@@ -401,7 +427,9 @@ def _parse_review_response(response: str | None) -> dict | None:
         if not 1 <= avg <= 10:
             continue
         parsed["avg"] = avg
-        parsed["critique"] = str(parsed.get("critique") or "")
+        parsed["critique"] = _strip_control_characters(
+            str(parsed.get("critique") or "")
+        ).strip()
         return parsed
     return None
 
