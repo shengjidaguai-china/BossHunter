@@ -40,10 +40,28 @@ def test_markdown_upload_keeps_valid_utf8_content():
         ("CON .tar.md", "_CON .tar.md"),
         ("LPT1.foo.pdf", "_LPT1.foo.pdf"),
         ("真实简历.md", "真实简历.md"),
+        # Bidi controls must not survive into the stored filename, where
+        # they would make the displayed name differ from the real one.
+        ("简历\u202egnp.md", "简历gnp.md"),
+        ("resume\u202emd.exe.md", "resumemd.exe.md"),
+        ("a\u202ab\u202bc\u202cd\u202de.md", "abcde.md"),
+        ("a\u2066b\u2067c\u2068d\u2069e.md", "abcde.md"),
+        ("resume.m\u202ed", "resume.md"),
+        ("resume.md\u202e", "resume.md"),
+        # C1 controls were previously kept (only C0/DEL were stripped).
+        ("a\x85b\x9fc.md", "abc.md"),
+        ("a\x00b\x1bc\x7fd.md", "abcd.md"),
+        # Legitimate format characters (ZWJ in emoji sequences) stay.
+        ("简历👨\u200d💻.md", "简历👨\u200d💻.md"),
     ],
 )
 def test_safe_resume_filename_sanitizes_windows_unsafe_names(raw_name, expected):
     assert safe_resume_filename(raw_name) == expected
+
+
+def test_safe_resume_filename_rejects_name_of_only_bidi_controls():
+    with pytest.raises(ResumeUploadError):
+        safe_resume_filename("\u202e\u2066.md")
 
 
 def test_safe_resume_filename_strips_trailing_dot_or_space_after_truncation():
