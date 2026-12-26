@@ -136,13 +136,23 @@ class WorkbenchTaskRunner:
             self._tasks[task.id] = task
             thread = Thread(target=self._run, args=(task, config), daemon=True)
             self._threads[task.id] = thread
-            if deadline:
-                delay_seconds = max((deadline - datetime.now()).total_seconds(), 0)
-                timer = Timer(delay_seconds, self._stop_at_deadline, args=(task.id,))
-                timer.daemon = True
-                self._deadline_timers[task.id] = timer
-                timer.start()
-            thread.start()
+            try:
+                if deadline:
+                    delay_seconds = max((deadline - datetime.now()).total_seconds(), 0)
+                    timer = Timer(delay_seconds, self._stop_at_deadline, args=(task.id,))
+                    timer.daemon = True
+                    self._deadline_timers[task.id] = timer
+                    timer.start()
+                thread.start()
+            except BaseException:
+                # A worker that never started must not stay registered as
+                # "running": it would block every later task forever.
+                timer = self._deadline_timers.pop(task.id, None)
+                if timer is not None:
+                    timer.cancel()
+                self._threads.pop(task.id, None)
+                self._tasks.pop(task.id, None)
+                raise
             return task.snapshot()
 
     def status(self) -> dict:
