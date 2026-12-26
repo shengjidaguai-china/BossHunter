@@ -22,6 +22,13 @@ _ROLE_POLARITY = re.compile(
 )
 _REFUSE_VERBS = frozenset({"谢绝", "拒绝", "拒收", "婉拒", "严禁", "禁止"})
 _NON_INTERN_ROLE = re.compile(rf"非实习(?!{_CANDIDATE_INTERN_TAIL})")
+# Title mentions that are not the internship role itself: mentoring interns
+# (实习生导师/带教实习生) or a candidate's past internship (实习经验优先).
+# Stripped before the title internship signal so those full-time titles are
+# not classified as internship; a separate real mention still counts.
+_NON_OFFERING_TITLE_MENTION = re.compile(
+    rf"实习生?[\s　]*(?:导师|带教)|带教[\s　]*实习生?|实习{_CANDIDATE_INTERN_TAIL}"
+)
 # Affirmative full-time role. 接受全职 means "also acceptable", and 非/不是/并非 negates it.
 _EXCLUSIVE_FULL_TIME_JOB = re.compile(
     r"只招正式|(?<!不是)(?<!并非)(?<!非)(?<!接受)(?:全职岗位|正式岗位)"
@@ -91,7 +98,8 @@ def classify_employment(job: Mapping[str, Any]) -> EmploymentType:
     signals: set[EmploymentType] = set()
     if denies_internship or re.search(r"全职|正式岗", title) or _exclusive_full_time_jd(jd, title_offers or jd_offers):
         signals.add("full_time")
-    if not denies_internship and re.search(r"实习|\bintern(?:ship)?\b", title, re.I):
+    title_role_text = _NON_OFFERING_TITLE_MENTION.sub("", title)
+    if not denies_internship and re.search(r"实习|\bintern(?:ship)?\b", title_role_text, re.I):
         signals.add("internship")
     if re.search(r"兼职", title):
         signals.add("part_time")
