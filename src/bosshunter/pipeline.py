@@ -1,6 +1,7 @@
 """Pipeline - orchestrates the full BossHunter flow."""
 
 from rich.console import Console
+from rich.markup import escape
 
 from bosshunter.browser import check_chrome_connection, configure, find_boss_tab
 
@@ -102,7 +103,7 @@ def run_pipeline(config: dict) -> None:
                     console.print("[red]监测检测到风险信号，已安全停止[/red]")
                     break
             except Exception as e:
-                console.print(f"[red]  监测出错: {e}[/red]")
+                console.print(f"[red]  监测出错: {escape(str(e))}[/red]")
             console.print(f"[dim]  下次检查: {interval_min:g} 分钟后...[/dim]\n")
             time.sleep(interval_sec)
     except KeyboardInterrupt:
