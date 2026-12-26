@@ -4051,6 +4051,32 @@ class WebApiRouteTests(unittest.TestCase):
             self.assertEqual(stored_path.read_bytes(), content)
             self.assertEqual(config["profile"]["resume_path"], str(stored_path))
 
+    def test_web_api_resume_upload_reads_at_most_limit_plus_one(self):
+        class RecordingFile(io.BytesIO):
+            def __init__(self, data):
+                super().__init__(data)
+                self.requested_sizes = []
+
+            def read(self, size=-1):
+                self.requested_sizes.append(size)
+                return super().read(size)
+
+        upload_file = RecordingFile(b"x" * (server.MAX_RESUME_UPLOAD_BYTES + 100))
+        content = server._read_upload_limited(upload_file)
+
+        self.assertEqual(upload_file.requested_sizes, [server.MAX_RESUME_UPLOAD_BYTES + 1])
+        self.assertEqual(len(content), server.MAX_RESUME_UPLOAD_BYTES + 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            (base_dir / "config.yaml").write_text("{}\n", encoding="utf-8")
+            server.set_base_dir(base_dir)
+            status, _, body = self._upload_resume(
+                "oversized.md", b"x" * (server.MAX_RESUME_UPLOAD_BYTES + 1), "text/markdown"
+            )
+            self.assertTrue(status.startswith("400"), body)
+            self.assertIn("10MB", json.loads(body)["error"])
+
     def test_web_api_resume_upload_converts_docx_to_markdown(self):
         # Arrange
         document_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
