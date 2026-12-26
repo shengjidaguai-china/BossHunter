@@ -3,9 +3,41 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 from bosshunter.db import get_db
+
+
+def _decode_child_json(raw, default):
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return default
+    return value if type(value) is type(default) else default
+
+
+def _count_value(value) -> int:
+    if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return 0
+        try:
+            value = int(value)
+        except ValueError:
+            try:
+                value = float(value)
+            except ValueError:
+                return 0
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return 0
+        value = int(value)
+    if not isinstance(value, int) or value < 0 or value > 1_000_000_000_000:
+        return 0
+    return value
 
 
 def create_session(db_path: Path, session_id: str, options: dict, state: dict) -> None:
@@ -28,13 +60,22 @@ def get_session(db_path: Path, session_id: str) -> dict | None:
         result["options"] = json.loads(result.pop("options_json"))
         result["state"] = json.loads(result.pop("state_json"))
         children = conn.execute("SELECT id, collected_job_ids_json, platform_states_json, boss_checkpoint_json FROM collection_runs WHERE session_id = ? ORDER BY session_round", (session_id,)).fetchall()
-        result["collected_job_ids"] = list(dict.fromkeys(job_id for child in children for job_id in json.loads(child["collected_job_ids_json"])))
+        result["collected_job_ids"] = list(dict.fromkeys(
+            job_id for child in children
+            for job_id in _decode_child_json(child["collected_job_ids_json"], [])
+            if isinstance(job_id, str)))
         result["runs"] = [child["id"] for child in children]
         result["city_totals"] = {}
         for child in children:
-            for city, state in json.loads(child["boss_checkpoint_json"]).get("cities", {}).items():
-                result["city_totals"][city] = result["city_totals"].get(city, 0) + int(state.get("new_total", 0))
-        result["counts"] = {name: sum(int(json.loads(child["platform_states_json"]).get("boss", {}).get(name) or 0) for child in children)
+            cities = _decode_child_json(child["boss_checkpoint_json"], {}).get("cities", {})
+            if not isinstance(cities, dict):
+                continue
+            for city, state in cities.items():
+                if isinstance(state, dict):
+                    result["city_totals"][city] = result["city_totals"].get(city, 0) + _count_value(state.get("new_total", 0))
+        platform_states = [_decode_child_json(child["platform_states_json"], {}) for child in children]
+        result["counts"] = {name: sum(_count_value(state.get("boss", {}).get(name))
+                                       for state in platform_states if isinstance(state.get("boss", {}), dict))
                             for name in ("seen", "duplicate", "filtered", "parse_failed", "save_failed")}
         return result
     finally:
