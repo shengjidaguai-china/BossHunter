@@ -63,7 +63,11 @@ export function MultiSelect({ value, options, placeholder, onChange, className, 
             <input
               type="checkbox"
               checked={allSelected}
-              onChange={() => onChange(allSelected ? [] : options.map(option => option.value))}
+              disabled={options.length === 0}
+              onChange={() => {
+                if (options.length === 0) return
+                onChange(allSelected ? [] : options.map(option => option.value))
+              }}
               className="h-3.5 w-3.5 accent-primary"
             />
             <span>全选</span>

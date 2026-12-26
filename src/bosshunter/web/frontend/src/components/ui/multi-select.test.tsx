@@ -58,4 +58,12 @@ describe('MultiSelect', () => {
 
     expect(screen.getByRole('group', { name: '全部状态选项' })).toBeTruthy()
   })
+
+  it('disables select-all when options are empty so existing selections are preserved', () => {
+    const onChange = vi.fn()
+    render(<MultiSelect value={['杭州']} options={[]} placeholder="城市：全部" onChange={onChange} />)
+    const checkbox = screen.getByRole('checkbox', { name: '全选' }) as HTMLInputElement
+    expect(checkbox.disabled).toBe(true)
+    expect(onChange).not.toHaveBeenCalled()
+  })
 })
