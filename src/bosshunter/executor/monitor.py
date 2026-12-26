@@ -1,5 +1,6 @@
 """Monitor module - Watch for HR replies, auto-reply, and send resumes."""
 
+import math
 import time
 import json
 import re
@@ -46,6 +47,8 @@ def get_boss_operation_interval_multiplier(config: dict) -> float:
         value = float(raw_value)
     except (TypeError, ValueError):
         value = 1.5
+    if not math.isfinite(value):
+        value = 1.5
     return min(max(value, 1.0), 5.0)
 
 
@@ -53,6 +56,8 @@ def _positive_interval_seconds(value: object, default: float) -> float:
     try:
         parsed = float(value)
     except (TypeError, ValueError):
+        parsed = default
+    if not math.isfinite(parsed):
         parsed = default
     return max(parsed, 1.0)
 
@@ -70,6 +75,8 @@ def get_effective_monitor_interval_minutes(
     try:
         interval = float(raw_interval)
     except (TypeError, ValueError):
+        interval = 30.0
+    if not math.isfinite(interval):
         interval = 30.0
     return max(interval, 1.0) * get_boss_operation_interval_multiplier(config)
 
@@ -161,7 +168,7 @@ class MonitorSafetyGuard:
         raw_limit = config.get("monitor", {}).get("max_consecutive_page_failures", 3)
         try:
             self.limit = max(int(raw_limit), 1)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             self.limit = 3
         self.consecutive_page_failures = 0
 
@@ -366,7 +373,7 @@ def _record_monitor_risk(kind: str, config: dict | None = None) -> None:
         raw_minutes = (config or {}).get("safety", {}).get("risk_lock_minutes", 10)
         try:
             lock_minutes = max(int(raw_minutes), 1)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             lock_minutes = 10
         set_platform_safety_lock(db, kind, minutes=lock_minutes)
     except Exception:
@@ -1379,7 +1386,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
     raw_limit = monitor_cfg.get("max_conversations_per_cycle", 5)
     try:
         max_conversations = max(int(raw_limit), 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         max_conversations = 5
     results = []
     for conv in conversations:

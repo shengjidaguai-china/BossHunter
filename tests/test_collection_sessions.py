@@ -208,6 +208,32 @@ class SessionTests(TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(result["state"]["reason_code"], "session_deadline")
 
+    def test_quota_available_nonfinite_limits_fall_back_to_defaults(self):
+        # Hand-edited .inf/.nan used to raise from bare int(); each limit
+        # must fall back to its default (1100/60/900), not crash or act
+        # as unlimited, so seeding exactly the default count closes quota.
+        scenarios = [
+            ("platform", {"safety": {"daily_platform_page_limit": float("inf")}},
+             ("send", "job_page"), 1100),
+            ("search", {"collection": {"daily_search_page_limit": float("inf")}},
+             ("collection", "search_page"), 60),
+            ("detail", {"collection": {"daily_detail_page_limit": float("nan")}},
+             ("collection", "detail_page"), 900),
+        ]
+        for name, config, (stage, action), default in scenarios:
+            with self.subTest(limit=name):
+                path = Path(self.tmp.name) / f"quota-{name}.db"
+                session = CollectionSession(config, db_path=path)
+                self.assertTrue(session.quota_available())
+                with closing(get_db(path)) as conn:
+                    conn.executemany(
+                        "INSERT INTO platform_access_events (platform, stage, action) "
+                        "VALUES ('boss', ?, ?)",
+                        [(stage, action)] * default,
+                    )
+                    conn.commit()
+                self.assertFalse(session.quota_available())
+
     def test_user_stop_during_wait_is_persistent(self):
         def progress(state):
             session = state["progress"].get("session", {})
