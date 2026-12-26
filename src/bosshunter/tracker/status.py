@@ -1,6 +1,7 @@
 """Status tracker - Show job application statistics and dashboard."""
 
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 from rich.panel import Panel
 from rich.columns import Columns
@@ -66,7 +67,10 @@ def show_status() -> None:
         label = STATUS_LABELS.get(status, status)
         style = STATUS_STYLES.get(status, "")
         pct = f"{count/total*100:.0f}%" if total > 0 else "0%"
-        table.add_row(f"[{style}]{label}[/{style}]", str(count), pct)
+        # Unknown statuses have no style; "[]label[/]" is invalid Rich markup,
+        # and a raw status/company string may itself contain "[/]"-like text.
+        styled_label = f"[{style}]{escape(label)}[/{style}]" if style else escape(label)
+        table.add_row(styled_label, str(count), pct)
 
     table.add_row("[bold]总计[/bold]", f"[bold]{total}[/bold]", "100%")
 
@@ -139,7 +143,7 @@ def _build_funnel_panel(funnel: dict) -> Panel:
     for label, count in funnel.items():
         bar_len = int(count / max_val * bar_width) if max_val > 0 else 0
         bar = "█" * bar_len
-        lines.append(f"{label:　<4} {bar} {count}")
+        lines.append(f"{escape(str(label)):　<4} {bar} {count}")
 
     text = "\n".join(lines)
     return Panel(text, title="[bold]转化漏斗[/bold]", border_style="green")
@@ -193,7 +197,7 @@ def _build_company_panel(companies: list[dict]) -> Panel:
     """Build top companies panel."""
     lines = []
     for i, row in enumerate(companies, 1):
-        company = row["company"][:12]
+        company = escape(str(row["company"] or "")[:12])
         avg = int(row["avg_score"])
         count = row["job_count"]
         lines.append(f"{i}. {company:　<8} 均分{avg} ({count}个岗位)")
@@ -215,9 +219,9 @@ def _build_history_panel(history: list[dict]) -> Panel:
     lines = []
     for row in history:
         ts = row["created_at"][11:16] if row["created_at"] and len(row["created_at"]) > 16 else "??:??"
-        action = ACTION_LABELS.get(row["action"], row["action"])
-        company = (row["company"] or "")[:8]
-        title = (row["title"] or "")[:12]
+        action = ACTION_LABELS.get(row["action"], escape(str(row["action"] or "")))
+        company = escape((row["company"] or "")[:8])
+        title = escape((row["title"] or "")[:12])
         lines.append(f"[dim]{ts}[/dim] {action} → {company} {title}")
 
     text = "\n".join(lines)
