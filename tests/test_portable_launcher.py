@@ -124,6 +124,15 @@ class ProbeHealthTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_oversized_health_body_is_unhealthy(self):
+        body = json.dumps({"status": "ok", "instance": "abc", "pad": "x" * (128 * 1024)}).encode()
+        server, port = _serve_once(200, body)
+        try:
+            self.assertEqual(probe_health(port, timeout=2), ("unhealthy", None))
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_closed_port_is_unreachable(self):
         self.assertEqual(probe_health(_free_port(), timeout=1), ("unreachable", None))
 
