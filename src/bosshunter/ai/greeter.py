@@ -390,13 +390,19 @@ def _parse_review_response(response: str | None) -> dict | None:
             continue
         try:
             parsed, _ = decoder.raw_decode(response[index:])
-        except (json.JSONDecodeError, TypeError):
+        except RecursionError:
+            # Deeply nested output cannot be a review object; rescanning
+            # every inner brace would repeat the same recursion failure.
+            return None
+        except (ValueError, TypeError):
+            # ValueError covers JSONDecodeError and Python's integer-string
+            # conversion limit for oversized numbers.
             continue
         if not isinstance(parsed, dict):
             continue
         try:
             avg = float(parsed.get("avg"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if not 1 <= avg <= 10:
             continue

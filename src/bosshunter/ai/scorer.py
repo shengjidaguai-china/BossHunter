@@ -285,7 +285,10 @@ def _parse_score_response(text: str) -> dict | None:
         end = text.rfind("}") + 1
         if start >= 0 and end > start:
             return json.loads(text[start:end])
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
+        # ValueError covers JSONDecodeError and Python's integer-string
+        # conversion limit; RecursionError covers deeply nested objects.
+        # Both are malformed provider output, not a scoring crash.
         pass
     return None
 
@@ -352,7 +355,8 @@ def _structured_score_result(result: dict, *, reviewed: bool = False) -> ScoreRe
             return None
         try:
             score = int(raw_value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # OverflowError: a JSON number such as 1e999 parses to float inf.
             return None
         if score != raw_value or not 0 <= score <= limit:
             return None
