@@ -348,21 +348,27 @@ def soft_delete_jobs(
     found_ids = {str(row["id"]) for row in rows}
     active_rows = [row for row in rows if row.get("deleted_at") is None]
     delete_reason = str(reason or "用户移入回收站").strip()[:240]
+    affected_count = 0
     with conn:
         for row in active_rows:
             job_id = str(row["id"])
-            conn.execute(
+            cursor = conn.execute(
                 "UPDATE jobs SET deleted_at = CURRENT_TIMESTAMP, deleted_reason = ?, updated_at = CURRENT_TIMESTAMP "
                 "WHERE id = ? AND deleted_at IS NULL",
                 (delete_reason, job_id),
             )
+            if cursor.rowcount != 1:
+                # A concurrent connection already recycled this job; do not
+                # double-count it or append a duplicate history record.
+                continue
+            affected_count += 1
             conn.execute(
                 "INSERT INTO history (job_id, action, detail) VALUES (?, 'soft_deleted', ?)",
                 (job_id, delete_reason),
             )
     return {
         "requested_count": len(ids),
-        "affected_count": len(active_rows),
+        "affected_count": affected_count,
         "not_found": [job_id for job_id in ids if job_id not in found_ids],
     }
 
@@ -374,21 +380,25 @@ def restore_jobs(conn: sqlite3.Connection, job_ids: Any, *, confirmed: bool = Fa
     rows = _job_rows_by_ids(conn, ids)
     found_ids = {str(row["id"]) for row in rows}
     deleted_rows = [row for row in rows if row.get("deleted_at") is not None]
+    affected_count = 0
     with conn:
         for row in deleted_rows:
             job_id = str(row["id"])
-            conn.execute(
+            cursor = conn.execute(
                 "UPDATE jobs SET deleted_at = NULL, deleted_reason = NULL, updated_at = CURRENT_TIMESTAMP "
                 "WHERE id = ? AND deleted_at IS NOT NULL",
                 (job_id,),
             )
+            if cursor.rowcount != 1:
+                continue
+            affected_count += 1
             conn.execute(
                 "INSERT INTO history (job_id, action, detail) VALUES (?, 'restored', ?)",
                 (job_id, "用户从回收站恢复岗位"),
             )
     return {
         "requested_count": len(ids),
-        "affected_count": len(deleted_rows),
+        "affected_count": affected_count,
         "not_found": [job_id for job_id in ids if job_id not in found_ids],
         "already_active": [str(row["id"]) for row in rows if row.get("deleted_at") is None],
     }

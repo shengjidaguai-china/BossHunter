@@ -1,4 +1,6 @@
 import sqlite3
+
+import bosshunter.db as db_module
 from unittest.mock import patch
 
 import pytest
@@ -162,5 +164,50 @@ def test_permanent_delete_is_atomic_and_protects_delivery_history(tmp_path):
         result = permanent_delete_jobs(db, ["safe"], confirmed=True, confirmation="PERMANENT_DELETE")
         assert result["affected_count"] == 1
         assert db.execute("SELECT 1 FROM jobs WHERE id = 'safe'").fetchone() is None
+    finally:
+        db.close()
+
+
+def test_soft_delete_stale_snapshot_does_not_double_count_or_log(tmp_path):
+    db = get_db(tmp_path / "stale-delete.db")
+    try:
+        insert_job(db, _job("stale"))
+        assert soft_delete_jobs(db, ["stale"], confirmed=True)["affected_count"] == 1
+
+        # Simulate a concurrent connection recycling the job after this
+        # caller's snapshot was read: the row is already deleted in the DB.
+        with patch.object(
+            db_module, "_job_rows_by_ids", return_value=[{"id": "stale", "deleted_at": None}]
+        ):
+            result = soft_delete_jobs(db, ["stale"], confirmed=True)
+
+        assert result["affected_count"] == 0
+        history = db.execute(
+            "SELECT COUNT(*) FROM history WHERE job_id = 'stale' AND action = 'soft_deleted'"
+        ).fetchone()[0]
+        assert history == 1
+    finally:
+        db.close()
+
+
+def test_restore_stale_snapshot_does_not_double_count_or_log(tmp_path):
+    db = get_db(tmp_path / "stale-restore.db")
+    try:
+        insert_job(db, _job("stale"))
+        soft_delete_jobs(db, ["stale"], confirmed=True)
+        assert restore_jobs(db, ["stale"], confirmed=True)["affected_count"] == 1
+
+        with patch.object(
+            db_module,
+            "_job_rows_by_ids",
+            return_value=[{"id": "stale", "deleted_at": "2026-01-01 00:00:00"}],
+        ):
+            result = restore_jobs(db, ["stale"], confirmed=True)
+
+        assert result["affected_count"] == 0
+        history = db.execute(
+            "SELECT COUNT(*) FROM history WHERE job_id = 'stale' AND action = 'restored'"
+        ).fetchone()[0]
+        assert history == 1
     finally:
         db.close()
