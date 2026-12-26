@@ -99,7 +99,7 @@ if [ "$SKIP_CHROME" -eq 0 ]; then
 	CHROME_READY=0
 	for _ in $(seq 1 20); do
 		sleep 0.5
-		if curl -s --max-time 2 "$DEBUG_URL" >/dev/null 2>&1; then
+		if curl -fsS --noproxy '127.0.0.1,localhost' --max-time 2 "$DEBUG_URL" >/dev/null 2>&1; then
 			CHROME_READY=1
 			break
 		fi
@@ -127,7 +127,7 @@ cd "$REPO_ROOT" && nohup "${RUNNER[@]}" ${RUNNER_PREFIX[@]+"${RUNNER_PREFIX[@]}"
 WEB_READY=0
 for _ in $(seq 1 20); do
 	sleep 0.5
-	if curl -s --max-time 2 "$WORKBENCH_URL" >/dev/null 2>&1; then
+	if curl -fsS --noproxy '127.0.0.1,localhost' --max-time 2 "$WORKBENCH_URL" >/dev/null 2>&1; then
 		WEB_READY=1
 		break
 	fi
