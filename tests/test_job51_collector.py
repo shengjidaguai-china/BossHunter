@@ -839,6 +839,38 @@ class ItemToCandidateEdgeTests(TestCase):
         )
         self.assertEqual(cand.company, "全称公司")
 
+    def test_job_href_must_be_https_51job_url(self):
+        for href in (
+            "https://jobs.51job.com/shanghai/job-1.html",
+            "https://51job.com/job-1.html",
+            "https://we.51job.com/pc/search",
+        ):
+            with self.subTest(href=href):
+                cand = Job51Collector._item_to_candidate(
+                    {"jobId": "1", "jobName": "AI", "jobHref": href},
+                    "上海", "020000", "AI",
+                )
+                self.assertEqual(cand.url, href)
+
+    def test_unsafe_job_href_is_blanked_not_stored(self):
+        for href in (
+            "file:///etc/passwd",
+            r"\\evil.example\share\job.html",
+            "https://fake51job.com/job-1.html",
+            "https://jobs.51job.com.evil.example/job-1.html",
+            "http://jobs.51job.com/job-1.html",
+            "https://user:pass@jobs.51job.com/job-1.html",
+            "javascript:alert(1)",
+            "",
+            None,
+        ):
+            with self.subTest(href=href):
+                cand = Job51Collector._item_to_candidate(
+                    {"jobId": "1", "jobName": "AI", "jobHref": href},
+                    "上海", "020000", "AI",
+                )
+                self.assertEqual(cand.url, "")
+
     def test_falls_back_to_companyName(self):
         cand = Job51Collector._item_to_candidate(
             {"jobId": "1", "jobName": "AI", "companyName": "简称公司"},

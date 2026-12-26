@@ -15,6 +15,7 @@ from bosshunter.collection.platforms.zhilian import (
     _analyze_api_response,
 
     _ApiRateLimiter,
+    _detail_url,
     _reason_code_for,
     _source_job_id,
     get_zhilian_city_code,
@@ -997,6 +998,62 @@ class ZhilianItemToCandidateTests(TestCase):
     def test_non_dict_returns_none(self):
         self.assertIsNone(ZhilianCollector._item_to_candidate("not_a_dict", "北京", "530", "AI"))
         self.assertIsNone(ZhilianCollector._item_to_candidate(None, "北京", "530", "AI"))
+
+
+class ZhilianDetailUrlValidationTests(TestCase):
+    """_detail_url 只放行 https + zhaopin.com 点边界域名 + 无 userinfo。"""
+
+    FALLBACK = "https://www.zhaopin.com/jobdetail/CC123.htm"
+
+    def test_valid_detail_urls_are_kept(self):
+        for url in (
+            "https://www.zhaopin.com/jobdetail/CC123.htm",
+            "https://zhaopin.com/jobdetail/CC123.htm",
+            "https://m.zhaopin.com/jobdetail/CC123.htm",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(_detail_url(url, "CC123"), url)
+
+    def test_relative_detail_url_is_made_absolute(self):
+        self.assertEqual(
+            _detail_url("/jobdetail/CC123.htm", "CC123"),
+            "https://www.zhaopin.com/jobdetail/CC123.htm",
+        )
+
+    def test_lookalike_and_unsafe_urls_fall_back_to_id_url(self):
+        for url in (
+            "https://fakezhaopin.com/jobdetail/CC123.htm",
+            "https://www.zhaopin.com.evil.example/jobdetail/CC123.htm",
+            "//fakezhaopin.com/jobdetail/CC123.htm",
+            "http://www.zhaopin.com/jobdetail/CC123.htm",
+            "https://user:pass@www.zhaopin.com/jobdetail/CC123.htm",
+            "https://www.zhaopin.com@evil.example/jobdetail/CC123.htm",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://evil.example/jobdetail/CC123.htm",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(_detail_url(url, "CC123"), self.FALLBACK)
+
+    def test_unsafe_url_without_id_returns_empty(self):
+        self.assertEqual(_detail_url("https://fakezhaopin.com/jobdetail/X.htm", ""), "")
+
+    def test_api_item_url_is_validated_before_storage(self):
+        for url in (
+            "file:///etc/passwd",
+            "https://fakezhaopin.com/jobdetail/CC123.htm",
+            "http://www.zhaopin.com/jobdetail/CC123.htm",
+            r"\\evil.example\share\job.htm",
+        ):
+            with self.subTest(url=url):
+                cand = ZhilianCollector._item_to_candidate(
+                    _api_item(url=url), "北京", "530", "AI",
+                )
+                self.assertEqual(cand.url, self.FALLBACK)
+
+    def test_api_item_relative_url_is_made_absolute(self):
+        cand = ZhilianCollector._item_to_candidate(_api_item(), "北京", "530", "AI")
+        self.assertEqual(cand.url, self.FALLBACK)
 
 
 class ZhilianApiFetchEnabledTests(TestCase):

@@ -621,10 +621,30 @@ def _source_job_id(url: str, attrs: dict[str, str] | None = None) -> str:
 
 
 def _detail_url(url: str, source_job_id: str) -> str:
-    """Return a direct detail URL, falling back to the card's platform ID."""
+    """Return a direct detail URL, falling back to the card's platform ID.
+
+    Only https URLs on zhaopin.com itself or a dot-boundary subdomain,
+    without userinfo, are kept as-is (mirroring the frontend ``safeJobUrl``
+    policy). A bare ``endswith("zhaopin.com")`` on the netloc also accepted
+    look-alike hosts such as ``fakezhaopin.com``, plain http, and URLs with
+    embedded credentials; those now fall back to the ID-built URL instead of
+    being stored and later navigated to.
+    """
     candidate_url = urljoin(DETAIL_BASE_URL, str(url or "").strip())
-    parsed = urlparse(candidate_url)
-    if parsed.netloc.lower().endswith("zhaopin.com") and DETAIL_PATH_PATTERN.search(parsed.path):
+    try:
+        parsed = urlparse(candidate_url)
+        hostname = parsed.hostname or ""
+    except ValueError:
+        parsed = None
+        hostname = ""
+    if (
+        parsed is not None
+        and parsed.scheme == "https"
+        and not parsed.username
+        and not parsed.password
+        and (hostname == "zhaopin.com" or hostname.endswith(".zhaopin.com"))
+        and DETAIL_PATH_PATTERN.search(parsed.path)
+    ):
         return candidate_url
     source_job_id = str(source_job_id or "").strip()
     if source_job_id:
@@ -1094,9 +1114,10 @@ class ZhilianCollector:
         education = str(
             item.get("education") or item.get("degree") or ""
         ).strip()
-        url_str = str(item.get("url") or item.get("positionURL") or "").strip()
-        if not url_str:
-            url_str = _detail_url("", job_id)
+        # API 返回的 url 是平台数据而非可信链接：必须过 _detail_url 校验，
+        # 不合格（file://、仿冒域名、http、带 userinfo 等）回退为按岗位 ID
+        # 拼出的规范详情链接，不能原样入库。
+        url_str = _detail_url(str(item.get("url") or item.get("positionURL") or ""), job_id)
         return JobCandidate(
             platform="zhilian",
             source_job_id=job_id,
