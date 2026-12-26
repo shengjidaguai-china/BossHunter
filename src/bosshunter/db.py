@@ -1505,6 +1505,27 @@ def count_platform_access_today(
     return int(row["cnt"] if row else 0)
 
 
+def count_today_sent(conn: sqlite3.Connection, *, now: datetime | None = None) -> int:
+    """Count today's BOSS sends using the +08:00 business day shared with recontact.
+
+    History timestamps are UTC (SQLite CURRENT_TIMESTAMP), so shift both sides
+    by +8 hours before comparing calendar dates. This closes the UTC-midnight
+    reset loophole and keeps sender, workbench and recontact on one clock.
+    """
+    business_day = (
+        (now or datetime.now(timezone.utc))
+        .astimezone(timezone(timedelta(hours=8)))
+        .date()
+        .isoformat()
+    )
+    row = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM history "
+        "WHERE action IN ('sent', 'follow_up_sent') AND date(created_at, '+8 hours') = ?",
+        (business_day,),
+    ).fetchone()
+    return int(row["cnt"] if row else 0)
+
+
 def add_platform_access(
     conn: sqlite3.Connection,
     stage: str,

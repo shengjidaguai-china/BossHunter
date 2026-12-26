@@ -21,7 +21,7 @@ from bosshunter.browser import (
     wait_for_load,
 )
 from bosshunter.db import (
-    get_db, get_jobs_ready_to_send, update_job_status, update_job_last_error,
+    count_today_sent, get_db, get_jobs_ready_to_send, update_job_status, update_job_last_error,
     add_history, add_risk_event, set_platform_safety_lock,
 )
 from bosshunter.collection.capabilities import platform_supports
@@ -1314,11 +1314,8 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     interval_min = throttle_config.get("interval_min", 60)
     interval_max = throttle_config.get("interval_max", 180)
 
-    # Count today's sent
-    today_sent = db.execute(
-        "SELECT COUNT(*) as cnt FROM history WHERE action IN ('sent','follow_up_sent') AND date(created_at)=date('now')"
-    ).fetchone()
-    already_sent = today_sent["cnt"] if today_sent else 0
+    # Count today's sent using the shared +08:00 business day
+    already_sent = count_today_sent(db)
 
     remaining_quota = daily_limit - already_sent
     send_report["already_sent"] = already_sent
@@ -1356,6 +1353,17 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
             if _stop_requested(stop_event):
                 console.print("[yellow]已请求停止，结束发送[/yellow]")
                 send_report["stop_reason"] = "stopped"
+                break
+
+            # Recheck inside the loop: CLI/workbench and recontact can share the
+            # same SQLite file, so the pre-loop snapshot alone can over-send.
+            live_sent = count_today_sent(db)
+            if live_sent >= int(daily_limit):
+                console.print(f"[yellow]循环中复核：今日已达发送上限 ({daily_limit})，结束发送[/yellow]")
+                send_report["already_sent"] = live_sent
+                send_report["remaining_quota"] = 0
+                send_report["quota_deferred_count"] += len(jobs_to_send) - index
+                send_report["stop_reason"] = "daily_limit"
                 break
 
             current_job = f"{job.get('company') or '公司未知'}｜{job.get('title') or '职位未知'}"
