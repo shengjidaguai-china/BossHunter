@@ -1,5 +1,6 @@
 """Configuration loader for BossHunter."""
 
+import math
 import os
 import re
 import tempfile
@@ -458,7 +459,32 @@ def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
 
     _normalize_internship_salary_filter(config)
     _normalize_legacy_send_windows(config)
+    _normalize_throttle_daily_limit(config)
     return remove_retired_collection_settings(config)
+
+
+def _normalize_throttle_daily_limit(config: dict[str, Any]) -> None:
+    """Coerce a hand-edited daily_limit to a usable non-negative int.
+
+    sender/recontact/web all do arithmetic or int() on this value, so a
+    quoted "30", null, or a list in config.yaml otherwise crashes the send
+    path with TypeError. Numeric strings keep their value; anything
+    unparseable or non-finite falls back to the default.
+    """
+    throttle = config.get("throttle")
+    if not isinstance(throttle, dict) or "daily_limit" not in throttle:
+        return
+    value = throttle["daily_limit"]
+    default = DEFAULTS["throttle"]["daily_limit"]
+    if isinstance(value, bool):
+        throttle["daily_limit"] = default
+        return
+    try:
+        number = float(value.strip()) if isinstance(value, str) else float(value)
+    except (TypeError, ValueError):
+        throttle["daily_limit"] = default
+        return
+    throttle["daily_limit"] = max(int(number), 0) if math.isfinite(number) else default
 
 
 def _normalize_legacy_send_windows(config: dict[str, Any]) -> None:
