@@ -371,3 +371,29 @@ def test_csv_and_xlsx_protect_tab_cr_and_leading_space_formula_prefixes(dangerou
 		assert cell.data_type == "s"
 	finally:
 		workbook.close()
+
+
+def test_export_education_filter_treats_like_wildcards_literally(tmp_path):
+	db = get_db(tmp_path / "education-like.db")
+	try:
+		for job_id, education in (
+			("plain", "本科"),
+			("percent", "100%本科"),
+			("underscore", "本科_硕士"),
+			("other", "大专"),
+		):
+			job = _job(job_id)
+			job["education"] = education
+			insert_job(db, job)
+
+		def exported_ids(value):
+			content, _, _ = export_jobs(
+				db, format="csv", scope="filtered", filters={"education": [value]}
+			)
+			return _csv_ids(content)
+
+		assert exported_ids("%") == {"percent"}
+		assert exported_ids("_") == {"underscore"}
+		assert exported_ids("本科") == {"plain", "percent", "underscore"}
+	finally:
+		db.close()

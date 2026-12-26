@@ -12,7 +12,7 @@ import sqlite3
 from typing import Any, Iterable
 
 from bosshunter.cities import get_city_code
-from bosshunter.job_filters import city_match_clause, job_keyword_match_clause, matches_hr_activity, parse_monthly_salary_k, validate_hr_activity_filter
+from bosshunter.job_filters import _escape_like, city_match_clause, job_keyword_match_clause, matches_hr_activity, parse_monthly_salary_k, validate_hr_activity_filter
 
 
 MAX_EXPORT_JOB_IDS = 1000
@@ -132,8 +132,8 @@ def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = No
 			if value == "unknown":
 				education_conditions.append("COALESCE(TRIM(education), '') = ''")
 			else:
-				education_conditions.append("education LIKE ?")
-				params.append(f"%{value}%")
+				education_conditions.append("education LIKE ? ESCAPE '\\'")
+				params.append(f"%{_escape_like(value)}%")
 		conditions.append(f"({' OR '.join(education_conditions)})")
 	minimum_score = filters.get("min_score")
 	if minimum_score not in (None, ""):
