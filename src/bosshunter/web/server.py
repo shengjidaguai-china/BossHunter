@@ -2831,6 +2831,11 @@ def api_history_resume_retry(history_id):
 
 @app.route("/api/history/<history_id>/resume-dismiss", method="POST")
 def api_history_resume_dismiss(history_id):
+	with job_mutation_lock:
+		return _api_history_resume_dismiss_locked(history_id)
+
+
+def _api_history_resume_dismiss_locked(history_id):
 	db = _get_web_db()
 	try:
 		row = db.execute(
@@ -2841,6 +2846,27 @@ def api_history_resume_dismiss(history_id):
 			return _json_response({"error": "简历失败记录不存在"}, 404)
 		if row["action"] != "resume_failed":
 			return _json_response({"error": "只能忽略简历生成失败记录"}, 400)
+		latest_failure = db.execute(
+			"SELECT MAX(id) AS id FROM history WHERE job_id = ? AND action = 'resume_failed'",
+			(row["job_id"],),
+		).fetchone()
+		if not latest_failure or int(latest_failure["id"] or 0) != int(row["id"]):
+			# Dismissing a stale failure would also resolve the newer one,
+			# because resolution is keyed on any later dismissed row.
+			return _json_response({"error": "这条失败记录已不是最新一轮，请刷新后处理最新记录"}, 409)
+		already_resolved = db.execute(
+			"""
+			SELECT 1
+			FROM history
+			WHERE job_id = ?
+			  AND id > ?
+			  AND action IN ('needs_resume', 'resume_sent', 'resume_failed_dismissed')
+			LIMIT 1
+			""",
+			(row["job_id"], row["id"]),
+		).fetchone()
+		if already_resolved:
+			return _json_response({"success": True, "already_resolved": True, "message": "这轮简历失败已处理。"})
 
 		add_history(
 			db,
