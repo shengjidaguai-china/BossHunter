@@ -7,8 +7,15 @@ from bosshunter.browser import check_chrome_connection, configure, find_boss_tab
 console = Console()
 
 
-def run_pipeline(config: dict) -> None:
-    """Run the full pipeline: scrape → score → confirm → greet → send → monitor."""
+def run_pipeline(config: dict) -> bool:
+    """Run the full pipeline: scrape → score → confirm → greet → send → monitor.
+
+    Returns False only on hard failure (browser unavailable, or newly
+    collected jobs produced no scoring outcome at all). User cancelling
+    at confirmation and all jobs being filtered out are normal
+    completions and return True, so the CLI can map False to exit 1
+    without punishing deliberate or empty-but-healthy runs.
+    """
     configure(config)
 
     # Step 1: Check Browser Runtime connection
@@ -16,12 +23,12 @@ def run_pipeline(config: dict) -> None:
     version_info = check_chrome_connection()
     if not version_info:
         console.print("[red]✗ Browser Runtime 未连接，请先运行 bosshunter connect 查看诊断[/red]")
-        return
+        return False
 
     boss_tab = find_boss_tab()
     if not boss_tab:
         console.print("[red]✗ 未发现 BOSS直聘 页面，请先登录[/red]")
-        return
+        return False
     console.print("[green]  ✓ 浏览器就绪[/green]\n")
 
     # Step 2: Scrape jobs
@@ -41,7 +48,10 @@ def run_pipeline(config: dict) -> None:
     scored, filtered = score_jobs(config)
     if scored == 0 and count > 0:
         console.print("[yellow]  ! 没有通过评分的岗位，流程结束[/yellow]")
-        return
+        # All filtered out is a healthy empty result; zero scored and
+        # zero filtered despite new jobs means scoring never produced
+        # an outcome (unreadable resume, AI pause, all calls failed).
+        return filtered > 0
     console.print(f"[green]  ✓ {scored} 个通过, {filtered} 个过滤[/green]\n")
 
     # Step 4: Confirm which jobs to pursue
@@ -50,7 +60,7 @@ def run_pipeline(config: dict) -> None:
     approved = show_confirmation(config)
     if not approved:
         console.print("[yellow]  已取消发送[/yellow]")
-        return
+        return True
 
     # Step 5: Generate greetings for confirmed jobs, then send
     console.print("\n[bold]Step 5/6: 生成招呼语并发送[/bold]")
@@ -107,3 +117,4 @@ def run_pipeline(config: dict) -> None:
             time.sleep(interval_sec)
     except KeyboardInterrupt:
         console.print("\n[yellow]已停止监测[/yellow]")
+    return True
