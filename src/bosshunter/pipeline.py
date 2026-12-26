@@ -73,12 +73,16 @@ def run_pipeline(config: dict) -> None:
     interval_sec = interval_min * 60
     console.print(f"[dim]每 {interval_min:g} 分钟检查一次HR回复和跟进，按 Ctrl+C 停止[/dim]\n")
 
+    import math
     import time
 
     try:
         raw_cooldown = config.get("monitor", {}).get("initial_cooldown_minutes", 10)
         try:
-            initial_cooldown_sec = max(float(raw_cooldown), 0) * 60
+            parsed_cooldown = float(raw_cooldown)
+            if not math.isfinite(parsed_cooldown):
+                raise ValueError("non-finite cooldown")
+            initial_cooldown_sec = max(parsed_cooldown, 0.0) * 60
         except (TypeError, ValueError):
             initial_cooldown_sec = 10 * 60
         if initial_cooldown_sec > 0:
