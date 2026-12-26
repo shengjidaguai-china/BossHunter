@@ -2376,6 +2376,8 @@ def api_job_update_greeting(job_id):
 	"""Update the greeting text for a single job."""
 	try:
 		body = request.json or {}
+		if body.get("greeting") is not None and not isinstance(body.get("greeting"), str):
+			return _json_response({"error": "招呼语必须是文本"}, 400)
 		greeting = str(body.get("greeting") or "").strip()
 		if not greeting:
 			return _json_response({"error": "招呼语不能为空"}, 400)
@@ -2434,6 +2436,8 @@ def api_bulk_edit_greetings():
 			return _json_response({"error": "岗位 ID 不能为空"}, 400)
 		if len(job_ids) > MAX_JOB_IDS:
 			return _json_response({"error": f"一次最多处理 {MAX_JOB_IDS} 个岗位"}, 400)
+		if body.get("greeting") is not None and not isinstance(body.get("greeting"), str):
+			return _json_response({"error": "招呼语必须是文本"}, 400)
 		greeting = str(body.get("greeting") or "").strip()
 		if not greeting:
 			return _json_response({"error": "招呼语不能为空"}, 400)
@@ -2473,6 +2477,11 @@ def api_job_detail(job_id):
 @app.route("/api/jobs/<job_id>/greeting-selection", method="POST")
 def api_job_greeting_selection(job_id):
 	body = request.json or {}
+	if not isinstance(body, dict) or any(
+		body.get(field) is not None and not isinstance(body.get(field), str)
+		for field in ("selection", "greeting")
+	):
+		return _json_response({"error": "招呼语选择和内容必须是文本"}, 400)
 	db = _get_web_db()
 	try:
 		with job_mutation_lock, greeting_activity.claim(job_id, "editing") as acquired:
