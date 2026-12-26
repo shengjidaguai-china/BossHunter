@@ -22,7 +22,11 @@ class RuntimeClient:
 
     def targets(self) -> list[dict[str, Any]]:
         data = self._get_json("/targets", timeout=5)
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            return []
+        # Callers do target.get(...); drop non-object entries from a
+        # malformed or foreign runtime response instead of crashing them.
+        return [target for target in data if isinstance(target, dict)]
 
     def new_tab(self, url: str, background: bool = False) -> str | None:
         params: dict[str, str] = {"url": url}
@@ -55,7 +59,12 @@ class RuntimeClient:
             if response.status_code == 200:
                 if not response.content:
                     return None
-                data = response.json()
+                try:
+                    data = response.json()
+                except ValueError:
+                    # A foreign service on the proxy port can answer 200
+                    # with HTML; degrade like _get_json instead of raising.
+                    return None
                 return data.get("value") if isinstance(data, dict) else None
             try:
                 return response.json()
