@@ -3366,7 +3366,10 @@ def api_cities():
 def api_city_lookup():
 	try:
 		body = request.json or {}
-		city = str(body.get("city") or "").strip()
+		raw_city = body.get("city")
+		if raw_city is not None and not isinstance(raw_city, str):
+			return _json_response({"error": "城市名称必须是字符串"}, 400)
+		city = (raw_city or "").strip()
 		city_code = get_city_map(BASE_DIR).get(city)
 		if city_code:
 			return _json_response({"name": city, "code": city_code})
