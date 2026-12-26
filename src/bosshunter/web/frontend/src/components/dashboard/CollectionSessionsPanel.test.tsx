@@ -39,3 +39,12 @@ it('keeps a failed action visible and available for retry', async () => {
   await screen.findByText('会话已结束或不存在')
   expect((screen.getByRole('button', { name: '停止全部' }) as HTMLButtonElement).disabled).toBe(false)
 })
+
+it('falls back to a friendly message when action returns non-JSON error body', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST'
+    ? new Response('<html>502 Bad Gateway</html>', { status: 502 })
+    : new Response(JSON.stringify([{ id: 'night', status: 'running', collected_job_ids: [], city_totals: {}, state: { phase: 'collecting', round: 1, started_at: '2026-10-26T12:00:00Z', deadline_at: '2026-10-26T20:00:00Z' } }]), { status: 200 })))
+  render(<CollectionSessionsPanel />)
+  fireEvent.click(await screen.findByRole('button', { name: '停止全部' }))
+  await screen.findByText('操作失败')
+})
