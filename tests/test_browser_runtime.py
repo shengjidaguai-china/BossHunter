@@ -1,5 +1,10 @@
+import http.client
 import os
+import shutil
+import socket
+import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -343,6 +348,87 @@ class BrowserRuntimeSourceTests(unittest.TestCase):
 
         self.assertIn("/health", source)
         self.assertIn("runtime === 'bosshunter'", source)
+
+
+class BrowserRuntimeProxyGuardTests(unittest.TestCase):
+    def test_proxy_rejects_rebinding_and_cross_origin_requests(self):
+        # /eval can run arbitrary JS in the logged-in Chrome, so the proxy
+        # must apply the same loopback-Host / same-origin guard as the
+        # workbench API instead of trusting loopback binding alone.
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js is required for the browser runtime")
+        version = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=10, check=False)
+        try:
+            major = int((version.stdout or "").strip().lstrip("v").split(".")[0])
+        except ValueError:
+            major = 0
+        if major < 22:
+            self.skipTest("Node.js 22+ is required for the browser runtime")
+        script = Path(__file__).parents[1] / "src" / "bosshunter" / "browser" / "runtime" / "cdp-proxy.mjs"
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = int(sock.getsockname()[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                **os.environ,
+                "HOME": tmp,
+                # Windows homedir()/DevToolsActivePort lookup must not find
+                # the developer's real Chrome profile either.
+                "USERPROFILE": tmp,
+                "LOCALAPPDATA": tmp,
+                "BOSSHUNTER_BROWSER_PROXY_PORT": str(port),
+                # Nothing listens on the Chrome ports: /health must still
+                # answer, and guarded routes must fail before any CDP work.
+                "BOSSHUNTER_CHROME_PORTS": "1",
+            }
+            process = subprocess.Popen(
+                [node, str(script)], env=env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            try:
+                def request(path, headers):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    try:
+                        conn.request("GET", path, headers=headers)
+                        response = conn.getresponse()
+                        response.read()
+                        return response.status
+                    finally:
+                        conn.close()
+
+                deadline = time.time() + 15
+                while True:
+                    try:
+                        if request("/health", {}) == 200:
+                            break
+                    except OSError:
+                        pass
+                    if time.time() > deadline:
+                        self.fail("browser runtime proxy did not start")
+                    time.sleep(0.1)
+                self.assertEqual(request("/health", {"Host": f"localhost:{port}"}), 200)
+                self.assertEqual(request("/health", {"Host": f"attacker.example:{port}"}), 403)
+                self.assertEqual(
+                    request("/targets", {"Host": f"attacker.example:{port}",
+                                          "Origin": f"http://attacker.example:{port}"}),
+                    403,
+                )
+                self.assertEqual(
+                    request("/eval?target=x&expr=1", {"Origin": "https://attacker.example"}),
+                    403,
+                )
+                self.assertEqual(
+                    request("/new?url=https://attacker.example/", {"Sec-Fetch-Site": "cross-site"}),
+                    403,
+                )
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
 
 
 if __name__ == "__main__":
