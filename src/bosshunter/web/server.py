@@ -3699,14 +3699,15 @@ def api_resume_upload():
 			config.get("profile", {}).get("resume_path") or None,
 			BASE_DIR,
 		)
+		original_pdf_bytes = content if upload_keeps_original_pdf(raw_name) else None
 		final_name = select_resume_markdown_filename(
 			RESUME_DIR,
 			safe_name,
 			stored_content,
 			active_path,
+			original_pdf_bytes=original_pdf_bytes,
 		)
 		dest = RESUME_DIR / final_name
-		original_pdf_bytes = content if upload_keeps_original_pdf(raw_name) else None
 		write_resume_artifacts(dest, stored_content, original_pdf_bytes=original_pdf_bytes)
 
 		# Always store an absolute path so AI/preflight can Path(...).exists() directly.

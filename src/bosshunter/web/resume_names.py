@@ -81,20 +81,50 @@ def select_resume_markdown_filename(
 	preferred_name: str,
 	new_content: bytes,
 	active_resume_path: Path | None,
+	*,
+	original_pdf_bytes: bytes | None = None,
 ) -> str:
-	"""Pick a Markdown filename under resume_dir, avoiding orphan collisions."""
+	"""Pick a Markdown filename under resume_dir, avoiding orphan collisions.
+
+	A candidate stem is occupied when either the ``.md`` file or its companion
+	``.pdf`` exists: writing the stem would delete (non-PDF upload) or overwrite
+	(PDF upload) that companion. The stem may still be reused when it is the
+	active resume, or when every existing artifact is byte-identical to the
+	upload. The no-active "reclaim" of the preferred name only applies to a
+	lone leftover ``.md`` -- a companion PDF is never reclaimed, because DELETE
+	deliberately preserves a PDF-only resume as the sole remaining copy.
+	"""
 	resume_dir = Path(resume_dir)
 	active = Path(active_resume_path).resolve() if active_resume_path else None
 	for index, name in enumerate(iter_resume_name_candidates(preferred_name)):
 		path = resume_dir / name
-		if not path.exists():
+		pdf_path = path.with_suffix(".pdf")
+		md_exists = path.exists()
+		pdf_exists = pdf_path.exists()
+		if not md_exists and not pdf_exists:
 			return name
-		existing = path.read_bytes()
 		is_active = active is not None and path.resolve() == active
+		if is_active:
+			return name
+		if pdf_exists:
+			# Only an identical re-upload of both artifacts may reuse the stem;
+			# anything else would silently delete/overwrite the orphan PDF.
+			same_pdf = (
+				original_pdf_bytes is not None
+				and pdf_path.is_file()
+				and pdf_path.read_bytes() == original_pdf_bytes
+			)
+			same_md = not md_exists or (path.is_file() and path.read_bytes() == new_content)
+			if same_pdf and same_md:
+				return name
+			continue
+		if not path.is_file():
+			continue
+		existing = path.read_bytes()
 		if should_overwrite_existing_resume(
 			existing_bytes=existing,
 			new_bytes=new_content,
-			is_active_resume=is_active,
+			is_active_resume=False,
 			no_active_resume=active is None,
 			is_preferred_name=index == 0,
 		):
