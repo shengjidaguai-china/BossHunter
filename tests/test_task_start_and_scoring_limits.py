@@ -297,3 +297,26 @@ def test_collection_auto_scores_1001_new_jobs(runtime, monkeypatch):
     assert runner.status()["last_task"]["status"] == "completed"
     assert ai.call_count == 1001
     assert_all_scored(path, 1001)
+
+
+def test_failed_thread_start_does_not_block_later_tasks(monkeypatch):
+    runner = WorkbenchTaskRunner({"score": lambda task, config: None})
+
+    class FailingThread:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(tasks, "Thread", FailingThread)
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        runner.start("score", {})
+    assert runner.status()["active"] is None
+    assert runner.status()["tasks"] == []
+
+    monkeypatch.undo()
+    started = runner.start("score", {})
+    runner.wait(timeout=5)
+    assert started["status"] == "running"
+    assert runner.status()["last_task"]["status"] == "completed"
