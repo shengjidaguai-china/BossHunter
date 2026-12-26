@@ -203,17 +203,31 @@ def _extract_urls(text: str) -> set[str]:
     }
 
 
+def _profile_text(config: dict, key: str) -> str:
+    """Return a profile text field only when it is actually a string.
+
+    Hand-edited YAML can turn ``portfolio_url``/``greeting_preference`` into
+    a mapping/list/number; str()-ing those would leak a Python repr into the
+    prompt and the trusted-URL set.  Malformed values count as unset.
+    """
+    profile = config.get("profile", {}) if isinstance(config, dict) else {}
+    if not isinstance(profile, dict):
+        return ""
+    value = profile.get(key, "")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _trusted_greeting_urls(resume_text: str, config: dict) -> set[str]:
     trusted_urls = _extract_urls(resume_text)
     trusted_urls.update(_extract_urls(_get_resume_text(config)))
-    profile = config.get("profile", {})
-    portfolio_url = str(profile.get("portfolio_url", "") or "").strip()
+    profile = config.get("profile", {}) if isinstance(config.get("profile", {}), dict) else {}
+    portfolio_url = _profile_text(config, "portfolio_url")
     if portfolio_url:
         trusted_urls.add(_normalize_url(portfolio_url))
     # These are also user-supplied factual sources included in GREETING_PROMPT.
     # A portfolio link in preferences/highlights is no less trusted than the
     # same link in the separate portfolio field. Never trust URLs from the JD.
-    trusted_urls.update(_extract_urls(str(profile.get("greeting_preference") or "")))
+    trusted_urls.update(_extract_urls(_profile_text(config, "greeting_preference")))
     highlights = profile.get("extra_highlights") or []
     if not isinstance(highlights, list):
         highlights = [highlights]
@@ -429,7 +443,7 @@ def _review_greeting(
         company=job["company"],
         greeting=greeting,
         greeting_preference=_truncate_prompt_text(
-            config.get("profile", {}).get("greeting_preference", "") or "（无额外偏好）", 500,
+            _profile_text(config, "greeting_preference") or "（无额外偏好）", 500,
         ),
         question_review_rule=(
             "该用户明确要求不提问，不得建议补问句或反问。"
@@ -460,7 +474,7 @@ def _generate_greeting_once(
     # Build extra highlights from config (portfolio URL, personal strengths, etc.)
     profile_cfg = config.get("profile", {})
     highlights = profile_cfg.get("extra_highlights", [])
-    portfolio_url = profile_cfg.get("portfolio_url", "")
+    portfolio_url = _profile_text(config, "portfolio_url")
     highlight_lines = [f"- {h}" for h in highlights]
     portfolio_context = f"{job.get('title', '')} {job.get('jd', '')}".lower()
     portfolio_requested = any(
@@ -491,7 +505,7 @@ def _generate_greeting_once(
             or "（暂无）"
         ),
         greeting_preference=_truncate_prompt_text(
-            profile_cfg.get("greeting_preference", "") or "（无额外偏好）",
+            _profile_text(config, "greeting_preference") or "（无额外偏好）",
             500,
         ),
         question_rule=(
@@ -519,7 +533,7 @@ def _generate_greeting_once(
 
 
 def _has_no_question_preference(config: dict) -> bool:
-    preference = str(config.get("profile", {}).get("greeting_preference", ""))
+    preference = _profile_text(config, "greeting_preference")
     # Only a clear global prohibition; e.g. “不主动询问薪资” is not a ban on all questions.
     return bool(re.search(
         r"(?:^|[，,。；;\s])(?:请)?(?:不要问问题|不要提问|不提问|不问问题|不用问句|不要问句)(?=$|[，,。；;！!\s])",
