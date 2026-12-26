@@ -44,7 +44,7 @@ def get_boss_operation_interval_multiplier(config: dict) -> float:
     raw_value = config.get("collection", {}).get("collection_delay_multiplier", 1.5)
     try:
         value = float(raw_value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         value = 1.5
     return min(max(value, 1.0), 5.0)
 
@@ -52,7 +52,7 @@ def get_boss_operation_interval_multiplier(config: dict) -> float:
 def _positive_interval_seconds(value: object, default: float) -> float:
     try:
         parsed = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         parsed = default
     return max(parsed, 1.0)
 
@@ -69,7 +69,7 @@ def get_effective_monitor_interval_minutes(
     )
     try:
         interval = float(raw_interval)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         interval = 30.0
     return max(interval, 1.0) * get_boss_operation_interval_multiplier(config)
 
