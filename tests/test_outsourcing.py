@@ -52,6 +52,32 @@ def test_signal_precedence_and_boolean_agree(job, expected):
     assert result['outsourcing_confirmed'] == int(expected == 'confirmed')
 
 
+@pytest.mark.parametrize('jd, expected', [
+    ('非外包项目，自研团队', 'clean'),
+    ('本岗位不是外包，正式编制', 'clean'),
+    ('不接受外包/驻场安排', 'clean'),
+    ('无派遣，均为正式员工', 'clean'),
+    ('拒绝劳务派遣', 'clean'),
+    ('外包/驻场均不接受', 'clean'),
+    ('非人力外包公司', 'clean'),
+    ('外包驻场项目', 'confirmed'),
+    ('非外包，但需驻场客户现场', 'confirmed'),
+    ('非外包项目，后期可能转外包', 'confirmed'),
+    ('外包岗位不接受应届生', 'confirmed'),
+])
+def test_negated_hard_signals_do_not_confirm_outsourcing(jd, expected):
+    job = {'company': '测试企业', 'title': 'Java工程师', 'jd': jd}
+    result = compute_outsourcing_columns(job, load_rules({}))
+    assert result['outsourcing_level'] == expected
+    assert result['outsourcing_confirmed'] == int(expected == 'confirmed')
+
+
+def test_negated_hard_signals_in_reply_text():
+    rules = load_rules({'outsourcing_rules': {'use_reply_history': True}})
+    assert classify_reply_text('我们不是外包，是自研团队', rules) == []
+    assert [hit['keyword'] for hit in classify_reply_text('这个是外包驻场', rules)] == ['外包', '驻场']
+
+
 def test_user_rules_and_disabled_detection():
     config = {'outsourcing_rules': {'companies_user': ['测试供应商有限公司'], 'keywords_hard_user': ['独立硬词']}}
     for job in ({'company': '测试供应商'}, {'jd': '独立硬词'}):

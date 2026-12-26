@@ -247,6 +247,37 @@ def match_keywords(text: str, keywords) -> list[str]:
     return hits
 
 
+# Explicit denials such as 非外包 / 不接受外包、驻场 / 拒绝劳务派遣 name the
+# hard signal only to rule it out; counting them would mark an in-house role
+# as confirmed outsourcing. The coordinated form covers lists sharing one
+# negation, and the 均/都 form covers 外包/驻场均不接受.
+_HARD_NEGATION_PREFIX = (
+    r"(?:请勿|不要|不得|不会|不能|不可|并非|不是|不属于|不接受|不涉及|不提供"
+    r"|拒绝|谢绝|婉拒|禁止|严禁|杜绝|没有|无|非)"
+)
+
+
+def _strip_negated_hard_signals(text: str, keywords) -> str:
+    cleaned = [kw.strip() for kw in keywords or () if isinstance(kw, str) and kw.strip()]
+    if not cleaned:
+        return text
+    alternation = "|".join(re.escape(kw) for kw in sorted(cleaned, key=len, reverse=True))
+    coordinated = rf"(?:{alternation})(?:\s*[/、和与及]\s*(?:{alternation}))*"
+    pattern = re.compile(
+        rf"{_HARD_NEGATION_PREFIX}\s*(?:任何|一切|相关)?\s*{coordinated}"
+        rf"|{coordinated}\s*(?:均|都|一律)\s*(?:不接受|不涉及|不存在|没有|谢绝|拒绝)",
+        re.IGNORECASE,
+    )
+    return pattern.sub(" ", text)
+
+
+def _match_hard_keywords(text: str, keywords) -> list[str]:
+    """Hard-keyword hits with explicitly negated mentions removed first."""
+    if not text:
+        return []
+    return match_keywords(_strip_negated_hard_signals(str(text), keywords), keywords)
+
+
 def match_regex(text: str, patterns) -> list[str]:
     """Return display names of regex patterns that match anywhere in text."""
     if not text:
@@ -284,7 +315,7 @@ def detect_outsourcing_signals(job: dict, deal_breakers: list[str] | None = None
 
     for field in _SCAN_FIELDS:
         value = job.get(field, "")
-        for hit in match_keywords(value, OUTSOURCING_KEYWORDS_HARD):
+        for hit in _match_hard_keywords(value, OUTSOURCING_KEYWORDS_HARD):
             if hit not in hard_hits:
                 hard_hits.append(hit)
         for hit in match_keywords(value, OUTSOURCING_KEYWORDS_SOFT):
@@ -363,7 +394,9 @@ class Rules:
 def rules_version(rules: Rules) -> str:
     """Identify both the matcher revision and the effective configuration."""
     payload = json.dumps(asdict(rules), ensure_ascii=False, sort_keys=True)
-    return "outsourcing-v2:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    # v3: negated hard signals (非外包 etc.) no longer count as confirmed,
+    # so rows persisted under v2 must be recomputed.
+    return "outsourcing-v3:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def load_rules(config: dict | None) -> Rules:
@@ -535,7 +568,7 @@ def compute_outsourcing_columns(job: dict, rules: Rules) -> dict:
     # L1 / L2 — keyword hit on the four scan fields
     for field in _SCAN_FIELDS:
         value = job.get(field, "") or ""
-        for hit in match_keywords(value, rules.keywords_hard):
+        for hit in _match_hard_keywords(value, rules.keywords_hard):
             if not _has_match(layers, field, hit, ("L0", "L1")):
                 layers.append({"layer": "L1", "keyword": hit, "field": field})
         for hit in match_keywords(value, rules.keywords_soft):
@@ -586,12 +619,10 @@ def classify_reply_text(text: str, rules: Rules) -> list[dict]:
         return []
     if not text:
         return []
-    hits: list[dict] = []
-    text_lower = text.lower()
-    for kw in rules.keywords_hard:
-        if kw.lower() in text_lower and not any(h["keyword"] == kw for h in hits):
-            hits.append({"layer": "L4", "keyword": kw, "field": "reply"})
-    return hits
+    return [
+        {"layer": "L4", "keyword": kw, "field": "reply"}
+        for kw in _match_hard_keywords(text, rules.keywords_hard)
+    ]
 
 
 def parse_persisted_columns(row: dict) -> dict:
