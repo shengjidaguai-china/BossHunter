@@ -12,6 +12,20 @@ from bosshunter.job_filters import (
 )
 
 _INTERNSHIP_KEYWORDS = ("实习", "intern", "internship", "管培")
+# Chinese mentions that do not offer an internship/management-trainee role:
+# negated hiring (不招实习生 / 非管培岗位 / 谢绝实习生), interns told not to
+# apply (实习生勿投), mentor roles (实习生导师 / 带教实习生), and a candidate's
+# past experience (实习经验优先). These are stripped before the substring
+# check so full-time titles are not hard-filtered. "非实习生勿投" (only
+# interns may apply) is deliberately not stripped and still counts.
+_NON_OFFERING_INTERNSHIP_MENTION = re.compile(
+    r"(?<!非)(?:实习|管培)生?(?:勿投|不要投递|不招)"
+    r"|(?:不招收|不招聘|不录用|不接受|不招|谢绝|拒绝|拒收|婉拒|严禁|禁止|不要|请勿|并非|不是|没有|非|无|勿)"
+    r"[\s　]*(?:实习|管培)(?!生勿投)生?(?:岗位|职位|岗)?"
+    r"|(?:带教|指导)(?:实习|管培)生?"
+    r"|(?:实习|管培)生?(?:导师|带教)"
+    r"|(?:实习|管培)生?[\s　]*(?:经验|经历|背景)"
+)
 _ANONYMOUS_COMPANY_PATTERN = re.compile(
     r"^(?:[\u4e00-\u9fff]{2,4})?某.+(?:公司|企业|集团)$"
 )
@@ -87,6 +101,7 @@ def salary_filter_result(salary: str, profile: dict) -> tuple[int, str]:
 
 def _contains_internship_signal(job: dict) -> bool:
     title = (job.get("title") or "").lower()
+    title = _NON_OFFERING_INTERNSHIP_MENTION.sub("", title)
     return any(keyword.lower() in title for keyword in _INTERNSHIP_KEYWORDS)
 
 
