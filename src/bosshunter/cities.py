@@ -28,18 +28,45 @@ class CityRefreshError(RuntimeError):
 	"""Raised when an explicitly requested city refresh is unsafe to apply."""
 
 
+def _scalar_text(value: Any) -> str:
+	if isinstance(value, str):
+		return value.strip()
+	if isinstance(value, bool) or value is None:
+		return ""
+	if isinstance(value, int):
+		return str(value)
+	if isinstance(value, float) and value == value and abs(value) != float("inf"):
+		return str(value)
+	return ""
+
+
+def _hot_flag(value: Any) -> bool:
+	if isinstance(value, str):
+		return value.strip().lower() in {"true", "1", "yes"}
+	if isinstance(value, bool):
+		return value
+	if isinstance(value, (int, float)):
+		return value != 0
+	return False
+
+
 def _city_record(item: Any, first_char: str = "") -> dict[str, Any] | None:
 	if not isinstance(item, dict):
 		return None
-	name = str(item.get("name") or "").strip()
-	code = str(item.get("code") or "").strip()
+	name = _scalar_text(item.get("name"))
+	code = _scalar_text(item.get("code"))
 	if not name or not code or not code.isdigit() or not 8 <= len(code) <= 10:
 		return None
+	initial = (
+		_scalar_text(item.get("first_char"))
+		or _scalar_text(item.get("firstChar"))
+		or _scalar_text(first_char)
+	)
 	return {
 		"name": name,
 		"code": code,
-		"first_char": str(item.get("first_char") or item.get("firstChar") or first_char).upper(),
-		"hot": bool(item.get("hot")),
+		"first_char": initial.upper(),
+		"hot": _hot_flag(item.get("hot")),
 	}
 
 
@@ -53,7 +80,7 @@ def _flatten_city_groups(payload: Any) -> list[dict[str, Any]]:
 	for group in groups:
 		if not isinstance(group, dict):
 			continue
-		first_char = str(group.get("firstChar") or "").upper()
+		first_char = _scalar_text(group.get("firstChar")).upper()
 		for item in group.get("cityList") or []:
 			record = _city_record(item, first_char)
 			if record:
