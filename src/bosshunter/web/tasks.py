@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from threading import Event, Lock, Thread, Timer
@@ -77,9 +78,16 @@ def wait_for_initial_monitor_cooldown(
     log: Callable[[WorkbenchTask, str], None],
 ) -> bool:
     """Wait for the full-flow monitor cooldown; return true when cancellation wins."""
-    raw_cooldown = config.get("monitor", {}).get("initial_cooldown_minutes", 10)
+    monitor = config.get("monitor") if isinstance(config.get("monitor"), dict) else {}
+    raw_cooldown = monitor.get("initial_cooldown_minutes", 10)
     try:
-        cooldown_sec = max(float(raw_cooldown), 0) * 60
+        if isinstance(raw_cooldown, bool):
+            raise ValueError
+        cooldown_minutes = float(raw_cooldown)
+        if not math.isfinite(cooldown_minutes):
+            raise ValueError
+        # config_schema caps this at 120 minutes; clamp hand-edited values.
+        cooldown_sec = min(max(cooldown_minutes, 0), 120) * 60
     except (TypeError, ValueError):
         cooldown_sec = 10 * 60
     if cooldown_sec <= 0:

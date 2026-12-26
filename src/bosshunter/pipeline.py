@@ -1,5 +1,7 @@
 """Pipeline - orchestrates the full BossHunter flow."""
 
+import math
+
 from rich.console import Console
 
 from bosshunter.browser import check_chrome_connection, configure, find_boss_tab
@@ -76,9 +78,15 @@ def run_pipeline(config: dict) -> None:
     import time
 
     try:
-        raw_cooldown = config.get("monitor", {}).get("initial_cooldown_minutes", 10)
+        monitor_config = config.get("monitor") if isinstance(config.get("monitor"), dict) else {}
+        raw_cooldown = monitor_config.get("initial_cooldown_minutes", 10)
         try:
-            initial_cooldown_sec = max(float(raw_cooldown), 0) * 60
+            if isinstance(raw_cooldown, bool):
+                raise ValueError
+            cooldown_minutes = float(raw_cooldown)
+            if not math.isfinite(cooldown_minutes):
+                raise ValueError
+            initial_cooldown_sec = min(max(cooldown_minutes, 0), 120) * 60
         except (TypeError, ValueError):
             initial_cooldown_sec = 10 * 60
         if initial_cooldown_sec > 0:
