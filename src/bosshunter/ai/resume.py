@@ -1,5 +1,6 @@
 """AI Resume - Generate tailored resume for specific jobs."""
 
+import hashlib
 import json
 import math
 import re
@@ -981,10 +982,34 @@ def _resume_generation_source(config: dict, fallback: str = "configured_ai") -> 
     return "deepseek" if "deepseek" in identity else fallback
 
 
+def _safe_resume_job_id(job_id) -> str:
+    raw = str(job_id or "")
+    # Non-Boss storage ids look like "platform:source_id"; replacing (rather
+    # than dropping) illegal characters keeps them readable (zhilian_123)
+    # and turns path separators into inert underscores.
+    cleaned = "".join(
+        "_" if c in r'\/:*?"<>|' or ord(c) < 32 or ord(c) == 127 else c for c in raw
+    ).strip(" .")
+    if not cleaned.strip("_"):
+        return "job_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    if cleaned != raw or len(cleaned) > 64:
+        # Cleaning is lossy ("zhilian:123" vs "zhilian/123" vs "zhilian_123"
+        # would collide and overwrite each other's resume) and unbounded ids
+        # blow the filename byte limit; a short hash of the raw id keeps
+        # distinct ids distinct. Untouched ids keep their exact name.
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+        return f"{cleaned[:55].rstrip(' .')}_{digest}"
+    return cleaned
+
+
 def _safe_resume_basename(job: dict) -> str:
-    safe_company = "".join(c for c in str(job.get("company") or "") if c not in r'\/:*?"<>|')[:20]
-    safe_title = "".join(c for c in str(job.get("title") or "") if c not in r'\/:*?"<>|')[:20]
-    return f"{safe_company}_{safe_title}_{job['id']}"
+    safe_company = "".join(
+        c for c in str(job.get("company") or "") if c not in r'\/:*?"<>|' and 32 <= ord(c) != 127
+    )[:20].strip(" .")
+    safe_title = "".join(
+        c for c in str(job.get("title") or "") if c not in r'\/:*?"<>|' and 32 <= ord(c) != 127
+    )[:20].strip(" .")
+    return f"{safe_company}_{safe_title}_{_safe_resume_job_id(job['id'])}"
 
 
 def _save_resume_artifacts(
@@ -1001,14 +1026,20 @@ def _save_resume_artifacts(
     base_name = _safe_resume_basename(job)
 
     md_path = output_dir / f"{base_name}.md"
+    image_path = output_dir / f"{base_name}.png"
+    pdf_path = output_dir / f"{base_name}.pdf"
+    # Defense in depth: never write outside the configured output directory,
+    # even if a future basename change reintroduces a path separator.
+    resolved_output_dir = output_dir.resolve()
+    if any(path.resolve().parent != resolved_output_dir for path in (md_path, image_path, pdf_path)):
+        raise ValueError("简历输出路径超出输出目录")
+
     md_path.write_text(tailored_md, encoding="utf-8")
 
-    image_path = output_dir / f"{base_name}.png"
     image_ready = _render_png(tailored_md, image_path)
     if not image_ready:
         image_path.unlink(missing_ok=True)
 
-    pdf_path = output_dir / f"{base_name}.pdf"
     pdf_ready = _render_pdf(tailored_md, pdf_path)
     if pdf_ready:
         pdf_pages = _pdf_page_count(pdf_path)
