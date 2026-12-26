@@ -1546,7 +1546,8 @@ def _open_scanned_conversation(
         page_info = get_page_info(target_id)
     except Exception:
         return None
-    if not page_info or "chat" not in str(page_info.get("url") or ""):
+    page_url = page_info.get("url") if page_info else None
+    if not isinstance(page_url, str) or "chat" not in page_url:
         return None
 
     raw_index = (conversation or {}).get("element_index", -1)
