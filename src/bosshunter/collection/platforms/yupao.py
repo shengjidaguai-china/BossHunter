@@ -115,6 +115,12 @@ def parse_detail(page: dict, city: str, keyword: str, url: str) -> JobCandidate:
     header = body.split("职位详情", 1)[0]
     choices = [city] if city != "全国" else YUPAO_CITIES.keys()
     reported_city = next((c for c in choices if c != "全国" and address.startswith(c)), "")
+    if not reported_city:
+        # Province-prefixed addresses ("广东省深圳市南山区") name the city
+        # mid-string; requiring the 市 suffix keeps street/building names
+        # that merely contain a city name from counting as that city.
+        named = [(address.find(c + "市"), c) for c in choices if c != "全国" and c + "市" in address]
+        reported_city = min(named)[1] if named else ""
     # If the city is outside the bundled picker, retain the platform's stated address.
     reported_city = reported_city or address
     salary = next((m[0] for m in _SALARY.finditer(header)), "")
