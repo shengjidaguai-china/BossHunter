@@ -240,3 +240,52 @@ def test_internship_filter_allows_terms_when_enabled():
     pages.detail["body"] = pages.detail["body"].replace("量化研究员", "Summer Intern")
     assert run(pages, hooks(saved)).status == "completed"
     assert [job.title for job in saved] == ["Summer Intern"]
+
+
+@pytest.mark.parametrize("raw", [
+    "not-json{",
+    {"url": 123, "title": "搜索", "body": "暂无职位", "links": []},
+    {"url": None, "title": "搜索", "body": "暂无职位", "links": []},
+])
+def test_malformed_page_payload_degrades_to_selector_changed(raw):
+    pages, saved = Pages(), []
+    with patch.object(pages, "evaluate", return_value=raw):
+        with pytest.raises(CollectionError) as error:
+            run(pages, hooks(saved))
+    assert error.value.code == "selector_changed"
+    assert not saved and pages.closed == ["our-tab"]
+
+
+@pytest.mark.parametrize("listing", [
+    {"title": 123, "body": "暂无职位", "links": []},
+    {"title": "搜索", "body": 123, "links": []},
+    {"title": "搜索", "body": "搜索职位", "links": [123]},
+    {"title": "搜索", "body": "搜索职位", "links": LINK},
+])
+def test_malformed_listing_fields_degrade_to_selector_changed(listing):
+    pages, saved = Pages(), []
+    pages.listing = listing
+    with pytest.raises(CollectionError) as error:
+        run(pages, hooks(saved))
+    assert error.value.code == "selector_changed"
+    assert not saved and pages.closed == ["our-tab"]
+
+
+def test_malformed_detail_heading_degrades_to_selector_changed():
+    pages, saved = Pages(), []
+    pages.detail["heading"] = 123
+    with pytest.raises(CollectionError) as error:
+        run(pages, hooks(saved))
+    assert error.value.code == "selector_changed"
+    assert not saved
+
+
+def test_malformed_payload_recovers_on_retry():
+    pages, saved = Pages(), []
+    with patch.object(pages, "evaluate", side_effect=[
+        "not-json{",
+        {"url": search_url("25", KEYWORD), **pages.listing},
+        {"url": LINK, **pages.detail},
+    ]):
+        assert run(pages, hooks(saved)).status == "completed"
+    assert [job.source_job_id for job in saved] == ["123"]
