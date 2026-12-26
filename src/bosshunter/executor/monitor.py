@@ -1035,10 +1035,13 @@ def _open_conversation(job: dict, config: dict) -> str | None:
                     return None
                 # Verify we're in a chat page
                 info = get_page_info(target_id)
-                if info and "chat" in (info.get("url") or ""):
+                page_url = info.get("url") if info else None
+                if not isinstance(page_url, str):
+                    page_url = ""
+                if "chat" in page_url:
                     return target_id
                 # Sometimes click navigates to chat
-                if info and "zhipin.com" in (info.get("url") or ""):
+                if "zhipin.com" in page_url:
                     return target_id
 
             close_tab(target_id)
