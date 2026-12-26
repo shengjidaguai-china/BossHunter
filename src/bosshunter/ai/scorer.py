@@ -160,11 +160,19 @@ class ScoreOutcome:
 
 
 def _load_resume(config: dict) -> str:
-    """Load resume from configured path."""
-    resume_path = Path(config.get("profile", {}).get("resume_path", "./resume.md"))
-    if not resume_path.exists():
+    """Load resume from configured path; unreadable paths yield "".
+
+    A directory, a binary PDF, or a non-string hand-edited value must surface
+    as the caller's readable "无法读取简历文件" message, not a traceback.
+    """
+    profile = config.get("profile") if isinstance(config.get("profile"), dict) else {}
+    raw_path = profile.get("resume_path", "./resume.md")
+    if not isinstance(raw_path, (str, Path)):
         return ""
-    return resume_path.read_text(encoding="utf-8")
+    try:
+        return Path(raw_path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
 
 
 def _call_claude(prompt: str, config: dict, max_tokens: int | None = None) -> str | None:
