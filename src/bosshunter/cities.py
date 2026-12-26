@@ -120,7 +120,8 @@ def _read_snapshot(path: Path, *, require_full: bool = True) -> dict[str, Any] |
 		if require_full:
 			return validate_city_snapshot(payload)
 		return _validate_records(_snapshot_records(payload))
-	except (OSError, ValueError, TypeError, json.JSONDecodeError):
+	except (OSError, ValueError, TypeError, RecursionError, json.JSONDecodeError):
+		# 深嵌套 JSON 会让 json.loads 抛 RecursionError，与其它损坏缓存一样回退内置快照。
 		return None
 
 
