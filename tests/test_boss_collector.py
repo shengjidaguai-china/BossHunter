@@ -46,6 +46,18 @@ class BossCollectorUnitTests(TestCase):
         )
         self.assertEqual(BossCollector.resolve_city_code("北京", request), "101010100")
 
+    def test_resolve_city_code_ignores_malformed_custom_code(self):
+        for bad in ("101010100&page=99", "10101010O", "abc&sortType=2", "123"):
+            with self.subTest(bad=bad):
+                request = PlatformCollectionRequest(
+                    "boss", ["AI"], ["北京"], {"北京": bad}, max_pages=1,
+                )
+                self.assertEqual(BossCollector.resolve_city_code("北京", request), "101010100")
+        unknown = PlatformCollectionRequest(
+            "boss", ["AI"], ["未知地区"], {"未知地区": "abc&sortType=2"}, max_pages=1,
+        )
+        self.assertIsNone(BossCollector.resolve_city_code("未知地区", unknown))
+
     def test_resolve_city_code_missing_returns_none(self):
         request = PlatformCollectionRequest(
             "boss", ["AI"], ["未知城市"], {}, max_pages=1,

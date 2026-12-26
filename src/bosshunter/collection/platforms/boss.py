@@ -19,7 +19,7 @@ from bosshunter.employment import (
     internship_only, internship_rejection,
 )
 from bosshunter.browser import close_tab, evaluate, navigate, new_tab, scroll, wait_for_load
-from bosshunter.cities import get_city_code
+from bosshunter.cities import get_city_code, valid_boss_city_code
 from bosshunter.collection.city_yield import CityYieldTracker, TERMINAL_CITIES, normalize_city_policy
 from bosshunter.collection.base import CollectionError, CollectorHooks
 from bosshunter.collection.models import JobCandidate, PlatformCollectionRequest, PlatformCollectionResult
@@ -416,7 +416,7 @@ class BossCollector:
 
     @staticmethod
     def resolve_city_code(city: str, request: PlatformCollectionRequest) -> str | None:
-        return str(request.city_codes.get(city) or get_city_code(city) or "") or None
+        return valid_boss_city_code(request.city_codes.get(city)) or get_city_code(city)
 
     def collect(self, request: PlatformCollectionRequest, hooks: CollectorHooks) -> PlatformCollectionResult:
         type_config = {

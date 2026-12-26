@@ -28,12 +28,25 @@ class CityRefreshError(RuntimeError):
 	"""Raised when an explicitly requested city refresh is unsafe to apply."""
 
 
+def valid_boss_city_code(value: Any) -> str | None:
+	"""Return a BOSS city/region code only when it has the catalog shape.
+
+	Custom codes come from hand-edited config and the city-lookup response and
+	are interpolated into the search URL, so anything that is not an 8-10 digit
+	code (the same shape ``_city_record`` accepts for the snapshot) must not be
+	treated as resolved: a typo would silently search the wrong place, and a
+	value containing ``&``/``#`` would inject extra query parameters.
+	"""
+	code = str(value or "").strip()
+	return code if code.isdigit() and 8 <= len(code) <= 10 else None
+
+
 def _city_record(item: Any, first_char: str = "") -> dict[str, Any] | None:
 	if not isinstance(item, dict):
 		return None
 	name = str(item.get("name") or "").strip()
-	code = str(item.get("code") or "").strip()
-	if not name or not code or not code.isdigit() or not 8 <= len(code) <= 10:
+	code = valid_boss_city_code(item.get("code")) or ""
+	if not name or not code:
 		return None
 	return {
 		"name": name,
