@@ -1623,6 +1623,7 @@ def get_daily_activity(conn: sqlite3.Connection, days: int = 7) -> list[dict]:
         JOIN jobs j ON h.job_id = j.id
         WHERE h.created_at >= date('now', ?)
           AND h.created_at < date('now', '+1 day')
+          AND date(h.created_at) IS NOT NULL
           AND j.deleted_at IS NULL
         GROUP BY date(h.created_at), h.action
         ORDER BY day DESC
