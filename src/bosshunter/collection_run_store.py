@@ -180,6 +180,8 @@ def claim_boss_resume(db_path: Path, run_id: str, task_id: str, *, session_id: s
 def save_boss_checkpoint(conn: sqlite3.Connection, run_id: str, pages: dict[str, int]) -> None:
     # Jobs are committed before this callback. A crash before the checkpoint
     # merely replays the current page and the job identity constraint deduplicates it.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     row = conn.execute("SELECT boss_checkpoint_json FROM collection_runs WHERE id = ?", (run_id,)).fetchone()
     state = _decode(row[0], {}) if row else {}
     state.update(version=2, pages=pages)
@@ -191,6 +193,8 @@ def save_boss_checkpoint(conn: sqlite3.Connection, run_id: str, pages: dict[str,
 
 
 def save_city_state(conn: sqlite3.Connection, run_id: str, city: str, state: dict, *, commit: bool = True) -> None:
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     row = conn.execute("SELECT boss_checkpoint_json FROM collection_runs WHERE id = ?", (run_id,)).fetchone()
     if not row:
         raise RuntimeError("Collection run disappeared")
