@@ -473,8 +473,12 @@ def _wait_for_chat_page(
                 return {"success": True, "target_id": target_id}
         if job is not None:
             for candidate in get_page_targets():
-                candidate_id = str(candidate.get("targetId") or "")
-                candidate_url = str(candidate.get("url") or "")
+                if not isinstance(candidate, dict):
+                    continue
+                raw_candidate_id = candidate.get("targetId")
+                raw_candidate_url = candidate.get("url")
+                candidate_id = raw_candidate_id if isinstance(raw_candidate_id, str) else ""
+                candidate_url = raw_candidate_url if isinstance(raw_candidate_url, str) else ""
                 if (
                     candidate_id
                     and candidate_id != target_id
