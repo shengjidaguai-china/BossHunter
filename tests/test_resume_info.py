@@ -6,6 +6,7 @@ import io
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from bosshunter.web.resume_info import (
@@ -15,6 +16,7 @@ from bosshunter.web.resume_info import (
 	format_uploaded_at,
 	is_default_resume_placeholder,
 	load_resume_info,
+	read_and_repair_resume_text,
 	read_resume_text,
 	resolve_resume_filesystem_path,
 )
@@ -220,6 +222,29 @@ class LoadResumeInfoTests(unittest.TestCase):
 			path = Path(tmp) / "resume.md"
 			path.write_bytes(b"A\x00B")
 			self.assertEqual(read_resume_text(path), "AB")
+
+	def test_nul_repair_does_not_clobber_concurrent_upload(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			path = Path(tmp) / "resume.md"
+			path.write_bytes(b"old\x00resume")
+
+			def replace_during_clean(text):
+				path.write_text("new resume", encoding="utf-8")
+				return text.replace("\x00", "")
+
+			with patch(
+				"bosshunter.web.resume_info.sanitize_resume_text",
+				side_effect=replace_during_clean,
+			):
+				self.assertEqual(read_and_repair_resume_text(path), "oldresume")
+			self.assertEqual(path.read_text(encoding="utf-8"), "new resume")
+
+	def test_nul_repair_still_persists_when_file_unchanged(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			path = Path(tmp) / "resume.md"
+			path.write_bytes(b"A\x00B")
+			self.assertEqual(read_and_repair_resume_text(path), "AB")
+			self.assertEqual(path.read_text(encoding="utf-8"), "AB")
 
 
 class DefaultResumePlaceholderTests(unittest.TestCase):
