@@ -1,6 +1,7 @@
 """AI Greeter - Generate personalized greeting messages with self-review."""
 
 import json
+import math
 from contextlib import nullcontext
 import re
 from datetime import date
@@ -635,6 +636,26 @@ def _generate_with_token_retry(
         raise
 
 
+def _greeting_review_threshold(ai_cfg: dict) -> float:
+    """Normalize the review threshold; malformed values fall back to 7.0.
+
+    A hand-edited YAML value such as ``greeting_review_threshold: high``
+    (or a mapping/list/null) used to reach the ``avg < threshold``
+    comparison verbatim and raise TypeError after the greeting was already
+    generated but before it was saved, aborting the whole batch. Numeric
+    strings keep their value; bool and non-finite values are malformed
+    (``True`` silently acted as 1, ``nan`` disabled critiques entirely).
+    """
+    raw = ai_cfg.get("greeting_review_threshold", 7.0)
+    if isinstance(raw, bool):
+        return 7.0
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return 7.0
+    return value if math.isfinite(value) else 7.0
+
+
 def greeting_config_error(config: dict) -> str:
     profile = config.get("profile", {})
     enabled = profile.get("ai_greeting_enabled", True)
@@ -756,7 +777,7 @@ def generate_greetings(config: dict, job_ids: list[str] | None = None, db_path=N
         resume_summary = f"{graduation_context}\n\n{resume_summary}"
 
     ai_cfg = config.get("ai", {})
-    review_threshold = ai_cfg.get("greeting_review_threshold", 7.0)
+    review_threshold = _greeting_review_threshold(ai_cfg)
     style_suggestions_enabled = ai_enabled and ai_cfg.get("greeting_style_suggestions", False) is not False
 
     recent_rows = db.execute(
