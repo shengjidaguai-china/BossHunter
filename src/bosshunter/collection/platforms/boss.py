@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import random
 import re
 import time
@@ -370,16 +371,23 @@ def _wait_or_stop(stop_event, seconds: float, sleep: Callable[[float], None] = t
 
 def _positive_int(value: object, default: int) -> int:
     try:
+        # YAML .inf/.nan are legal literals in hand-edited config;
+        # int(inf) raises OverflowError, int(nan) raises ValueError.
         return max(int(value), 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
 def _bounded_float(value: object, default: float, minimum: float, maximum: float) -> float:
     try:
-        return min(max(float(value), minimum), maximum)
-    except (TypeError, ValueError):
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
         return default
+    # NaN slips through min/max unchanged and would silently disable the
+    # delay multiplier; infinities still clamp to the bounds.
+    if math.isnan(number):
+        return default
+    return min(max(number, minimum), maximum)
 
 
 @dataclass
