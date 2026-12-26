@@ -7,7 +7,7 @@ import review
 
 def risky(path, old, new):
     changes = difflib.unified_diff(old.splitlines(True), new.splitlines(True), n=0)
-    return review.needs_two(path, old, new, "".join(changes))
+    return review.requires_review(path, old, new, "".join(changes))
 
 
 def connection(*items):
@@ -128,7 +128,7 @@ class RiskTest(unittest.TestCase):
     def test_unrecognized_or_incomplete_diff(self):
         for example in ("", "\x00", "broken(", "def new_handler():\n    pass\n"):
             self.assertTrue(risky(review.DB, "x = 1\n", example))
-        self.assertTrue(review.needs_two(review.CONFIG, "a", "b", ""))
+        self.assertTrue(review.requires_review(review.CONFIG, "a", "b", ""))
 
     def test_sensitive_file_wins_in_mixed_change(self):
         def git(*args):
@@ -139,7 +139,7 @@ class RiskTest(unittest.TestCase):
             return {review.DB: "deleted file mode 100644\n", review.DASHBOARD: "@@ -1 +1 @@\n"}.get(args[-1], "")
 
         with patch.object(review, "git", git):
-            self.assertEqual(review.sensitive_files("base", "head"), [review.DB])
+            self.assertEqual(list(review.review_files("base", "head")), [review.DB])
 
 
 class ReviewTest(unittest.TestCase):
