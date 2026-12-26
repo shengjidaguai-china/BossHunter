@@ -1,5 +1,6 @@
 """Configuration loader for BossHunter."""
 
+import math
 import os
 import re
 import tempfile
@@ -457,8 +458,57 @@ def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
             config[section] = _deep_copy_dict(defaults)
 
     _normalize_internship_salary_filter(config)
+    _normalize_city_codes(config)
     _normalize_legacy_send_windows(config)
     return remove_retired_collection_settings(config)
+
+
+def _city_code_text(value: Any) -> str:
+    """Return a city name/code only for scalar values, else an empty string."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return str(int(value))
+    return ""
+
+
+def _normalize_city_codes(config: dict[str, Any]) -> None:
+    """Drop non-scalar city_codes entries instead of stringifying them later.
+
+    Hand-edited YAML such as ``city_codes: {成都: {code: 101270100}}`` used to
+    pass loading untouched; downstream ``str()`` coercion then turned the
+    mapping into its repr, which is truthy and blocks the catalog-code
+    fallback. A whole non-mapping value falls back to the default mapping.
+    """
+    searches: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    search = config.get("search")
+    if isinstance(search, dict):
+        searches.append((search, DEFAULTS["search"]["city_codes"]))
+    platforms = config.get("platforms")
+    if isinstance(platforms, dict):
+        for platform, platform_config in platforms.items():
+            if not isinstance(platform_config, dict):
+                continue
+            platform_search = platform_config.get("search")
+            if not isinstance(platform_search, dict) or "city_codes" not in platform_search:
+                continue
+            default_platform = DEFAULTS["platforms"].get(platform, {})
+            default_search = default_platform.get("search", {}) if isinstance(default_platform, dict) else {}
+            searches.append((platform_search, default_search.get("city_codes", {})))
+    for search_config, default_codes in searches:
+        codes = search_config.get("city_codes")
+        if not isinstance(codes, dict):
+            search_config["city_codes"] = dict(default_codes)
+            continue
+        search_config["city_codes"] = {
+            city: code
+            for raw_city, raw_code in codes.items()
+            if (city := _city_code_text(raw_city)) and (code := _city_code_text(raw_code))
+        }
 
 
 def _normalize_legacy_send_windows(config: dict[str, Any]) -> None:
