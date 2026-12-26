@@ -371,3 +371,26 @@ def test_csv_and_xlsx_protect_tab_cr_and_leading_space_formula_prefixes(dangerou
 		assert cell.data_type == "s"
 	finally:
 		workbook.close()
+
+
+@pytest.mark.parametrize("filter_key", ["min_score", "salary_min", "salary_max"])
+def test_filtered_export_rejects_huge_integer_numeric_filters(tmp_path, filter_key):
+	db = get_db(tmp_path / "huge-filter-export.db")
+	try:
+		with pytest.raises(ValueError):
+			export_jobs(
+				db,
+				format="csv",
+				scope="filtered",
+				filters={filter_key: 10**400},
+			)
+		# 合法数值过滤不受影响
+		content, _, _ = export_jobs(
+			db,
+			format="csv",
+			scope="filtered",
+			filters={"min_score": 0, "salary_min": 10, "salary_max": 18},
+		)
+		assert _csv_ids(content) == set()
+	finally:
+		db.close()
