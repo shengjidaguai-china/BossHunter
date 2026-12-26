@@ -47,6 +47,44 @@ class CancellationTests(unittest.TestCase):
 
         self.assertLess(time.monotonic() - started_at, 0.5)
 
+    def test_non_finite_poll_interval_still_cancels_promptly(self):
+        for poll_seconds in (float("inf"), float("nan")):
+            with self.subTest(poll_seconds=poll_seconds):
+                stop_event = Event()
+                release_operation = Event()
+
+                def blocking_operation():
+                    release_operation.wait(timeout=2)
+                    return "late result"
+
+                Thread(
+                    target=lambda: (time.sleep(0.05), stop_event.set()),
+                    daemon=True,
+                ).start()
+                started_at = time.monotonic()
+                try:
+                    with self.assertRaises(OperationCancelled):
+                        run_cancellable(
+                            blocking_operation,
+                            {"_workbench_stop_event": stop_event},
+                            poll_seconds=poll_seconds,
+                        )
+                finally:
+                    release_operation.set()
+                self.assertLess(time.monotonic() - started_at, 0.5)
+
+    def test_non_numeric_poll_interval_falls_back_to_default(self):
+        for poll_seconds in ("bad", None):
+            with self.subTest(poll_seconds=poll_seconds):
+                self.assertEqual(
+                    run_cancellable(
+                        lambda: "ok",
+                        {"_workbench_stop_event": Event()},
+                        poll_seconds=poll_seconds,
+                    ),
+                    "ok",
+                )
+
     def test_already_stopped_operation_is_never_started(self):
         stop_event = Event()
         stop_event.set()
