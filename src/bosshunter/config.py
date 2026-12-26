@@ -1,5 +1,6 @@
 """Configuration loader for BossHunter."""
 
+import math
 import os
 import re
 import tempfile
@@ -458,7 +459,38 @@ def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
 
     _normalize_internship_salary_filter(config)
     _normalize_legacy_send_windows(config)
+    _normalize_scoring_threshold(config)
     return remove_retired_collection_settings(config)
+
+
+def _normalize_scoring_threshold(config: dict[str, Any]) -> None:
+    """Keep a hand-edited threshold from crashing score comparisons downstream.
+
+    ``scoring.threshold: high`` used to survive loading, then
+    ``result.score >= threshold`` in the scorer raised TypeError and the web
+    routes' ``int(threshold)`` raised ValueError. Numeric strings keep working
+    (legacy quoted integers), finite numbers are clamped to the 0-100 slider
+    range, and anything else falls back to the default.
+    """
+    scoring = config.get("scoring")
+    if not isinstance(scoring, dict):
+        return
+    default = DEFAULTS["scoring"]["threshold"]
+    value = scoring.get("threshold", default)
+    if isinstance(value, bool):
+        scoring["threshold"] = default
+        return
+    if isinstance(value, str):
+        try:
+            value = float(value.strip())
+        except ValueError:
+            scoring["threshold"] = default
+            return
+    if not isinstance(value, (int, float)) or not math.isfinite(value):
+        scoring["threshold"] = default
+        return
+    clamped = min(100, max(0, value))
+    scoring["threshold"] = int(clamped) if float(clamped).is_integer() else clamped
 
 
 def _normalize_legacy_send_windows(config: dict[str, Any]) -> None:
