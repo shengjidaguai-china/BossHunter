@@ -450,12 +450,32 @@ def _normalize_internship_salary_filter(config: dict[str, Any]) -> None:
         profile["filter_unparsed_salary"] = False
 
 
+def _normalize_profile_text_fields(config: dict[str, Any]) -> None:
+    """Fall back to defaults for non-string profile text fields.
+
+    Hand-edited YAML can turn ``education``/``recruitment_type``/
+    ``fixed_greeting``/``resume_path`` etc. into mappings, lists or numbers.
+    Downstream consumers assume strings: the scorer maps
+    ``recruitment_type`` through a dict lookup (unhashable list/dict values
+    crash the whole scoring batch), ``education`` lands in the prompt as a
+    Python repr, and ``Path(resume_path)`` / ``fixed_greeting.strip()``
+    raise TypeError/AttributeError far from the cause.
+    """
+    profile = config.get("profile")
+    if not isinstance(profile, dict):
+        return
+    for field, default in DEFAULTS["profile"].items():
+        if isinstance(default, str) and not isinstance(profile.get(field), str):
+            profile[field] = default
+
+
 def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
     """Replace malformed sections and discard retired collection-count settings."""
     for section, defaults in DEFAULTS.items():
         if isinstance(defaults, dict) and not isinstance(config.get(section), dict):
             config[section] = _deep_copy_dict(defaults)
 
+    _normalize_profile_text_fields(config)
     _normalize_internship_salary_filter(config)
     _normalize_legacy_send_windows(config)
     return remove_retired_collection_settings(config)
