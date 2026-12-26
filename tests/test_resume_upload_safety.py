@@ -52,3 +52,34 @@ def test_safe_resume_filename_strips_trailing_dot_or_space_after_truncation():
     stem = result[: -len(".md")]
     assert not stem.endswith((" ", "."))
     assert len(result.encode("utf-8")) <= 200
+
+
+def _docx_table(rows):
+    from xml.etree import ElementTree
+
+    ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    body = "".join(
+        "<w:tr>" + "".join(
+            f"<w:tc><w:p><w:r><w:t>{cell}</w:t></w:r></w:p></w:tc>" if cell else "<w:tc><w:p/></w:tc>"
+            for cell in row
+        ) + "</w:tr>"
+        for row in rows
+    )
+    return ElementTree.fromstring(f'<w:tbl xmlns:w="{ns}">{body}</w:tbl>')
+
+
+def test_docx_table_keeps_empty_cells_as_column_placeholders():
+    from bosshunter.web.resume_upload import _table_to_markdown
+
+    table = _docx_table([
+        ["姓名", "", "电话"],
+        ["张三", "工程师", ""],
+        ["", "", ""],
+        ["李四", "", "13800000000"],
+    ])
+
+    assert _table_to_markdown(table) == [
+        "姓名 |  | 电话",
+        "张三 | 工程师 | ",
+        "李四 |  | 13800000000",
+    ]
