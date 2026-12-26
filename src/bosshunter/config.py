@@ -1,5 +1,6 @@
 """Configuration loader for BossHunter."""
 
+import math
 import os
 import re
 import tempfile
@@ -457,8 +458,66 @@ def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
             config[section] = _deep_copy_dict(defaults)
 
     _normalize_internship_salary_filter(config)
+    _normalize_search_filters(config)
     _normalize_legacy_send_windows(config)
     return remove_retired_collection_settings(config)
+
+
+def _filter_value_text(value: Any) -> str:
+    """Text for one search-filter entry, or "" for non-scalar entries."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float) and math.isfinite(value):
+        return str(int(value)) if value.is_integer() else str(value)
+    return ""
+
+
+def _normalize_filter_mapping(filters: Any) -> dict[str, list[str]]:
+    if not isinstance(filters, dict):
+        return {}
+    normalized: dict[str, list[str]] = {}
+    for key, value in filters.items():
+        if not isinstance(key, str) or not key.strip():
+            continue
+        # A scalar string is the legacy comma-separated form the BOSS
+        # collector splits; keep that meaning instead of one bogus label.
+        entries = value if isinstance(value, list) else re.split(r"[,，、;；]", value) if isinstance(value, str) else [value]
+        cleaned: list[str] = []
+        for entry in entries:
+            text = _filter_value_text(entry)
+            if text and text not in cleaned:
+                cleaned.append(text)
+        if cleaned:
+            normalized.setdefault(key.strip(), []).extend(
+                text for text in cleaned if text not in normalized.get(key.strip(), [])
+            )
+    return normalized
+
+
+def _normalize_search_filters(config: dict[str, Any]) -> None:
+    """Drop non-scalar search-filter entries at load time.
+
+    The BOSS collector whitelists filter labels, but raw-config consumers
+    (internship guard in prefilter/sender/web) read the mapping as stored:
+    ``job_type: ["实习", {bad: 1}]`` searched internship-only while the
+    guard saw a non-string entry and reported not internship-only.
+    Cleaning here keeps every consumer on the same values.
+    """
+    search = config.get("search")
+    if isinstance(search, dict) and "filters" in search:
+        search["filters"] = _normalize_filter_mapping(search["filters"])
+    platforms = config.get("platforms")
+    if isinstance(platforms, dict):
+        for platform in platforms.values():
+            if not isinstance(platform, dict):
+                continue
+            platform_search = platform.get("search")
+            if isinstance(platform_search, dict) and "filters" in platform_search:
+                platform_search["filters"] = _normalize_filter_mapping(platform_search["filters"])
 
 
 def _normalize_legacy_send_windows(config: dict[str, Any]) -> None:
