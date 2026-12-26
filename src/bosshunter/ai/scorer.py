@@ -1,6 +1,7 @@
 """AI Scorer - Match jobs against resume using Claude API."""
 
 import json
+import math
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
@@ -214,7 +215,7 @@ def _build_scoring_prompt(job: dict, resume: str, config: dict | None = None) ->
     profile = config.get("profile", {}) if isinstance(config.get("profile"), dict) else {}
     salary_min = _as_number(profile.get("salary_min", 0))
     salary_max = _as_number(profile.get("salary_max", 0))
-    salary_ceil_ratio = max(_as_number(profile.get("salary_ceil_ratio", 1.5)), 1.0)
+    salary_ceil_ratio = max(_as_number(profile.get("salary_ceil_ratio", 1.5), default=1.5), 1.0)
     salary_ceil = salary_max * salary_ceil_ratio if salary_max > 0 else 0
     target_cities = profile.get("target_cities") or []
     if isinstance(target_cities, list):
@@ -246,15 +247,21 @@ def _build_scoring_prompt(job: dict, resume: str, config: dict | None = None) ->
     )
 
 
-def _as_number(value: object) -> float:
+def _as_number(value: object, default: float = 0) -> float:
+    # bool is an int subclass; True would otherwise become a 1K salary bound.
+    if isinstance(value, bool):
+        return default
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
-        return 0
+        return default
+    # YAML .nan/.inf (or their string forms) must not reach the prompt as
+    # nanK/infK or silently disable every salary comparison.
+    return number if math.isfinite(number) else default
 
 
 def _format_salary_k(value: float) -> str:
-    value = float(value or 0)
+    value = _as_number(value)
     return str(int(value)) if value.is_integer() else str(value)
 
 
