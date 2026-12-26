@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, quote, urljoin, urlparse
 
-from bosshunter.ai.prefilter import salary_filter_result
+from bosshunter.ai.prefilter import is_internship_title, salary_filter_result
 from bosshunter.browser import (
     click as browser_click,
     close_tab,
@@ -48,7 +48,6 @@ from bosshunter.throttle import SendWindowChecker, should_take_day_off
 SEARCH_URL = "https://www.zhaopin.com/sou/jl{city_code}/"
 DETAIL_BASE_URL = "https://www.zhaopin.com"
 CITY_SNAPSHOT_PATH = Path(__file__).resolve().parents[2] / "data" / "zhilian_cities.json"
-_INTERNSHIP_TITLE_TERMS = ("实习", "intern", "internship", "管培")
 LIST_ITEM_CLASSES = ("joblist-box__item", "joblist-item", "job-card")
 TITLE_CLASSES = ("summary-planes__title", "jobinfo__name", "job-name", "job-title")
 SALARY_CLASSES = ("summary-planes__salary", "jobinfo__salary", "job-salary", "salary")
@@ -110,8 +109,7 @@ def load_zhilian_city_snapshot() -> dict[str, Any]:
 
 def _is_internship(title: str) -> bool:
     """判断岗位是否为实习/管培（只查标题）。"""
-    t = (title or "").lower()
-    return any(s in t for s in _INTERNSHIP_TITLE_TERMS)
+    return is_internship_title(title)
 
 
 def _city_name_variants(city: str) -> set[str]:

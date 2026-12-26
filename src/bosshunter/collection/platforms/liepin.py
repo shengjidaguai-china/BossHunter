@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
-from bosshunter.ai.prefilter import salary_filter_result
+from bosshunter.ai.prefilter import is_internship_title, salary_filter_result
 from bosshunter.browser import close_tab, evaluate, navigate as browser_navigate, new_tab, scroll, wait_for_load
 from bosshunter.collection.base import CollectionError, CollectorHooks
 from bosshunter.collection.models import JobCandidate, PlatformCollectionRequest, PlatformCollectionResult
@@ -56,8 +56,6 @@ PAGE_DELAY_MIN_SECONDS = 20.0
 PAGE_DELAY_MAX_SECONDS = 35.0
 RENDER_POLL_INTERVAL_SECONDS = 0.75
 RENDER_POLL_ATTEMPTS = 10
-
-_INTERNSHIP_TITLE_TERMS = ("实习", "intern", "internship", "管培")
 
 WAVE_SHORT_PROB = 0.60
 WAVE_MEDIUM_PROB = 0.85
@@ -221,8 +219,7 @@ def _payload(raw: Any) -> dict[str, Any]:
 
 def _is_internship(title: str) -> bool:
     """判断岗位是否为实习/管培（只查标题）。"""
-    t = (title or "").lower()
-    return any(s in t for s in _INTERNSHIP_TITLE_TERMS)
+    return is_internship_title(title)
 
 
 class LiepinCollector:
