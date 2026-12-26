@@ -3677,6 +3677,14 @@ def api_resume_original():
 
 
 
+MAX_RESUME_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
+def _read_upload_limited(upload_file, limit: int = MAX_RESUME_UPLOAD_BYTES) -> bytes:
+	"""Read at most ``limit + 1`` bytes so oversized uploads stay bounded."""
+	return upload_file.read(limit + 1)
+
+
 @app.route("/api/resume/upload", method="POST")
 def api_resume_upload():
 	try:
@@ -3684,9 +3692,9 @@ def api_resume_upload():
 		if not upload:
 			return _json_response({"error": "No file uploaded"}, 400)
 
-		# Validate size (10MB max)
-		content = upload.file.read()
-		if len(content) > 10 * 1024 * 1024:
+		# Validate size (10MB max) without loading an unbounded upload.
+		content = _read_upload_limited(upload.file)
+		if len(content) > MAX_RESUME_UPLOAD_BYTES:
 			return _json_response({"error": "文件大小超过 10MB 限制"}, 400)
 
 		# Bottle's normalized `filename` strips non-ASCII characters. Use the
