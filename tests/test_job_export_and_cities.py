@@ -344,6 +344,19 @@ def test_xlsx_keeps_formula_like_values_as_text():
 		workbook.close()
 
 
+def test_xlsx_strips_xml_illegal_control_characters():
+	job = _job("xlsx-ctrl", company="Ex\x0bample\x00Co")
+	job["jd"] = "line1\nline2\x1f\ufffeend"
+	workbook = load_workbook(io.BytesIO(build_xlsx([job])), read_only=False)
+	try:
+		sheet = workbook.active
+		columns = {cell.value: cell.column for cell in sheet[1]}
+		assert sheet.cell(2, columns["公司"]).value == "ExampleCo"
+		assert sheet.cell(2, columns["JD"]).value == "line1\nline2end"
+	finally:
+		workbook.close()
+
+
 def test_xlsx_contains_clickable_job_url():
 	job = _job("xlsx-1", city="上海")
 	workbook = load_workbook(io.BytesIO(build_xlsx([job])), read_only=False)

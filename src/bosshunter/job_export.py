@@ -8,6 +8,7 @@ import csv
 from copy import copy
 import io
 import json
+import re
 import sqlite3
 from typing import Any, Iterable
 
@@ -285,6 +286,20 @@ def build_csv(rows: list[dict[str, Any]]) -> bytes:
 	return buffer.getvalue().encode("utf-8-sig")
 
 
+# XML 1.0 forbids most C0 controls (tab/newline/CR excepted), U+FFFE/U+FFFF
+# and lone surrogates; openpyxl raises IllegalCharacterError for them, so a
+# single dirty JD/company field would fail the whole export. Strip them.
+_XLSX_ILLEGAL_CHARS = re.compile(
+	"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]"
+)
+
+
+def _xlsx_safe(value: Any) -> Any:
+	if isinstance(value, str):
+		return _XLSX_ILLEGAL_CHARS.sub("", value)
+	return value
+
+
 def build_xlsx(rows: list[dict[str, Any]]) -> bytes:
 	try:
 		from openpyxl import Workbook
@@ -299,7 +314,7 @@ def build_xlsx(rows: list[dict[str, Any]]) -> bytes:
 	for cell in sheet[1]:
 		cell.font = Font(bold=True)
 	for job in rows:
-		values = _row_values(job)
+		values = [_xlsx_safe(value) for value in _row_values(job)]
 		sheet.append(values)
 		# openpyxl 会把「=」开头的字符串写成公式单元格；强制回文本，避免打开导出文件
 		# 时执行平台数据或招呼语里的公式。CSV 侧由 _csv_safe 加前导撇号实现同一策略。
