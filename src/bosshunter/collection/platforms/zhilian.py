@@ -358,6 +358,21 @@ def _build_click_card_script(card_index: int) -> str:
     return JS_CLICK_JOB_CARD.replace("__CARD_INDEX__", str(int(card_index)))
 
 
+def _is_zhilian_host_tab(url: str) -> bool:
+    """Hostname match (dot boundary) for a reusable fetch-host tab.
+
+    A substring check would also reuse a lookalike tab
+    (``evilzhaopin.com``, ``zhaopin.com.evil.example``) as the
+    credentialed fetch host.
+    """
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").rstrip(".")
+    return parsed.scheme == "https" and (host == "zhaopin.com" or host.endswith(".zhaopin.com"))
+
+
 def _wait_or_stop(stop_event, seconds: float) -> bool:
     """等待指定秒数；返回 True 表示被停止。"""
     if stop_event is not None:
@@ -1009,7 +1024,7 @@ class ZhilianCollector:
             code = str(request.city_codes.get(request.cities[0]) or "").strip()
 
         for t in self.browser.get_page_targets():
-            if "zhaopin.com" in str(t.get("url", "")):
+            if _is_zhilian_host_tab(str(t.get("url", ""))):
                 candidate_target = t.get("targetId")
                 if not candidate_target:
                     continue
