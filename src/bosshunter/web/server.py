@@ -1348,7 +1348,10 @@ def api_job_search():
 	except ValueError as exc:
 		return _json_response({"error": str(exc)}, 400)
 
-	query = "SELECT * FROM jobs"
+	# Two-phase fetch: the dashboard polls this endpoint every few seconds, so
+	# scan only the columns the Python-side filters need (id/company/salary/hr_active)
+	# for every match, then load full rows (JD, greeting, …) for one page.
+	query = "SELECT id, company, salary, hr_active FROM jobs"
 	conditions = ["deleted_at IS NULL"]
 	params = []
 	keyword = (request.query.getunicode("q") or "").strip()
@@ -1442,8 +1445,19 @@ def api_job_search():
 			rows = filtered_rows
 		rows = [row for row in rows if matches_hr_activity(row.get("hr_active"), activity_filter)]
 		total = len(rows)
+		page_ids = [row["id"] for row in rows[offset:offset + limit]]
+		page_rows: list[dict] = []
+		if page_ids:
+			placeholders = ",".join("?" for _ in page_ids)
+			full_rows = {
+				row["id"]: dict(row)
+				for row in db.execute(
+					f"SELECT * FROM jobs WHERE deleted_at IS NULL AND id IN ({placeholders})", page_ids
+				).fetchall()
+			}
+			page_rows = [full_rows[job_id] for job_id in page_ids if job_id in full_rows]
 		return _json_response({
-			"items": [_serialize_job(row, config=config) for row in rows[offset:offset + limit]],
+			"items": [_serialize_job(row, config=config) for row in page_rows],
 			"total": total,
 			"all_total": all_total,
 			"city_options": city_options,
