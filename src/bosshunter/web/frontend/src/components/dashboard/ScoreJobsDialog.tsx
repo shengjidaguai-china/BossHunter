@@ -151,6 +151,7 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
   }
 
   const runAction = async (run: ScoringRun, action: 'pause' | 'resume' | 'end') => {
+    if (loading) return
     setLoading(true)
     setMessage('')
     try {
@@ -205,7 +206,7 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
           </div>
           {runs.filter(run => ['running', 'stopping', 'paused'].includes(run.status)).slice(0, 3).map(run => (
             <div key={run.id} className="rounded-2xl border border-card-border bg-surface p-3 text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-black">{run.status === 'running' ? '评分中' : run.status === 'stopping' ? '正在结束' : '已暂停'} · 剩余 {run.remaining_job_ids.length} 个岗位</span><div className="flex gap-2">{run.status === 'running' && <Button variant="secondary" size="sm" onClick={() => void runAction(run, 'pause')}>暂停</Button>}{run.recoverable && <Button size="sm" onClick={() => void runAction(run, 'resume')}>继续</Button>}<Button variant="ghost" size="sm" disabled={loading || run.status === 'stopping'} onClick={() => void runAction(run, 'end')}>结束</Button></div></div>
+              <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-black">{run.status === 'running' ? '评分中' : run.status === 'stopping' ? '正在结束' : '已暂停'} · 剩余 {run.remaining_job_ids.length} 个岗位</span><div className="flex gap-2">{run.status === 'running' && <Button variant="secondary" size="sm" disabled={loading} onClick={() => void runAction(run, 'pause')}>暂停</Button>}{run.recoverable && <Button size="sm" disabled={loading} onClick={() => void runAction(run, 'resume')}>继续</Button>}<Button variant="ghost" size="sm" disabled={loading || run.status === 'stopping'} onClick={() => void runAction(run, 'end')}>结束</Button></div></div>
               <ScoringProgress metrics={run.progress} status={run.status} />
               {run.pause_reason && <p className="mt-1 text-xs text-muted">{run.pause_reason}</p>}
             </div>
