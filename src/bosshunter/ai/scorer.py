@@ -1,6 +1,7 @@
 """AI Scorer - Match jobs against resume using Claude API."""
 
 import json
+import unicodedata
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
@@ -290,11 +291,27 @@ def _parse_score_response(text: str) -> dict | None:
     return None
 
 
+_BIDI_CONTROL_CHARS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
 def _normalize_short_text(value: object, limit: int) -> str:
-    """Keep model-derived text short, single-line, and safe to persist."""
+    """Keep model-derived text short, single-line, and safe to persist.
+
+    Whitespace folding alone leaves ANSI escapes, NUL/bell and bidi
+    override characters intact; persisted reason/evidence text is later
+    rendered in the terminal confirmation UI, where those can spoof the
+    displayed score rationale. Strip Cc controls and bidi controls
+    (ZWJ and other format characters in legitimate text are kept).
+    """
     if not isinstance(value, str):
         return ""
-    return " ".join(value.split())[:limit].rstrip()
+    cleaned = "".join(
+        char
+        for char in value
+        if char not in _BIDI_CONTROL_CHARS
+        and (char.isspace() or unicodedata.category(char) != "Cc")
+    )
+    return " ".join(cleaned.split())[:limit].rstrip()
 
 
 def _normalize_short_strings(value: object, *, item_limit: int, maximum: int) -> tuple[str, ...]:
