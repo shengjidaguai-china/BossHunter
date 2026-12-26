@@ -194,6 +194,27 @@ class EnsureWorkbenchTests(unittest.TestCase):
         self.assertEqual(len(spawn_calls), 1)
         self.assertIn("已启动", result.message)
 
+    def test_concurrent_launcher_winner_is_reused_when_own_child_exits(self):
+        # Double-click race: both launchers probe unreachable and spawn; the
+        # loser's child exits on bind failure after the winner is healthy.
+        process = FakeProcess(returncode=1)
+        states = iter([
+            ("unreachable", None),
+            ("healthy", {"status": "ok", "instance": self.expected}),
+        ])
+        result, _ = self._run(lambda port, timeout: next(states), spawn=lambda *a: process)
+        self.assertTrue(result.ok)
+        self.assertTrue(result.reused)
+
+    def test_exited_child_still_fails_when_healthy_service_is_foreign(self):
+        process = FakeProcess(returncode=1)
+        states = iter([
+            ("unreachable", None),
+            ("healthy", {"status": "ok", "instance": "someone-else"}),
+        ])
+        result, _ = self._run(lambda port, timeout: next(states), spawn=lambda *a: process)
+        self.assertFalse(result.ok)
+
     def test_startup_timeout_fails_closed_and_stops_process(self):
         process = FakeProcess()
         self.log_path.write_text("line 1\nline 2\n", encoding="utf-8")
