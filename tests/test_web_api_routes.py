@@ -4430,6 +4430,46 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertTrue(json.loads(second_body)["already_resolved"])
         self.assertEqual(reply_count, 1)
 
+    def test_web_api_history_reply_rejects_non_string_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("reply-nonstring"))
+                add_history(db, "reply-nonstring", "reply_pending", "AI建议回复")
+                history_id = db.execute(
+                    "SELECT id FROM history WHERE job_id = ? AND action = 'reply_pending'",
+                    ("reply-nonstring",),
+                ).fetchone()["id"]
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            for payload in (
+                {"message": {"text": "已回复"}},
+                {"message": ["已回复"]},
+                {"message": 123},
+                {"message": True},
+                {"message": None},
+            ):
+                status, _, body = self._request(
+                    f"/api/history/{history_id}/reply",
+                    method="POST",
+                    json_body=payload,
+                )
+                self.assertTrue(status.startswith("400"), body)
+
+            verify_db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                reply_count = verify_db.execute(
+                    "SELECT COUNT(*) FROM history WHERE job_id = ? AND action = 'replied'",
+                    ("reply-nonstring",),
+                ).fetchone()[0]
+            finally:
+                verify_db.close()
+
+        self.assertEqual(reply_count, 0)
+
     def test_web_api_history_dismiss_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
             base_dir = Path(tmp)

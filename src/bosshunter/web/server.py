@@ -2662,7 +2662,9 @@ def _api_history_reply_locked(history_id):
 	db = _get_web_db()
 	try:
 		body = request.json or {}
-		message = str(body.get("message", "")).strip()
+		if body.get("message") is not None and not isinstance(body.get("message"), str):
+			return _json_response({"error": "回复内容必须是文本"}, 400)
+		message = (body.get("message") or "").strip()
 		if not message:
 			return _json_response({"error": "回复内容不能为空"}, 400)
 
