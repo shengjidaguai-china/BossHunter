@@ -18,6 +18,16 @@ def _hint_web():
     console.print("[dim]💡 运行 bosshunter web 可打开可视化看板[/dim]")
 
 
+def _batch_report(config: dict, key: str) -> dict:
+    report = config.get(key)
+    return report if isinstance(report, dict) else {}
+
+
+def _report_count(report: dict, key: str) -> int:
+    value = report.get(key, 0)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def _project_root() -> Path:
     """Return the installed project root used for config.yaml and runtime data."""
     return Path(__file__).resolve().parents[2]
@@ -173,6 +183,13 @@ def score(ctx: click.Context, rescore_filtered: bool) -> None:
     console.print("[bold]开始AI评分...[/bold]")
     scored, filtered = score_jobs(config, rescore_filtered=rescore_filtered)
     console.print(f"[green]✓[/green] 评分完成: {scored} 个通过, {filtered} 个过滤")
+    report = _batch_report(config, "_workbench_score_report")
+    # 全失败（简历不可读/AI 暂停/待评分岗位全部失败）退出码为 1，供脚本判断；
+    # 没有待评分岗位、预筛全部淘汰、部分成功仍为 0。
+    if scored + filtered == 0 and (
+        report.get("error") or report.get("pause_reason") or _report_count(report, "failed_count") > 0
+    ):
+        raise SystemExit(1)
     _hint_star_support()
 
 
@@ -186,6 +203,15 @@ def greet(ctx: click.Context) -> None:
     console.print("[bold]生成招呼语...[/bold]")
     count = generate_greetings(config)
     console.print(f"[green]✓[/green] 已生成 {count} 条招呼语")
+    report = _batch_report(config, "_workbench_greeting_report")
+    # 配置错误/简历不可读/AI 服务暂停或全部生成失败且无产出时退出码为 1；
+    # 没有已确认岗位、保留了现有招呼语、部分成功仍为 0。
+    if (
+        count == 0
+        and _report_count(report, "skipped_existing") == 0
+        and (report.get("pause_reason") or _report_count(report, "failed_count") > 0)
+    ):
+        raise SystemExit(1)
     _hint_star_support()
 
 
@@ -210,6 +236,20 @@ def send(ctx: click.Context, force: bool) -> None:
     console.print("[bold]开始发送招呼语...[/bold]")
     sent = send_greetings(config, force=force)
     console.print(f"[green]✓[/green] 发送完成: {sent} 条")
+    report = _batch_report(config, "_workbench_send_report")
+    # 实际尝试发送且全部失败（含风控拦截）时退出码为 1；没有待发送岗位、
+    # 休息日/发送窗口外/每日上限等安全延期未尝试发送，仍为 0。
+    if (
+        sent == 0
+        and _report_count(report, "attempted_count") > 0
+        and (
+            _report_count(report, "failed_count") > 0
+            or report.get("stop_reason")
+            in {"captcha", "rate_limit", "blocked", "consecutive_errors",
+                "daily_platform_page_limit", "persistent_risk_lock"}
+        )
+    ):
+        raise SystemExit(1)
     _hint_web()
     _hint_star_support()
 
