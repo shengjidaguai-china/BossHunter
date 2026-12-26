@@ -306,7 +306,7 @@ def monitor(ctx: click.Context, once: bool, interval: int | None) -> None:
 
 
 @cli.command()
-@click.option("--port", "-p", default=8686, help="服务端口（默认 8686）")
+@click.option("--port", "-p", default=8686, type=click.IntRange(1, 65535), help="服务端口（默认 8686）")
 @click.option("--no-open", is_flag=True, help="不自动打开浏览器")
 @click.pass_context
 def web(ctx: click.Context, port: int, no_open: bool) -> None:
