@@ -337,6 +337,21 @@ class BrowserRuntimeSourceTests(unittest.TestCase):
         self.assertIn("ensureSession(targetId)", new_route)
         self.assertNotIn("waitForLoad", new_route)
 
+    def test_cdp_proxy_claims_connect_slot_before_discovery(self):
+        script = Path(__file__).parents[1] / "src" / "bosshunter" / "browser" / "runtime" / "cdp-proxy.mjs"
+        source = script.read_text(encoding="utf-8")
+
+        # Concurrent requests must share one connection attempt: the slot is
+        # claimed synchronously, before discovery awaits, and only the
+        # finally handler releases it (a stale socket must not clear a newer
+        # attempt's slot).
+        claim = source.index("connectingPromise = connectOnce()")
+        discovery = source.index("await discoverChromePort()")
+        self.assertLess(claim, discovery)
+        self.assertIn(".finally(() => { connectingPromise = null; })", source)
+        # Only the declaration and the finally handler assign null.
+        self.assertEqual(source.count("connectingPromise = null"), 2)
+
     def test_check_runtime_requires_bosshunter_runtime_identity(self):
         script = Path(__file__).parents[1] / "src" / "bosshunter" / "browser" / "runtime" / "check-runtime.mjs"
         source = script.read_text(encoding="utf-8")
