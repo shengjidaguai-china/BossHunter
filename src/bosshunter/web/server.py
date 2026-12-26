@@ -3140,11 +3140,15 @@ def _agent_resume_context(config: dict, include_resume: bool) -> dict:
 		return {"available": False, "included": False}
 	if not include_resume:
 		return {"available": True, "included": False}
+	limit = 30000
 	try:
-		content = path.read_text(encoding="utf-8")
+		# Read only what will be returned (plus one char to detect
+		# truncation): a huge configured resume file must not be loaded
+		# whole into memory just to slice the first 30000 characters.
+		with path.open(encoding="utf-8") as source:
+			content = source.read(limit + 1)
 	except (OSError, UnicodeDecodeError):
 		return {"available": True, "included": False, "error": "简历文本当前不可读取"}
-	limit = 30000
 	return {
 		"available": True,
 		"included": True,
