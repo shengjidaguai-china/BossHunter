@@ -73,6 +73,13 @@ def _prompt_setup(port: int = 8686) -> None:
     console.print()
 
 
+def _summary_count(summary: dict, key: str) -> int:
+    try:
+        return int(summary.get(key) or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 @click.group(name="bosshunter", invoke_without_command=True)
 @click.version_option(version=__version__, prog_name="bosshunter")
 @click.option("--config", "config_path", default=None, type=click.Path(exists=False), help="配置文件路径（默认 config.yaml）")
@@ -235,7 +242,8 @@ def run(ctx: click.Context) -> None:
 
     config = ctx.obj["config"]
     console.print("[bold cyan]═══ BossHunter 启动 ═══[/bold cyan]\n")
-    run_pipeline(config)
+    if not run_pipeline(config):
+        raise SystemExit(1)
     _hint_web()
     _hint_star_support()
 
@@ -285,6 +293,16 @@ def monitor(ctx: click.Context, once: bool, interval: int | None) -> None:
         console.print(f"\n[bold]本次: {', '.join(parts)}[/bold]")
         if summary.get("stop_reason"):
             console.print("[red]检测到平台风险信号，本次监测已安全停止[/red]")
+        # Risk stop, or every handled conversation failed with no
+        # progress at all, is a failed cycle for scripts/CI. No new
+        # replies and outside-window deferral (all-zero summary with
+        # no stop_reason) stay exit 0.
+        progress = sum(
+            _summary_count(summary, key)
+            for key in ("replied", "skipped", "needs_resume", "follow_up", "rejected", "pending")
+        )
+        if summary.get("stop_reason") or (_summary_count(summary, "failed") > 0 and progress == 0):
+            raise SystemExit(1)
     else:
         console.print(f"[bold cyan]═══ 持续监听模式 (间隔 {interval_min:g} 分钟) ═══[/bold cyan]\n")
         console.print("[dim]按 Ctrl+C 停止[/dim]\n")
