@@ -8,6 +8,20 @@ from pathlib import Path
 from bosshunter.db import get_db
 
 
+def _decode_state(raw: object) -> dict:
+    """Decode stored session state, degrading malformed data to an empty state.
+
+    Hand-edited/legacy rows may hold invalid JSON, deeply nested JSON, or a
+    non-mapping value; callers all expect a dict, so anything else becomes {}
+    instead of crashing session listing, recovery, or manual stop/continue.
+    """
+    try:
+        state = json.loads(raw)  # type: ignore[arg-type]
+    except (ValueError, TypeError, RecursionError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
 def create_session(db_path: Path, session_id: str, options: dict, state: dict) -> None:
     conn = get_db(db_path)
     try:
@@ -26,7 +40,7 @@ def get_session(db_path: Path, session_id: str) -> dict | None:
             return None
         result = dict(row)
         result["options"] = json.loads(result.pop("options_json"))
-        result["state"] = json.loads(result.pop("state_json"))
+        result["state"] = _decode_state(result.pop("state_json"))
         children = conn.execute("SELECT id, collected_job_ids_json, platform_states_json, boss_checkpoint_json FROM collection_runs WHERE session_id = ? ORDER BY session_round", (session_id,)).fetchall()
         result["collected_job_ids"] = list(dict.fromkeys(job_id for child in children for job_id in json.loads(child["collected_job_ids_json"])))
         result["runs"] = [child["id"] for child in children]
@@ -46,7 +60,7 @@ def save_session(db_path: Path, session_id: str, state: dict, *, owner: str) -> 
     try:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT state_json FROM collection_sessions WHERE id = ?", (session_id,)).fetchone()
-        current = json.loads(row[0]) if row else {}
+        current = _decode_state(row[0]) if row else {}
         if current.get("owner") != owner:
             raise RuntimeError("持续采集执行所有权已变化")
         # A UI stop/continue request cannot be overwritten by an older worker snapshot.
@@ -70,7 +84,7 @@ def claim_session(db_path: Path, session_id: str, owner: str) -> dict:
         row = conn.execute("SELECT state_json FROM collection_sessions WHERE id = ? AND status = 'running'", (session_id,)).fetchone()
         if row is None:
             raise ValueError("持续会话已结束或不存在")
-        state = json.loads(row[0])
+        state = _decode_state(row[0])
         state["owner"] = owner
         conn.execute("UPDATE collection_sessions SET state_json = ? WHERE id = ?", (json.dumps(state, ensure_ascii=False), session_id))
         conn.commit()
@@ -88,7 +102,7 @@ def request_session_action(db_path: Path, session_id: str, action: str) -> None:
         row = conn.execute("SELECT state_json FROM collection_sessions WHERE id = ? AND status = 'running'", (session_id,)).fetchone()
         if not row:
             raise ValueError("会话已结束或不存在")
-        state = json.loads(row[0])
+        state = _decode_state(row[0])
         if action == "stop":
             state["stop_requested"] = True
         else:
