@@ -29,3 +29,13 @@ it('shows seven consecutive days across New Year even with out-of-window activit
     '12-27', '12-28', '12-29', '12-30', '12-31', '01-01', '01-02',
   ])
 })
+
+it('counts manual_sent records in the send trend series', () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2027-01-02T12:00:00Z'))
+  const { container } = render(<TrendChart data={[
+    { day: '2027-01-02', action: 'manual_sent', cnt: 4 },
+  ]} />)
+  const yTicks = Array.from(container.querySelectorAll('.recharts-yAxis .recharts-cartesian-axis-tick-value'), t => Number(t.textContent))
+  expect(Math.max(...yTicks)).toBeGreaterThanOrEqual(4)
+})
