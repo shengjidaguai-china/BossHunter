@@ -305,6 +305,7 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
     if cfg["ai"].get("service") == "custom" and "provider" not in user_ai:
         cfg["ai"]["provider"] = "openai_compatible"
     _validate_ai_provider(cfg)
+    _validate_ai_base_url(cfg)
     # Older versions accepted quoted integers and had no upper bound.
     days = cfg["profile"].get("hr_active_max_days")
     if isinstance(days, str) and days.strip().isdecimal():
@@ -529,6 +530,19 @@ def _validate_ai_provider(config: dict[str, Any]) -> None:
     token_field = ai_cfg.get("token_limit_field", AI_SERVICE_PRESETS[service]["token_limit_field"])
     if not isinstance(token_field, str) or token_field not in {"max_tokens", "max_completion_tokens"}:
         raise ValueError("输出 Token 参数仅支持 max_tokens 或 max_completion_tokens。")
+
+
+def _validate_ai_base_url(config: dict[str, Any]) -> None:
+    """Fail fast when ai.base_url is not a string.
+
+    A hand-edited mapping/list/number used to pass loading untouched and
+    crash downstream on ``base_url.rstrip("/")`` with an AttributeError far
+    from the cause. ``None`` (YAML ``base_url:``) and ``""`` stay valid and
+    keep the existing env/preset fallback.
+    """
+    base_url = config.get("ai", {}).get("base_url")
+    if base_url is not None and not isinstance(base_url, str):
+        raise ValueError("AI Base URL 必须是字符串（服务地址），请检查 ai.base_url 配置。")
 
 
 def _deep_copy_dict(d: dict) -> dict:
