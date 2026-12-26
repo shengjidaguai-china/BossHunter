@@ -203,6 +203,30 @@ def _extract_urls(text: str) -> set[str]:
     }
 
 
+def _extra_highlights(profile: dict) -> list[str]:
+    """Normalize hand-written extra_highlights config into highlight lines.
+
+    The field has no DEFAULTS entry, so a scalar string written in YAML
+    reaches here unwrapped and must count as one highlight instead of
+    being iterated character by character. Non-scalar values (mapping,
+    nested list, bool, None) are dropped rather than rendered as repr.
+    """
+    highlights = profile.get("extra_highlights")
+    if isinstance(highlights, str):
+        highlights = [highlights]
+    if not isinstance(highlights, (list, tuple)):
+        return []
+    lines = []
+    for highlight in highlights:
+        if isinstance(highlight, bool) or highlight is None:
+            continue
+        if isinstance(highlight, (int, float)):
+            highlight = str(highlight)
+        if isinstance(highlight, str) and highlight.strip():
+            lines.append(highlight.strip())
+    return lines
+
+
 def _trusted_greeting_urls(resume_text: str, config: dict) -> set[str]:
     trusted_urls = _extract_urls(resume_text)
     trusted_urls.update(_extract_urls(_get_resume_text(config)))
@@ -214,11 +238,8 @@ def _trusted_greeting_urls(resume_text: str, config: dict) -> set[str]:
     # A portfolio link in preferences/highlights is no less trusted than the
     # same link in the separate portfolio field. Never trust URLs from the JD.
     trusted_urls.update(_extract_urls(str(profile.get("greeting_preference") or "")))
-    highlights = profile.get("extra_highlights") or []
-    if not isinstance(highlights, list):
-        highlights = [highlights]
-    for highlight in highlights:
-        trusted_urls.update(_extract_urls(str(highlight)))
+    for highlight in _extra_highlights(profile):
+        trusted_urls.update(_extract_urls(highlight))
     return trusted_urls
 
 
@@ -459,9 +480,8 @@ def _generate_greeting_once(
 
     # Build extra highlights from config (portfolio URL, personal strengths, etc.)
     profile_cfg = config.get("profile", {})
-    highlights = profile_cfg.get("extra_highlights", [])
     portfolio_url = profile_cfg.get("portfolio_url", "")
-    highlight_lines = [f"- {h}" for h in highlights]
+    highlight_lines = [f"- {h}" for h in _extra_highlights(profile_cfg)]
     portfolio_context = f"{job.get('title', '')} {job.get('jd', '')}".lower()
     portfolio_requested = any(
         keyword in portfolio_context
