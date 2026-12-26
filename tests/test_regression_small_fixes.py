@@ -237,6 +237,10 @@ class PrefilterHardGateTests(unittest.TestCase):
 
         config = {"profile": {"deal_breakers": [], "salary_min": 0}}
         anonymous_companies = [
+            "某公司",
+            "某企业",
+            "某集团",
+            "北京某公司",
             "某互联网公司",
             "某500强上市公司",
             "北京某大型计算机软件上市公司",
