@@ -42,9 +42,13 @@ def _resolve_city_code(city: str, config: dict) -> str | None:
 
 
 def _positive_int(value: object, default: int) -> int:
+    if isinstance(value, bool):
+        return default
     try:
         return max(int(value), 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # int(float("inf")) raises OverflowError; a hand-edited .inf in
+        # search.max_pages must fall back to the default, not crash collection.
         return default
 
 
