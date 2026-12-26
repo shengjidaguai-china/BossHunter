@@ -8,7 +8,7 @@ import pytest
 from bosshunter.collection.base import CollectionError, CollectorHooks
 from bosshunter.collection.models import PlatformCollectionRequest
 from bosshunter.collection.orchestrator import CollectionOrchestrator, normalize_collection_options
-from bosshunter.collection.platforms.yupao import YupaoCollector, job_id, matches_search, search_url
+from bosshunter.collection.platforms.yupao import YupaoCollector, job_id, matches_search, parse_detail, search_url
 from bosshunter.db import get_db, mark_external_jobs_sent
 
 
@@ -240,3 +240,10 @@ def test_internship_filter_allows_terms_when_enabled():
     pages.detail["body"] = pages.detail["body"].replace("量化研究员", "Summer Intern")
     assert run(pages, hooks(saved)).status == "completed"
     assert [job.title for job in saved] == ["Summer Intern"]
+
+
+def test_parse_detail_keeps_thousands_separator_salary():
+    pages = Pages()
+    pages.detail["body"] = pages.detail["body"].replace("1.5-2万/月", "8,000-15,000元/月")
+    candidate = parse_detail(pages.detail, "上海", KEYWORD, LINK)
+    assert candidate.salary == "8,000-15,000元/月"
