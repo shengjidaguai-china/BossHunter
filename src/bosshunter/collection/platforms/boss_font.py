@@ -119,6 +119,14 @@ def _glyph_signature(glyph_set: Any, glyph_name: str) -> tuple | None:
 	for operator, args in pen.value:
 		normalized: list[tuple[float, float]] = []
 		for arg in args:
+			if arg is None:
+				# fontTools marks the implied on-curve point of an
+				# all-off-curve outline with None (qCurveTo's trailing
+				# argument). The point-collection loop above skips it, so
+				# skip it here too; returning None here would drop the whole
+				# glyph from the dynamic map and fall back to the stale
+				# static digit table.
+				continue
 			if not (isinstance(arg, tuple) and len(arg) == 2):
 				return None
 			normalized.append((
