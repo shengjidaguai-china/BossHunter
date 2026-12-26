@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from bosshunter.ai.prefilter import salary_filter_result
 from bosshunter.browser import close_tab, evaluate, get_page_targets, new_tab
@@ -634,17 +634,33 @@ class Job51Collector:
         code = request.city_codes.get(request.cities[0]) if request.cities else "020000"
 
         for t in self.browser.get_page_targets():
-            if "we.51job.com" in str(t.get("url", "")):
-                candidate_target = t.get("targetId")
-                if not candidate_target:
-                    continue
-                try:
-                    alive_js = JS_FETCH_API_PAGE.replace("__KW__", quote(keyword)).replace("__AREA__", code).replace("__PAGE__", "1")
-                    alive = self.browser.evaluate(candidate_target, alive_js, timeout=8)
-                    if alive and "error" not in str(alive):
-                        return str(candidate_target), False
-                except Exception:
-                    continue
+            # 宿主页会在其上下文执行 fetch 脚本，必须按解析后的 hostname
+            # 精确匹配 we.51job.com。子串匹配会被
+            # https://evil.example/?next=we.51job.com 或
+            # we.51job.com.evil.example 这类页面冒充，在其上下文执行脚本
+            # 并回传伪造岗位。
+            try:
+                parsed = urlsplit(str(t.get("url", "") or ""))
+                hostname = parsed.hostname or ""
+            except ValueError:
+                continue
+            if not (
+                parsed.scheme == "https"
+                and not parsed.username
+                and not parsed.password
+                and hostname == "we.51job.com"
+            ):
+                continue
+            candidate_target = t.get("targetId")
+            if not candidate_target:
+                continue
+            try:
+                alive_js = JS_FETCH_API_PAGE.replace("__KW__", quote(keyword)).replace("__AREA__", code).replace("__PAGE__", "1")
+                alive = self.browser.evaluate(candidate_target, alive_js, timeout=8)
+                if alive and "error" not in str(alive):
+                    return str(candidate_target), False
+            except Exception:
+                continue
 
         tmp_url = SEARCH_URL.format(area=code, keyword=quote(keyword))
         host_target = self.browser.new_tab(tmp_url, background=False)
