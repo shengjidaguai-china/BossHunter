@@ -21,7 +21,7 @@ from bosshunter.browser import (
     wait_for_load,
 )
 from bosshunter.db import (
-    get_db, get_jobs_ready_to_send, update_job_status, update_job_last_error,
+    get_db, get_jobs_ready_to_send, update_job_last_error,
     add_history, add_risk_event, set_platform_safety_lock,
 )
 from bosshunter.collection.capabilities import platform_supports
@@ -1219,6 +1219,23 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
     }, target_id
 
 
+def _record_send_status(db, job_id: str, status: str) -> bool:
+    """Write the send outcome only if the job is still awaiting send.
+
+    Sending takes a while (browse, wait, page interactions); meanwhile the
+    user may manually change the status or the monitor may mark the job
+    replied/rejected. Those newer states must not be overwritten by the
+    stale send outcome. Returns True when the status was updated.
+    """
+    cursor = db.execute(
+        "UPDATE jobs SET status = ?, updated_at = CURRENT_TIMESTAMP "
+        "WHERE id = ? AND deleted_at IS NULL AND status IN ('ready', 'approved')",
+        (status, job_id),
+    )
+    db.commit()
+    return cursor.rowcount == 1
+
+
 def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     """Send generated greetings. Returns count of successfully sent.
 
@@ -1394,8 +1411,8 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                     job = dict(row)
                 greeting = job.get("greeting", "")
                 if not greeting:
-                    update_job_status(db, job["id"], "error")
-                    update_job_last_error(db, job["id"], "该岗位没有已生成的招呼语，无法发送", "no_greeting")
+                    if _record_send_status(db, job["id"], "error"):
+                        update_job_last_error(db, job["id"], "该岗位没有已生成的招呼语，无法发送", "no_greeting")
                     send_report["attempted_count"] += 1
                     send_report["failed_count"] += 1
                     progress.update(task, advance=1)
@@ -1439,8 +1456,8 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
 
                 if result_data.get("success"):
                     throttle.mark()
-                    update_job_status(db, job["id"], "sent")
-                    update_job_last_error(db, job["id"], "")
+                    if _record_send_status(db, job["id"], "sent"):
+                        update_job_last_error(db, job["id"], "")
                     add_history(db, job["id"], "sent", greeting[:50])
                     sent_count += 1
                     send_report["sent_count"] = sent_count
@@ -1453,8 +1470,8 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                         break
                     send_report["failed_count"] += 1
                     history_detail = result_data.get("history_detail", f"发送失败: {error}")
-                    update_job_status(db, job["id"], "error")
-                    update_job_last_error(db, job["id"], history_detail, error)
+                    if _record_send_status(db, job["id"], "error"):
+                        update_job_last_error(db, job["id"], history_detail, error)
                     add_history(db, job["id"], "error", history_detail)
                     if result_data.get("skip_backoff"):
                         progress.update(task, advance=1)
