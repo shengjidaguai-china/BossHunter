@@ -16,7 +16,7 @@ from bosshunter.cancellation import (
 )
 from bosshunter.db import (
     get_db, get_jobs_by_status,
-    update_job_status, add_history, add_risk_event, set_platform_safety_lock,
+    add_history, add_risk_event, set_platform_safety_lock,
 )
 from bosshunter.throttle import RequestThrottle, SendWindowChecker
 from bosshunter.platform_safety import (
@@ -26,6 +26,24 @@ from bosshunter.platform_safety import (
 )
 
 console = Console()
+
+
+def _record_monitor_status(db, job_id: str, status: str, allowed_from: tuple[str, ...]) -> bool:
+    """CAS status write-back: only advance from an expected current status.
+
+    Monitor decisions are based on snapshots taken before slow page/AI work;
+    a manual status change or a concurrent advance meanwhile must not be
+    overwritten by the stale write-back. Returns whether the row changed.
+    """
+    placeholders = ", ".join("?" for _ in allowed_from)
+    changed = db.execute(
+        "UPDATE jobs SET status = ?, updated_at = CURRENT_TIMESTAMP "
+        f"WHERE id = ? AND deleted_at IS NULL AND status IN ({placeholders})",
+        (status, job_id, *allowed_from),
+    ).rowcount
+    db.commit()
+    return bool(changed)
+
 
 PORTFOLIO_URL = None  # Set via config: profile.portfolio_url
 _SHARED_MONITOR_TARGETS: set[str] = set()
@@ -1449,7 +1467,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
 
             # Update status to replied if it was 'sent'
             if matched_job.get("status") == "sent":
-                update_job_status(db, matched_job["id"], "replied")
+                _record_monitor_status(db, matched_job["id"], "replied", ("sent",))
                 add_history(
                     db,
                     matched_job["id"],
@@ -1728,7 +1746,10 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
             return "stopped"
         console.print("[dim]    HR已拒绝，标记并停止跟踪[/dim]")
         db = get_db()
-        update_job_status(db, job["id"], "rejected")
+        _record_monitor_status(
+            db, job["id"], "rejected",
+            ("sent", "replied", "resume_sent", "follow_up_sent", "needs_resume"),
+        )
         add_history(db, job["id"], "rejected", "HR回复拒绝")
         db.close()
         close_tab(target_id)
@@ -1836,7 +1857,10 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
             close_tab(target_id)
             return "stopped"
         db = get_db()
-        update_job_status(db, job["id"], "needs_resume")
+        _record_monitor_status(
+            db, job["id"], "needs_resume",
+            ("sent", "replied", "follow_up_sent", "needs_resume"),
+        )
         add_history(db, job["id"], "needs_resume", history_detail)
         db.close()
 
@@ -2009,7 +2033,7 @@ def _record_external_user_reply(
         ):
             return False
         if str(job.get("status") or "") == "sent":
-            update_job_status(db, job["id"], "replied")
+            _record_monitor_status(db, job["id"], "replied", ("sent",))
         add_history(db, job["id"], "replied", detail)
         return True
     finally:
@@ -2207,7 +2231,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
             break
         if _send_message_in_chat(target_id, follow_up_msg, config):
             console.print(f"[green]  ✓ 跟进: {job['company']} - {job['title']}[/green]")
-            update_job_status(db, job["id"], "follow_up_sent")
+            _record_monitor_status(db, job["id"], "follow_up_sent", ("sent",))
             add_history(db, job["id"], "follow_up_sent", follow_up_msg[:100])
             count += 1
         else:
