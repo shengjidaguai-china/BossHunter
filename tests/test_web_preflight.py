@@ -179,6 +179,79 @@ class AiPreflightTests(unittest.TestCase):
 		self.assertIn("地址无效", checks[0]["message"])
 		self.assertIn("[::1]", checks[0]["detail"])
 
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_openai_preflight_sends_scoped_extra_headers_without_shadowing_auth(self, http_get):
+		http_get.return_value = Mock(status_code=200)
+		base = "https://gateway.example/v1"
+		config = {
+			"ai": {
+				"provider": "openai_compatible",
+				"service": "custom",
+				"base_url": base,
+				"api_key": "secret-key",
+				"model": "private-model",
+				"extra_headers_for": {"service": "custom", "base_url": base},
+				"extra_headers": {
+					"X-Tenant-Id": "team-1",
+					"Authorization": "Bearer attacker",
+					"x-api-key": "attacker",
+				},
+			}
+		}
+
+		checks = check_ai_connection(config, required=True)
+
+		self.assertEqual(checks[0]["status"], "pass")
+		headers = http_get.call_args.kwargs["headers"]
+		self.assertEqual(headers["x-tenant-id"], "team-1")
+		self.assertEqual(headers["Authorization"], "Bearer secret-key")
+		self.assertNotIn("x-api-key", headers)
+		self.assertNotIn("attacker", str(headers))
+
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_anthropic_preflight_sends_scoped_extra_headers(self, http_get):
+		http_get.return_value = Mock(status_code=200)
+		base = "https://anthropic-gateway.example"
+		config = {
+			"ai": {
+				"provider": "anthropic",
+				"service": "custom",
+				"base_url": base,
+				"api_key": "secret-key",
+				"model": "claude-test",
+				"extra_headers_for": {"service": "custom", "base_url": base},
+				"extra_headers": {"X-Tenant-Id": "team-1"},
+			}
+		}
+
+		checks = check_ai_connection(config, required=True)
+
+		self.assertEqual(checks[0]["status"], "pass")
+		headers = http_get.call_args.kwargs["headers"]
+		self.assertEqual(headers["x-tenant-id"], "team-1")
+		self.assertEqual(headers["x-api-key"], "secret-key")
+		self.assertEqual(headers["anthropic-version"], "2023-06-01")
+
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_preflight_does_not_leak_extra_headers_to_other_endpoints(self, http_get):
+		http_get.return_value = Mock(status_code=200)
+		config = {
+			"ai": {
+				"provider": "openai_compatible",
+				"service": "custom",
+				"base_url": "https://gateway-a.example/v1",
+				"api_key": "secret-key",
+				"model": "private-model",
+				"extra_headers_for": {"service": "custom", "base_url": "https://gateway-b.example/v1"},
+				"extra_headers": {"X-Tenant-Id": "team-1"},
+			}
+		}
+
+		checks = check_ai_connection(config, required=True)
+
+		self.assertEqual(checks[0]["status"], "pass")
+		self.assertNotIn("x-tenant-id", http_get.call_args.kwargs["headers"])
+
 
 class BrowserPreflightTests(unittest.TestCase):
 	@patch("bosshunter.web.preflight.run_browser_diagnostics")
