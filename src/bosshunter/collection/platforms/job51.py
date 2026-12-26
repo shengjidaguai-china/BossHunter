@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from bosshunter.ai.prefilter import salary_filter_result
 from bosshunter.browser import close_tab, evaluate, get_page_targets, new_tab
@@ -193,6 +193,20 @@ JS_FETCH_API_PAGE = r"""
     }
 })()
 """
+
+
+def _is_51job_host_tab(url: str) -> bool:
+    """Exact hostname match for a reusable fetch-host tab.
+
+    A substring check would also reuse a lookalike tab
+    (``we.51job.com.evil.example``, or a page whose URL merely mentions
+    the host) as the credentialed fetch host.
+    """
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    return parsed.scheme == "https" and (parsed.hostname or "").rstrip(".") == "we.51job.com"
 
 
 def _wait_or_stop(stop_event, seconds: float) -> bool:
@@ -634,7 +648,7 @@ class Job51Collector:
         code = request.city_codes.get(request.cities[0]) if request.cities else "020000"
 
         for t in self.browser.get_page_targets():
-            if "we.51job.com" in str(t.get("url", "")):
+            if _is_51job_host_tab(str(t.get("url", ""))):
                 candidate_target = t.get("targetId")
                 if not candidate_target:
                     continue

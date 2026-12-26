@@ -1103,3 +1103,20 @@ class Job51ResumeTTLAndStitchGapTests(TestCase):
                 allow_internship=False, salary_min=15, salary_max=20,
             )
         self.assertIn(2, fetched_pages)
+
+
+class Job51HostTabHostnameTests(TestCase):
+    def test_lookalike_tabs_are_not_reused_as_fetch_host(self):
+        from bosshunter.collection.platforms.job51 import _is_51job_host_tab
+
+        self.assertTrue(_is_51job_host_tab("https://we.51job.com/pc/search"))
+        for url in (
+            "https://we.51job.com.evil.example/pc/search",
+            "https://evil.example/?next=we.51job.com",
+            "https://notwe.51job.com.evil.example/",
+            "http://we.51job.com/pc/search",
+            "https://[::1",
+            "about:blank",
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(_is_51job_host_tab(url))
