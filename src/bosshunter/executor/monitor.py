@@ -886,7 +886,9 @@ def _check_if_i_already_replied(messages: list[dict]) -> bool:
 
 def _check_if_portfolio_sent(messages: list[dict], portfolio_url: str = "") -> bool:
     """Check if portfolio URL was already sent in conversation."""
-    if not portfolio_url:
+    if not isinstance(portfolio_url, str) or not portfolio_url:
+        # Unset or malformed (mapping/list/number from hand-edited YAML):
+        # never crash on ``in`` or send its repr to HR.
         return True  # No portfolio configured, treat as already sent
     for msg in messages:
         if msg["sender"] == "me" and portfolio_url in msg["text"]:
@@ -1777,7 +1779,8 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
         # Card-triggered requests are always recognition-only.
         portfolio_status = "未自动发送在线简历"
         if not resume_request_from_card:
-            portfolio_url = config.get("profile", {}).get("portfolio_url", "")
+            _raw_portfolio_url = config.get("profile", {}).get("portfolio_url", "")
+            portfolio_url = _raw_portfolio_url.strip() if isinstance(_raw_portfolio_url, str) else ""
             auto_reply_enabled = config.get("monitor", {}).get(
                 "auto_reply_hr_questions",
                 False,
