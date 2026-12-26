@@ -93,9 +93,7 @@ def agent_preferences(config: dict[str, Any]) -> dict[str, Any]:
     scoring = config.get("scoring") if isinstance(config.get("scoring"), dict) else {}
     platforms = config.get("platforms") if isinstance(config.get("platforms"), dict) else {}
 
-    platform_order = [
-        platform for platform in collection.get("default_order", []) if platform in PLATFORMS
-    ]
+    platform_order = _stored_platform_order(collection)
     if not platform_order:
         platform_order = [platform for platform in PLATFORMS if isinstance(platforms.get(platform), dict) and platforms[platform].get("enabled")]
 
@@ -104,10 +102,7 @@ def agent_preferences(config: dict[str, Any]) -> dict[str, Any]:
         platform_config = platforms.get(platform) if isinstance(platforms.get(platform), dict) else {}
         platform_search = platform_config.get("search") if isinstance(platform_config.get("search"), dict) else {}
         value = platform_search.get("max_pages", search.get("max_pages", 3))
-        try:
-            max_pages[platform] = int(value)
-        except (TypeError, ValueError):
-            max_pages[platform] = 3
+        max_pages[platform] = _number(value, 3)
 
     return {
         "keywords": _string_list(search.get("keywords")),
@@ -119,9 +114,9 @@ def agent_preferences(config: dict[str, Any]) -> dict[str, Any]:
         "deal_breakers": _string_list(profile.get("deal_breakers")),
         "jd_deal_breakers": _string_list(profile.get("jd_deal_breakers")),
         "blocked_companies": _string_list(profile.get("blocked_companies")),
-        "education": str(profile.get("education") or ""),
-        "recruitment_type": str(profile.get("recruitment_type") or ""),
-        "allow_internship": bool(profile.get("allow_internship", False)),
+        "education": profile.get("education") if isinstance(profile.get("education"), str) else "",
+        "recruitment_type": profile.get("recruitment_type") if isinstance(profile.get("recruitment_type"), str) else "",
+        "allow_internship": profile.get("allow_internship") is True,
         "score_threshold": _number(scoring.get("threshold"), 71),
         "platform_order": platform_order,
         "max_pages": max_pages,
@@ -181,9 +176,11 @@ def apply_preferences(config: dict[str, Any], preferences: Any) -> tuple[dict[st
     if "score_threshold" in preferences:
         scoring["threshold"] = _validated_number("score_threshold", preferences["score_threshold"], 0, 100)
 
-    platform_order = _validated_platform_order(preferences["platform_order"]) if "platform_order" in preferences else [
-        platform for platform in collection.get("default_order", []) if platform in PLATFORMS
-    ]
+    platform_order = (
+        _validated_platform_order(preferences["platform_order"])
+        if "platform_order" in preferences
+        else _stored_platform_order(collection)
+    )
     if "platform_order" in preferences:
         collection["default_order"] = platform_order
         for platform in PLATFORMS:
@@ -225,14 +222,30 @@ def _nested_mapping(root: dict[str, Any], key: str) -> dict[str, Any]:
     return _mapping(root, key)
 
 
+def _stored_platform_order(collection: dict[str, Any]) -> list[str]:
+    """Read the stored platform order, tolerating hand-edited YAML types."""
+    value = collection.get("default_order")
+    if not isinstance(value, list):
+        return []
+    result: list[str] = []
+    for platform in value:
+        if isinstance(platform, str) and platform in PLATFORMS and platform not in result:
+            result.append(platform)
+    return result
+
+
 def _string_list(value: Any) -> list[str]:
-    return [str(item).strip() for item in value] if isinstance(value, list) else []
+    if not isinstance(value, list):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
 
 def _number(value: Any, fallback: int) -> int:
+    if isinstance(value, bool):
+        return fallback
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return fallback
 
 
