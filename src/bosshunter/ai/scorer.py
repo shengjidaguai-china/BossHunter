@@ -32,7 +32,8 @@ def get_scoring_concurrency(config: dict) -> int:
     raw_value = config.get("ai", {}).get("scoring_concurrency", 1)
     try:
         value = int(raw_value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # YAML .inf/-.inf parse to float infinity; int() raises OverflowError.
         value = 1
     return max(1, min(value, 3))
 
@@ -176,7 +177,7 @@ def _call_claude(prompt: str, config: dict, max_tokens: int | None = None) -> st
     token_limit = max_tokens if max_tokens is not None else ai_cfg.get("scoring_max_tokens", 8192)
     try:
         token_limit = max(128, min(int(token_limit or 8192), 65536))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         token_limit = 8192
     return run_cancellable(
         lambda: call_anthropic_text(
@@ -638,7 +639,7 @@ def _request_score(
             _notify(config, f"{job['company']}｜{job['title']} 的评分回答被截断，正在增大输出 Token 上限后重试。")
             try:
                 configured_tokens = int(ai_cfg.get("scoring_max_tokens", 8192) or 8192)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 configured_tokens = 8192
             retry_tokens = min(max(configured_tokens * 2, 512), 65536)
             try:
@@ -667,7 +668,7 @@ def _request_score(
             _notify(config, f"{job['company']}｜{job['title']} 内容较长，保留完整简历与JD，减少预留输出空间后重试评分。")
             try:
                 retry_tokens = min(max(int(ai_cfg.get("scoring_max_tokens", 8192) or 8192), 128), 1024)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 retry_tokens = 1024
             try:
                 response = _call_claude(_build_scoring_prompt(job, resume, config), config, retry_tokens)
@@ -784,7 +785,7 @@ def score_jobs(
         ai_cfg = config.get("ai", {}) if isinstance(config.get("ai"), dict) else {}
         try:
             max_attempts = max(1, min(int(ai_cfg.get("scoring_max_attempts", 2) or 2), 3))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             max_attempts = 2
         concurrency = get_scoring_concurrency(config)
         stop_event = config.get("_workbench_stop_event")

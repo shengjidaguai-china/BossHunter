@@ -1,8 +1,10 @@
 import unittest
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from bosshunter.config import load_config
+from bosshunter.ai import scorer
 from bosshunter.ai.scorer import get_scoring_concurrency
 
 
@@ -23,6 +25,25 @@ class ScoringConfigTests(unittest.TestCase):
         self.assertEqual(get_scoring_concurrency({"ai": {"scoring_concurrency": 0}}), 1)
         self.assertEqual(get_scoring_concurrency({"ai": {"scoring_concurrency": 99}}), 3)
         self.assertEqual(get_scoring_concurrency({"ai": {"scoring_concurrency": "invalid"}}), 1)
+
+    def test_nonfinite_scoring_concurrency_falls_back_to_one(self):
+        # YAML .inf/-.inf parse to float infinity; int() raises OverflowError,
+        # which must fall back like other malformed values instead of crashing.
+        for value in (float("inf"), float("-inf"), float("nan")):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    get_scoring_concurrency({"ai": {"scoring_concurrency": value}}), 1
+                )
+
+    def test_nonfinite_scoring_max_tokens_falls_back_to_default(self):
+        for value in (float("inf"), float("-inf")):
+            with self.subTest(value=value):
+                config = {"ai": {"scoring_max_tokens": value}}
+                with patch.object(scorer, "get_ai_api_key", return_value="key"), patch.object(
+                    scorer, "call_anthropic_text", return_value="ok"
+                ) as call_ai:
+                    self.assertEqual(scorer._call_claude("prompt", config), "ok")
+                self.assertEqual(call_ai.call_args.args[2], 8192)
 
     def test_malformed_config_sections_fall_back_to_safe_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
