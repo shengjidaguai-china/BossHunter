@@ -17,6 +17,9 @@ from bosshunter.web.resume_text import sanitize_resume_text
 MAX_DOCX_XML_SIZE = 20 * 1024 * 1024
 SUPPORTED_RESUME_EXTENSIONS = {".md", ".docx", ".pdf"}
 _WINDOWS_INVALID_CHARS_RE = re.compile(r'[<>:"|?*]')
+# Bidi embedding/override/isolate controls can make the displayed filename
+# differ from the name actually stored (e.g. an RLO reversing the tail).
+_BIDI_CONTROL_CHARS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 _WINDOWS_RESERVED_STEM_RE = re.compile(r"^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])$", re.IGNORECASE)
 _WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _W = f"{{{_WORD_NAMESPACE}}}"
@@ -33,7 +36,11 @@ def safe_resume_filename(raw_filename: str) -> str:
 
 	name = unicodedata.normalize("NFC", str(raw_filename))
 	name = name.replace("\\", "/").rsplit("/", 1)[-1]
-	name = "".join(char for char in name if char >= " " and char != "\x7f")
+	name = "".join(
+		char
+		for char in name
+		if unicodedata.category(char) != "Cc" and char not in _BIDI_CONTROL_CHARS
+	)
 	name = name.strip().strip(".")
 	if not name:
 		raise ResumeUploadError("文件名不能为空")
