@@ -18,7 +18,8 @@ interface MultiSelectProps {
 export function MultiSelect({ value, options, placeholder, onChange, className, compact = false }: MultiSelectProps) {
   const detailsRef = useRef<HTMLDetailsElement>(null)
   const triggerRef = useRef<HTMLElement>(null)
-  const selectedLabels = options.filter(option => value.includes(option.value)).map(option => option.label)
+  const labelByValue = new Map(options.map(option => [option.value, option.label]))
+  const selectedLabels = value.map(item => labelByValue.get(item) ?? item)
   const summary = selectedLabels.length === 0
     ? placeholder
     : selectedLabels.join('、')
@@ -68,7 +69,7 @@ export function MultiSelect({ value, options, placeholder, onChange, className, 
             />
             <span>全选</span>
           </label>
-          {selectedLabels.length > 0 && (
+          {value.length > 0 && (
             <button type="button" className="ml-auto font-normal text-muted hover:text-primary" onClick={() => onChange([])}>清空</button>
           )}
         </div>
