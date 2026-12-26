@@ -693,18 +693,52 @@ function checkPortAvailable(port) {
 async function existingRuntimeHealthy(port) {
   try {
     return await new Promise((resolve) => {
-      http.get(`http://127.0.0.1:${port}/health`, { timeout: 2000 }, (response) => {
+      let settled = false;
+      let deadline;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadline);
+        resolve(value);
+      };
+      const request = http.get(`http://127.0.0.1:${port}/health`, { timeout: 2000 }, (response) => {
         let data = '';
-        response.on('data', (chunk) => data += chunk);
+        let dataBytes = 0;
+        response.on('data', (chunk) => {
+          dataBytes += chunk.length;
+          // A health reply is a tiny JSON object; anything larger is not
+          // our runtime, so stop instead of buffering without bound.
+          if (dataBytes > 64 * 1024) {
+            request.destroy();
+            finish(false);
+            return;
+          }
+          data += chunk;
+        });
         response.on('end', () => {
           try {
             const health = JSON.parse(data);
-            resolve(health.status === 'ok' && health.runtime === RUNTIME_NAME);
+            finish(health.status === 'ok' && health.runtime === RUNTIME_NAME);
           } catch {
-            resolve(false);
+            finish(false);
           }
         });
-      }).on('error', () => resolve(false));
+        response.on('error', () => finish(false));
+      });
+      // The timeout option only emits 'timeout'; without destroying the
+      // request, a service that accepts the connection but never answers
+      // would leave this promise (and startup) pending forever.
+      request.on('timeout', () => {
+        request.destroy();
+        finish(false);
+      });
+      // That timeout is socket inactivity, so a service dripping one byte
+      // at a time would reset it forever. Cap the whole probe as well.
+      deadline = setTimeout(() => {
+        request.destroy();
+        finish(false);
+      }, 2000);
+      request.on('error', () => finish(false));
     });
   } catch {
     return false;
