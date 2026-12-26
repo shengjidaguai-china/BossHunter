@@ -2048,6 +2048,33 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertEqual(result["status"], "stopped")
         self.assertIsNone(runner.status()["active"])
 
+    def test_task_stop_persist_failure_still_stops_and_wakes_waiters(self):
+        waiting = Event()
+        release = Event()
+
+        def collect_executor(task, config):
+            def broken_persist_stop():
+                raise OSError("database is locked")
+
+            task.context["persist_stop"] = broken_persist_stop
+            task.context["monitor_wakeup_event"] = release
+            waiting.set()
+            release.wait(timeout=5)
+
+        runner = WorkbenchTaskRunner({"collect": collect_executor})
+        task = runner.start("collect", {})
+        self.assertTrue(waiting.wait(timeout=1))
+
+        stopped = runner.stop(task["id"])
+        runner.wait(timeout=1)
+        result = runner.status()["last_task"]
+
+        self.assertEqual(stopped["status"], "stopping")
+        self.assertTrue(release.is_set())
+        self.assertEqual(result["status"], "stopped")
+        self.assertIsNone(runner.status()["active"])
+        self.assertTrue(any("停止状态持久化失败" in log for log in result["logs"]))
+
     def test_task_runner_automatically_stops_at_send_window_deadline(self):
         # Arrange
         def wait_for_stop(task, config):
