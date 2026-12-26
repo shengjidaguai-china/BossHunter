@@ -457,8 +457,39 @@ def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
             config[section] = _deep_copy_dict(defaults)
 
     _normalize_internship_salary_filter(config)
+    _normalize_platform_enabled(config)
     _normalize_legacy_send_windows(config)
     return remove_retired_collection_settings(config)
+
+
+def _normalize_platform_enabled(config: dict[str, Any]) -> None:
+    """Parse quoted platform switches so ``"false"`` cannot enable a platform.
+
+    Consumers test ``platforms.<name>.enabled`` by truthiness, so a hand-edited
+    YAML string such as ``enabled: "false"`` would silently turn a disabled
+    platform on (and make BOSS impossible to switch off).  Parse the usual
+    boolean spellings at load time; malformed values fall back to the
+    platform default (unknown platforms default to disabled).
+    """
+    platforms = config.get("platforms")
+    if not isinstance(platforms, dict):
+        return
+    defaults = DEFAULTS["platforms"]
+    for name, platform_config in platforms.items():
+        if not isinstance(platform_config, dict) or "enabled" not in platform_config:
+            continue
+        default = defaults.get(name, {}).get("enabled", False)
+        value = platform_config["enabled"]
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) and value in (0, 1):
+            platform_config["enabled"] = bool(value)
+        elif isinstance(value, str) and value.strip().lower() in {"false", "off", "no", "0"}:
+            platform_config["enabled"] = False
+        elif isinstance(value, str) and value.strip().lower() in {"true", "on", "yes", "1"}:
+            platform_config["enabled"] = True
+        else:
+            platform_config["enabled"] = default
 
 
 def _normalize_legacy_send_windows(config: dict[str, Any]) -> None:
