@@ -458,7 +458,58 @@ def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
 
     _normalize_internship_salary_filter(config)
     _normalize_legacy_send_windows(config)
+    _normalize_keyword_start(config)
     return remove_retired_collection_settings(config)
+
+
+def _keyword_start_value(value: Any) -> int | None:
+    """Parse one hand-written keyword cursor, or None when unusable."""
+    if type(value) is int:
+        return value if value >= 0 else None
+    if isinstance(value, float) and value.is_integer() and value >= 0:
+        return int(value)
+    if isinstance(value, str) and value.strip().isdecimal():
+        return int(value.strip())
+    return None
+
+
+def _normalize_keyword_start(config: dict[str, Any]) -> None:
+    """Drop malformed keyword cursors instead of failing collection later.
+
+    ``keyword_start`` is session state, but a hand-edited config can carry it
+    under ``search``/``platforms.*.search``. The orchestrator strictly
+    rejects non-integer or out-of-range cursors, so one quoted ``"1"`` or a
+    cursor left over after shrinking ``keywords`` would abort the whole
+    collection with an opaque error. Clean it at load: numeric strings and
+    integral floats become ints, unusable entries are dropped (that city
+    simply restarts from the first keyword), and a non-mapping value
+    becomes an empty mapping. Locations without the key are left alone.
+    """
+    searches: list[Any] = [config.get("search")]
+    platforms = config.get("platforms")
+    if isinstance(platforms, dict):
+        searches.extend(
+            platform.get("search") if isinstance(platform, dict) else None
+            for platform in platforms.values()
+        )
+    for search in searches:
+        if not isinstance(search, dict) or "keyword_start" not in search:
+            continue
+        cursor = search["keyword_start"]
+        if not isinstance(cursor, dict):
+            search["keyword_start"] = {}
+            continue
+        keywords = search.get("keywords")
+        limit = len(keywords) if isinstance(keywords, list) and keywords else None
+        cleaned: dict[str, int] = {}
+        for city, value in cursor.items():
+            if not isinstance(city, str) or not city.strip():
+                continue
+            parsed = _keyword_start_value(value)
+            if parsed is None or (limit is not None and parsed >= limit):
+                continue
+            cleaned[city.strip()] = parsed
+        search["keyword_start"] = cleaned
 
 
 def _normalize_legacy_send_windows(config: dict[str, Any]) -> None:
