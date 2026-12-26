@@ -161,10 +161,14 @@ class BrowserRuntimeManagerTests(unittest.TestCase):
                 http_get.return_value = response
                 self.assertIsNone(RuntimeClient({}).health())
 
+    @patch("bosshunter.browser.runtime.runtime_health", return_value=None)
+    @patch("bosshunter.browser.runtime._is_port_available", return_value=True)
     @patch("bosshunter.browser.runtime.runtime_targets")
     @patch("bosshunter.browser.runtime.start_runtime")
     @patch("bosshunter.browser.runtime.check_node_available")
-    def test_ensure_runtime_starts_builtin_runtime_when_auto_start_enabled(self, check_node, start_runtime, runtime_targets):
+    def test_ensure_runtime_starts_builtin_runtime_when_auto_start_enabled(
+        self, check_node, start_runtime, runtime_targets, port_available, runtime_health
+    ):
         from bosshunter.browser.runtime import ensure_runtime
 
         check_node.return_value = {"available": True, "version": "v22.1.0"}
@@ -175,6 +179,25 @@ class BrowserRuntimeManagerTests(unittest.TestCase):
         self.assertTrue(result)
         start_runtime.assert_called_once()
         self.assertEqual(start_runtime.call_args.args[1], "node")
+
+    @patch("bosshunter.browser.runtime.time.sleep")
+    @patch("bosshunter.browser.runtime.runtime_health",
+           return_value={"status": "ok", "runtime": "bosshunter"})
+    @patch("bosshunter.browser.runtime.runtime_targets")
+    @patch("bosshunter.browser.runtime.start_runtime")
+    @patch("bosshunter.browser.runtime.check_node_available", return_value={"available": True})
+    def test_ensure_runtime_does_not_respawn_healthy_runtime(
+        self, check_node, start_runtime, runtime_targets, runtime_health, sleep
+    ):
+        from bosshunter.browser.runtime import ensure_runtime
+
+        # Runtime is healthy but Chrome has no targets yet, then connects.
+        runtime_targets.side_effect = [None, [{"targetId": "abc"}]]
+        result = ensure_runtime(
+            {"browser": {"runtime": "builtin", "auto_start_proxy": True}}, wait_seconds=1,
+        )
+        self.assertTrue(result)
+        start_runtime.assert_not_called()
 
     @patch("bosshunter.browser.runtime.time.sleep")
     @patch("bosshunter.browser.runtime._is_port_available", return_value=True)
