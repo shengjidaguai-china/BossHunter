@@ -1,4 +1,4 @@
-import { useState, KeyboardEvent } from 'react'
+import { useRef, useState, KeyboardEvent, FocusEvent } from 'react'
 import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -12,6 +12,7 @@ interface TagsInputProps {
 
 export function TagsInput({ value, onChange, placeholder = '输入后按回车添加', className, onAdd }: TagsInputProps) {
   const [input, setInput] = useState('')
+  const containerRef = useRef<HTMLDivElement>(null)
 
   const commitInput = () => {
     const tags = input.split(/[,，、;；]/).map(tag => tag.trim()).filter(Boolean)
@@ -34,12 +35,23 @@ export function TagsInput({ value, onChange, placeholder = '输入后按回车�
     }
   }
 
+  // Commit the draft only when focus actually leaves the component. Clicking a
+  // tag's remove button blurs the input first; committing here would silently
+  // add the unconfirmed draft right before the delete.
+  const handleBlur = (e: FocusEvent<HTMLInputElement>) => {
+    const next = e.relatedTarget
+    if (next instanceof Node && containerRef.current?.contains(next)) return
+    commitInput()
+  }
+
   const removeTag = (index: number) => {
     onChange(value.filter((_, i) => i !== index))
   }
 
   return (
-    <div className={cn(
+    <div
+      ref={containerRef}
+      className={cn(
       'flex flex-wrap gap-1.5 min-h-[36px] p-2 rounded-md border border-card-border bg-card focus-within:ring-2 focus-within:ring-primary/30 focus-within:border-primary',
       className
     )}>
@@ -62,7 +74,7 @@ export function TagsInput({ value, onChange, placeholder = '输入后按回车�
         value={input}
         onChange={e => setInput(e.target.value)}
         onKeyDown={handleKeyDown}
-        onBlur={commitInput}
+        onBlur={handleBlur}
         placeholder={value.length === 0 ? placeholder : ''}
         className="flex-1 min-w-[80px] bg-transparent text-sm text-foreground placeholder:text-muted/60 outline-none"
       />
