@@ -1,5 +1,6 @@
 """Sender module - Auto-send greetings with throttle control."""
 
+import math
 import time
 from bosshunter.employment import internship_rejection
 from contextlib import nullcontext
@@ -180,6 +181,33 @@ def _sleep_or_stop(seconds: float, stop_event) -> bool:
         return bool(stop_event.wait(seconds))
     time.sleep(seconds)
     return False
+
+
+def _browse_seconds(throttle_config: dict) -> float:
+    """Return the pre-greeting browse pause, sanitizing hand-edited config.
+
+    A string or negative ``browse_duration_min``/``max`` used to raise inside
+    ``random.uniform``/``time.sleep`` after the job tab was already open,
+    leaking the tab and aborting the whole send batch; ``.inf`` silently
+    skipped the anti-detection pause. Invalid values fall back to the
+    15-30s defaults and each bound is capped at one hour.
+    """
+    import random
+
+    def bound(value: object, default: float) -> float:
+        if isinstance(value, bool):
+            return default
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return default
+        if not math.isfinite(parsed) or parsed < 0:
+            return default
+        return min(parsed, 3600.0)
+
+    low = bound(throttle_config.get("browse_duration_min", 15), 15.0)
+    high = bound(throttle_config.get("browse_duration_max", 30), 30.0)
+    return random.uniform(low, high)
 
 
 def _detect_greet_popup(target_id: str) -> dict:
@@ -884,11 +912,8 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
         close_tab(target_id)
         return {"success": False, "error": "stopped", "history_detail": "用户已请求停止", "skip_backoff": True}, None
 
-    browse_min = throttle_config.get("browse_duration_min", 15)
-    browse_max = throttle_config.get("browse_duration_max", 30)
     if throttle_config.get("browse_before_greet", True):
-        import random
-        browse_time = random.uniform(browse_min, browse_max)
+        browse_time = _browse_seconds(throttle_config)
         if _sleep_or_stop(browse_time, stop_event):
             close_tab(target_id)
             return {"success": False, "error": "stopped", "history_detail": "用户已请求停止", "skip_backoff": True}, None
