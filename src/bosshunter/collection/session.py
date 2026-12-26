@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import math
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -22,6 +23,74 @@ SESSION_DEFAULTS = {
 }
 QUOTA_REASONS = {"daily_search_page_limit", "daily_detail_page_limit", "daily_platform_page_limit"}
 ROUND_REASONS = {"search_exhausted", "no_new_jobs", "search_page_not_advanced", "repeated_search_page", "low_yield", "no_jobs_for_search"}
+_KNOWN_PHASES = {"collecting", "waiting_user", "waiting_quota", "waiting_risk", "waiting_retry", "waiting_round", "finished"}
+_COUNT_FIELDS = ("round", "zero_rounds", "technical_retries", "rate_limit_retries", "continue_version")
+
+
+def _state_count(value) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            return 0
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            return 0
+        value = int(value)
+    return value if isinstance(value, int) and value >= 0 else 0
+
+
+def _aware_datetime(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _clean_resumed_state(state: dict, now: datetime) -> dict:
+    """Sanitize persisted session state (hand-edited/legacy rows) before resume.
+
+    ``keyword_start`` is deliberately left alone; it has its own cleaning.
+    """
+    if not isinstance(state, dict):
+        state = {}
+    for field in _COUNT_FIELDS:
+        state[field] = _state_count(state.get(field))
+    if state.get("phase") not in _KNOWN_PHASES:
+        state["phase"] = "collecting"
+    if state.get("retry_kind") not in ("", "technical", "rate_limit"):
+        state["retry_kind"] = ""
+    if state.get("status") not in ("running", "failed", "stopped", "completed"):
+        state["status"] = "running"
+    if not isinstance(state.get("reason_code"), str):
+        state["reason_code"] = ""
+    for field in ("risk_reason", "manual_pending_reason"):
+        if field in state and not isinstance(state[field], str):
+            state.pop(field)
+    if not isinstance(state.get("run_id"), str) or not state["run_id"]:
+        state["run_id"] = None
+    state["stop_requested"] = state.get("stop_requested") is True
+    deadline = _aware_datetime(state.get("deadline_at"))
+    if deadline is None:
+        deadline = now  # Unparseable deadline: expire now instead of running unbounded.
+    state["deadline_at"] = min(deadline, now + timedelta(hours=24)).isoformat()
+    for field in ("started_at", "last_seen_at", "next_wake_at"):
+        parsed = _aware_datetime(state.get(field))
+        state[field] = parsed.isoformat() if parsed else None
+    history = state.get("history")
+    state["history"] = [entry for entry in history if isinstance(entry, dict)][-200:] if isinstance(history, list) else []
+    durations = state.get("phase_seconds")
+    state["phase_seconds"] = {
+        key: value for key, value in durations.items()
+        if isinstance(key, str) and isinstance(value, (int, float)) and not isinstance(value, bool)
+        and math.isfinite(value) and value >= 0
+    } if isinstance(durations, dict) else {}
+    return state
 
 
 def normalize_session_options(value) -> dict:
@@ -96,8 +165,8 @@ class CollectionSession:
                 raise RuntimeError("持续采集会话记录已丢失，停止访问")
             if saved["state"].get("owner") != self.owner:
                 raise RuntimeError("持续采集执行所有权已变化")
-            self.state["stop_requested"] = self.state.get("stop_requested", False) or saved["state"].get("stop_requested", False)
-            self.state["continue_version"] = saved["state"].get("continue_version", 0)
+            self.state["stop_requested"] = self.state.get("stop_requested") is True or saved["state"].get("stop_requested") is True
+            self.state["continue_version"] = _state_count(saved["state"].get("continue_version"))
             self.last_poll = self.clock()
         return bool(self.state.get("stop_requested") or self.now() >= self.deadline or self.clock() >= self.monotonic_deadline)
 
@@ -196,7 +265,7 @@ class CollectionSession:
                 if not saved or saved["status"] != "running":
                     raise ValueError("持续采集会话已结束或不存在")
                 options = saved["options"]
-                self.state = claim_session(self.db_path, self.id, self.owner)
+                self.state = _clean_resumed_state(claim_session(self.db_path, self.id, self.owner), self.now())
             else:
                 options = normalize_collection_options(self.config, raw_options)
                 settings = options.get("continuous_collection", {})

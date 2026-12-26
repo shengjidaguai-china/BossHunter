@@ -8,6 +8,19 @@ from pathlib import Path
 from bosshunter.db import get_db
 
 
+def _version_count(value) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            return 0
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return value if isinstance(value, int) and value >= 0 else 0
+
+
 def create_session(db_path: Path, session_id: str, options: dict, state: dict) -> None:
     conn = get_db(db_path)
     try:
@@ -50,8 +63,8 @@ def save_session(db_path: Path, session_id: str, state: dict, *, owner: str) -> 
         if current.get("owner") != owner:
             raise RuntimeError("持续采集执行所有权已变化")
         # A UI stop/continue request cannot be overwritten by an older worker snapshot.
-        state["stop_requested"] = bool(state.get("stop_requested") or current.get("stop_requested"))
-        state["continue_version"] = max(state.get("continue_version", 0), current.get("continue_version", 0))
+        state["stop_requested"] = state.get("stop_requested") is True or current.get("stop_requested") is True
+        state["continue_version"] = max(_version_count(state.get("continue_version")), _version_count(current.get("continue_version")))
         if state["stop_requested"] and state.get("status") == "completed":
             state.update(status="stopped", reason_code="user_stopped")
             if state.get("history"):
@@ -94,7 +107,7 @@ def request_session_action(db_path: Path, session_id: str, action: str) -> None:
         else:
             if state.get("phase") != "waiting_user":
                 raise ValueError("当前会话不在等待人工处理")
-            state["continue_version"] = state.get("continue_version", 0) + 1
+            state["continue_version"] = _version_count(state.get("continue_version")) + 1
         conn.execute("UPDATE collection_sessions SET state_json = ? WHERE id = ?", (json.dumps(state, ensure_ascii=False), session_id))
         conn.commit()
     finally:
