@@ -8,7 +8,9 @@ import pytest
 from bosshunter.collection.base import CollectionError, CollectorHooks
 from bosshunter.collection.models import PlatformCollectionRequest
 from bosshunter.collection.orchestrator import CollectionOrchestrator, normalize_collection_options
-from bosshunter.collection.platforms.yupao import YupaoCollector, job_id, matches_search, search_url
+from bosshunter.collection.platforms.yupao import (
+    YupaoCollector, job_id, matches_search, parse_detail, search_url,
+)
 from bosshunter.db import get_db, mark_external_jobs_sent
 
 
@@ -289,3 +291,23 @@ def test_malformed_payload_recovers_on_retry():
     ]):
         assert run(pages, hooks(saved)).status == "completed"
     assert [job.source_job_id for job in saved] == ["123"]
+
+
+@pytest.mark.parametrize(("jd", "expected"), [
+    ("本科优先，学历不限，有经验者优先", "学历不限"),
+    ("硕士优先，本科及以上学历", "本科"),
+    ("博士优先，硕士及以上", "硕士"),
+    ("本科者优先，大专及以上", "大专"),
+    ("本科及以上，硕士优先", "本科"),
+    ("学历不限，本科优先", "学历不限"),
+    ("本科优先", "本科"),
+    ("要求本科及以上学历", "本科"),
+    ("熟悉 Python，有相关经验", ""),
+])
+def test_education_preference_is_not_the_requirement(jd, expected):
+    page = {
+        "heading": "工程师", "company": "示例公司",
+        "body": f"工程师\n1-2万/月\n职位详情\n{jd}\n职位总结\n工作地址\n上海市浦东新区\n搜索\n",
+    }
+    job = parse_detail(page, "上海", "工程师", LINK)
+    assert job.education == expected

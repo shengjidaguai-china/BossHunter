@@ -100,6 +100,25 @@ def section(body: str, heading: str, end: str) -> str:
     return re.split(r"(?m)^\s*(?:" + end + r")[：:]?[ \t]*(?:\n|$)", remainder, maxsplit=1)[0].strip()
 
 
+_EDUCATION = re.compile(r"博士|硕士|本科|大专|学历不限")
+_PREFERRED_SUFFIX = re.compile(r"(?:者|毕业)?优先")
+
+
+def _education_requirement(text: str) -> str:
+    """Return the stated education requirement, not a mere preference.
+
+    “本科优先，学历不限” / “硕士优先，本科及以上” state a lower (or no)
+    requirement with a higher degree merely preferred; recording the
+    preferred degree overstates the requirement for filtering and scoring.
+    A lone preference (“本科优先” with nothing else) is kept as-is.
+    """
+    matches = list(_EDUCATION.finditer(text))
+    for match in matches:
+        if not _PREFERRED_SUFFIX.match(text, match.end()):
+            return match[0]
+    return matches[0][0] if matches else ""
+
+
 def parse_detail(page: dict, city: str, keyword: str, url: str) -> JobCandidate:
     body = page["body"]
     title = readable(page["heading"])
@@ -118,14 +137,14 @@ def parse_detail(page: dict, city: str, keyword: str, url: str) -> JobCandidate:
     # If the city is outside the bundled picker, retain the platform's stated address.
     reported_city = reported_city or address
     salary = next((m[0] for m in _SALARY.finditer(header)), "")
-    education = re.search(r"博士|硕士|本科|大专|学历不限", jd[:100])
+    education = _education_requirement(jd[:100])
     if not title or not jd.strip():
         raise CollectionError("selector_changed", "职位详情缺少可读的职位名称或岗位描述")
     if not readable(jd) or _BAD_TEXT.search(company):
         raise CollectionError("unreadable_job", "职位详情含有不可读字符，已跳过该岗位")
     return JobCandidate(
         platform="yupao", source_job_id=job_id(url), title=title, company=company.strip(),
-        salary=salary, city=reported_city, education=education[0] if education else "",
+        salary=salary, city=reported_city, education=education,
         jd=jd, url=url, source_keyword=keyword,
     )
 
