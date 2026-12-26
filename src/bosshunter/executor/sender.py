@@ -1,5 +1,6 @@
 """Sender module - Auto-send greetings with throttle control."""
 
+import math
 import time
 from bosshunter.employment import internship_rejection
 from contextlib import nullcontext
@@ -837,6 +838,30 @@ def _sender_progress(throttle_config: dict, text: str) -> None:
         callback(text)
 
 
+def _browse_duration_range(throttle_config: dict) -> tuple[float, float]:
+    """Sanitize browse_duration_min/max from hand-edited config.
+
+    Quoted numbers (``"15"``) are parsed, booleans/containers/non-finite
+    values fall back to the 15/30 defaults, negatives clamp to 0 and an
+    inverted range is swapped, so ``random.uniform`` + sleep never raise.
+    """
+
+    def parse(value, default: float) -> float:
+        if isinstance(value, bool):
+            return default
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return default
+        if not math.isfinite(number):
+            return default
+        return max(number, 0.0)
+
+    low = parse(throttle_config.get("browse_duration_min", 15), 15.0)
+    high = parse(throttle_config.get("browse_duration_max", 30), 30.0)
+    return (low, high) if low <= high else (high, low)
+
+
 def _recontact_conversation_state(target_id: str, job: dict) -> str:
     """Reuse the conservative conversation parser before a recontact send."""
     from bosshunter.executor import recontact
@@ -884,8 +909,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
         close_tab(target_id)
         return {"success": False, "error": "stopped", "history_detail": "用户已请求停止", "skip_backoff": True}, None
 
-    browse_min = throttle_config.get("browse_duration_min", 15)
-    browse_max = throttle_config.get("browse_duration_max", 30)
+    browse_min, browse_max = _browse_duration_range(throttle_config)
     if throttle_config.get("browse_before_greet", True):
         import random
         browse_time = random.uniform(browse_min, browse_max)
