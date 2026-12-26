@@ -179,6 +179,42 @@ class AiPreflightTests(unittest.TestCase):
 		self.assertIn("地址无效", checks[0]["message"])
 		self.assertIn("[::1]", checks[0]["detail"])
 
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_credential_with_illegal_header_chars_returns_readable_error(self, http_get):
+		for bad_key in ("你的API密钥", "sk-abc def", "sk-abc\ndef", "sk-abc\tdef"):
+			with self.subTest(bad_key=repr(bad_key)):
+				config = {"ai": {"api_key": bad_key, "model": "claude-sonnet-4-6"}}
+
+				checks = check_ai_connection(config, required=True)
+
+				self.assertEqual(checks[0]["id"], "ai_credentials")
+				self.assertEqual(checks[0]["status"], "error")
+				self.assertIn("非法字符", checks[0]["message"])
+				self.assertNotIn(bad_key, str(checks))
+		http_get.assert_not_called()
+
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_credential_surrounding_whitespace_is_stripped(self, http_get):
+		http_get.return_value = Mock(status_code=200)
+		config = {"ai": {"api_key": "  secret-key\n", "model": "claude-sonnet-4-6"}}
+
+		checks = check_ai_connection(config, required=True)
+
+		self.assertEqual(checks[0]["status"], "pass")
+		self.assertEqual(http_get.call_args.kwargs["headers"]["x-api-key"], "secret-key")
+
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_auth_token_with_illegal_header_chars_returns_readable_error(self, http_get):
+		config = {"ai": {"auth_token": "你的令牌", "model": "claude-sonnet-4-6"}}
+
+		with patch.dict("os.environ", {}, clear=True):
+			checks = check_ai_connection(config, required=True)
+
+		self.assertEqual(checks[0]["id"], "ai_credentials")
+		self.assertIn("非法字符", checks[0]["message"])
+		self.assertNotIn("你的令牌", str(checks))
+		http_get.assert_not_called()
+
 
 class BrowserPreflightTests(unittest.TestCase):
 	@patch("bosshunter.web.preflight.run_browser_diagnostics")
