@@ -45,6 +45,7 @@ from bosshunter.db import (
     prune_page_progress,
     upsert_page_progress,
 )
+from bosshunter.employment import has_internship_title_signal
 from bosshunter.job_filters import matching_blocked_company, matching_deal_breaker
 from bosshunter.throttle import SendWindowChecker, should_take_day_off
 
@@ -56,8 +57,6 @@ PAGE_DELAY_MIN_SECONDS = 20.0
 PAGE_DELAY_MAX_SECONDS = 35.0
 RENDER_POLL_INTERVAL_SECONDS = 0.75
 RENDER_POLL_ATTEMPTS = 10
-
-_INTERNSHIP_TITLE_TERMS = ("实习", "intern", "internship", "管培")
 
 WAVE_SHORT_PROB = 0.60
 WAVE_MEDIUM_PROB = 0.85
@@ -221,8 +220,7 @@ def _payload(raw: Any) -> dict[str, Any]:
 
 def _is_internship(title: str) -> bool:
     """判断岗位是否为实习/管培（只查标题）。"""
-    t = (title or "").lower()
-    return any(s in t for s in _INTERNSHIP_TITLE_TERMS)
+    return has_internship_title_signal(title)
 
 
 class LiepinCollector:

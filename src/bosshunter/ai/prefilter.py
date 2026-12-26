@@ -2,7 +2,7 @@
 
 import re
 
-from bosshunter.employment import internship_rejection
+from bosshunter.employment import has_internship_title_signal, internship_rejection
 from bosshunter.job_filters import (
     hr_active_limit_days,
     matching_blocked_company,
@@ -11,7 +11,6 @@ from bosshunter.job_filters import (
     parse_monthly_salary_k,
 )
 
-_INTERNSHIP_KEYWORDS = ("实习", "intern", "internship", "管培")
 _ANONYMOUS_COMPANY_PATTERN = re.compile(
     r"^(?:[\u4e00-\u9fff]{2,4})?某.+(?:公司|企业|集团)$"
 )
@@ -86,8 +85,7 @@ def salary_filter_result(salary: str, profile: dict) -> tuple[int, str]:
 
 
 def _contains_internship_signal(job: dict) -> bool:
-    title = (job.get("title") or "").lower()
-    return any(keyword.lower() in title for keyword in _INTERNSHIP_KEYWORDS)
+    return has_internship_title_signal(job.get("title"))
 
 
 def _parse_salary_range_k(salary: str) -> tuple[float, float] | None:

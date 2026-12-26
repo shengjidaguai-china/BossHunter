@@ -47,6 +47,7 @@ from bosshunter.db import (
     prune_page_progress,
     upsert_page_progress,
 )
+from bosshunter.employment import has_internship_title_signal
 from bosshunter.job_filters import matching_blocked_company, matching_deal_breaker
 from bosshunter.throttle import SendWindowChecker, should_take_day_off
 
@@ -133,7 +134,6 @@ _GENERIC_ROLE_WORDS = [
     "工程师", "管理员", "顾问", "助理", "实习生", "管培生", "培训生",
     "专家", "主任", "副总裁", "总裁", "高级", "资深", "初级", "中级", "师",
 ]
-_INTERNSHIP_TITLE_TERMS = ("实习", "intern", "internship", "管培")
 
 
 # 城市快照从 JSON 数据文件加载（160 城市已核验编码）。
@@ -300,8 +300,7 @@ def _is_relevant_to_keyword(title: str, jd: str, kw: str) -> bool:
 
 def _is_internship(title: str, experience: str) -> bool:
     """判断岗位是否为实习/管培（只查标题，experience 的「无需经验」会误伤 entry-level）。"""
-    t = (title or "").lower()
-    return any(s in t for s in _INTERNSHIP_TITLE_TERMS)
+    return has_internship_title_signal(title)
 
 
 def _salary_within_range(

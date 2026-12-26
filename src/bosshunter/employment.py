@@ -71,6 +71,20 @@ def _exclusive_full_time_jd(jd: str, offers_role: bool) -> bool:
     return bool(_EXCLUSIVE_FULL_TIME_JOB.search(jd) or _DECLARED_FULL_TIME.search(jd))
 
 
+_INTERNSHIP_TITLE_SIGNAL = re.compile(r"实习|管培|\bintern(?:ship)?s?\b", re.IGNORECASE)
+
+
+def has_internship_title_signal(title: object) -> bool:
+    """Title-only internship signal; English terms must be whole words.
+
+    A substring check flags Internal/International/Internet roles as
+    internships, so ``intern`` only counts as a standalone word (the same
+    boundary classify_employment already uses), while the Chinese terms
+    keep substring matching (实习生/管培生).
+    """
+    return bool(_INTERNSHIP_TITLE_SIGNAL.search(str(title or "")))
+
+
 def has_internship_card_tag(tags) -> bool:
     """卡片标签里有「X天/周」或「X个月」。"""
     return any(
