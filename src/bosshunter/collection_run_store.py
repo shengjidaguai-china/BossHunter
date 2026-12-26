@@ -14,8 +14,48 @@ from bosshunter.db import get_db
 def _decode(value: str | None, fallback: Any) -> Any:
     try:
         return json.loads(value or "")
-    except (TypeError, json.JSONDecodeError):
+    except (TypeError, json.JSONDecodeError, RecursionError):
         return fallback
+
+
+def _decode_dict(value: str | None) -> dict[str, Any]:
+    decoded = _decode(value, {})
+    return decoded if isinstance(decoded, dict) else {}
+
+
+def _decode_ids(value: str | None) -> list[str]:
+    decoded = _decode(value, [])
+    if not isinstance(decoded, list):
+        return []
+    return list(dict.fromkeys(item for item in decoded if isinstance(item, str)))
+
+
+def _page_count(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        count = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return count if count >= 0 else None
+
+
+def _clean_checkpoint(checkpoint: dict[str, Any]) -> dict[str, Any]:
+    if "pages" in checkpoint:
+        pages = checkpoint["pages"]
+        checkpoint["pages"] = {
+            key: count
+            for key, value in (pages.items() if isinstance(pages, dict) else [])
+            if isinstance(key, str) and (count := _page_count(value)) is not None
+        }
+    if "cities" in checkpoint:
+        cities = checkpoint["cities"]
+        checkpoint["cities"] = {
+            key: state
+            for key, state in (cities.items() if isinstance(cities, dict) else [])
+            if isinstance(key, str) and isinstance(state, dict)
+        }
+    return checkpoint
 
 
 def _serialize(value: Any) -> str:
@@ -119,10 +159,13 @@ def get_collection_run(db_path: Path, run_id: str) -> dict[str, Any] | None:
     if not row:
         return None
     result = dict(row)
-    result["options"] = _decode(result.pop("options_json", ""), {})
-    result["platform_states"] = _decode(result.pop("platform_states_json", ""), {})
-    result["collected_job_ids"] = _decode(result.pop("collected_job_ids_json", ""), [])
-    result["boss_checkpoint"] = _decode(result.pop("boss_checkpoint_json", ""), {})
+    result["options"] = _decode_dict(result.pop("options_json", ""))
+    platform_states = _decode_dict(result.pop("platform_states_json", ""))
+    result["platform_states"] = {
+        key: state for key, state in platform_states.items() if isinstance(state, dict)
+    }
+    result["collected_job_ids"] = _decode_ids(result.pop("collected_job_ids_json", ""))
+    result["boss_checkpoint"] = _clean_checkpoint(_decode_dict(result.pop("boss_checkpoint_json", "")))
     result["can_resume"] = can_resume_boss_run(result)
     return result
 
@@ -137,15 +180,31 @@ def can_resume_boss_run(run: dict[str, Any]) -> bool:
         return False
     options = run.get("options", {})
     checkpoint = run.get("boss_checkpoint", {})
+    if not isinstance(options, dict) or not isinstance(checkpoint, dict):
+        return False
     if run.get("session_id") or options.get("platform_order") != ["boss"] or checkpoint.get("version") not in {1, 2}:
         return False
-    search = options.get("platforms", {}).get("boss", {})
+    platforms = options.get("platforms", {})
+    search = platforms.get("boss", {}) if isinstance(platforms, dict) else {}
+    if not isinstance(search, dict):
+        return False
     pages = checkpoint.get("pages", {})
+    cities = checkpoint.get("cities", {})
+    city_codes = search.get("city_codes", {})
+    max_pages = _page_count(search.get("max_pages", 1))
+    if not isinstance(pages, dict) or not isinstance(cities, dict) or not isinstance(city_codes, dict) or max_pages is None:
+        return False
+    search_cities = search.get("cities", [])
+    search_keywords = search.get("keywords", [])
+    if not isinstance(search_cities, list) or not isinstance(search_keywords, list):
+        return False
     return any(
-        (search.get("city_codes", {}).get(city) or get_city_code(city))
-        and pages.get(boss_combo_key(city, keyword), 0) < search.get("max_pages", 1)
-        and checkpoint.get("cities", {}).get(city, {}).get("status") not in {"completed_scope", "low_yield", "yielded_no_ids"}
-        for city in search.get("cities", []) for keyword in search.get("keywords", [])
+        (city_codes.get(city) or get_city_code(city))
+        and (_page_count(pages.get(boss_combo_key(city, keyword), 0)) or 0) < max_pages
+        and (cities.get(city) if isinstance(cities.get(city), dict) else {}).get("status")
+        not in {"completed_scope", "low_yield", "yielded_no_ids"}
+        for city in search_cities if isinstance(city, str)
+        for keyword in search_keywords if isinstance(keyword, str)
     )
 
 
@@ -181,7 +240,7 @@ def save_boss_checkpoint(conn: sqlite3.Connection, run_id: str, pages: dict[str,
     # Jobs are committed before this callback. A crash before the checkpoint
     # merely replays the current page and the job identity constraint deduplicates it.
     row = conn.execute("SELECT boss_checkpoint_json FROM collection_runs WHERE id = ?", (run_id,)).fetchone()
-    state = _decode(row[0], {}) if row else {}
+    state = _clean_checkpoint(_decode_dict(row[0])) if row else {}
     state.update(version=2, pages=pages)
     conn.execute(
         "UPDATE collection_runs SET boss_checkpoint_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -194,10 +253,13 @@ def save_city_state(conn: sqlite3.Connection, run_id: str, city: str, state: dic
     row = conn.execute("SELECT boss_checkpoint_json FROM collection_runs WHERE id = ?", (run_id,)).fetchone()
     if not row:
         raise RuntimeError("Collection run disappeared")
-    checkpoint = _decode(row[0], {})
+    checkpoint = _clean_checkpoint(_decode_dict(row[0]))
     checkpoint["version"] = 2
-    checkpoint.setdefault("pages", {})
-    checkpoint.setdefault("cities", {})[city] = state
+    if not isinstance(checkpoint.get("pages"), dict):
+        checkpoint["pages"] = {}
+    if not isinstance(checkpoint.get("cities"), dict):
+        checkpoint["cities"] = {}
+    checkpoint["cities"][city] = state
     checkpoint["current_city"] = city
     conn.execute("UPDATE collection_runs SET boss_checkpoint_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                  (_serialize(checkpoint), run_id))
