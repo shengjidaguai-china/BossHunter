@@ -78,9 +78,13 @@ if [ "$SKIP_CHROME" -eq 0 ]; then
 fi
 
 launch_chrome() {
-	# `open -na` accepts an app name or a .app path and detaches the instance
-	# from this terminal, so closing the shell will not kill the debug Chrome.
-	open -na "$CHROME_APP" --args "$@"
+	# `open -na` accepts an app name or a .app bundle. When BOSS_HUNTER_CHROME
+	# points to a bare executable binary, launch it directly in the background.
+	if [ -f "$CHROME_APP" ]; then
+		nohup "$CHROME_APP" "$@" >/dev/null 2>&1 &
+	else
+		open -na "$CHROME_APP" --args "$@"
+	fi
 }
 
 # Chrome 136+ ignores --remote-debugging-port on the DEFAULT profile, so a
