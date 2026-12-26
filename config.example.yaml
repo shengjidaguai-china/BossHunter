@@ -129,7 +129,15 @@ ai:
   # token_limit_field: "max_tokens"  # 部分推理模型使用 max_completion_tokens
   model: "claude-sonnet-4-6"
   thinking: "auto"               # auto / disabled / enabled / off
-  thinking_budget: 2048           # thinking=enabled 时使用，至少 1024
+  thinking_budget: 2048           # 未指定强度时沿用原有预算策略，至少 1024
+  # 强度仅配合 auto / enabled 使用。指定时替代 Thinking 预算，仍受任务输出 Token 上限约束。
+  # default 不指定；任务设为 inherit 跟随全局，设为 default 可单独取消。接口拒绝时不静默降级。
+  reasoning_effort: "default"     # default / low / medium / high / max
+  scoring_reasoning_effort: "inherit"
+  greeting_reasoning_effort: "inherit"  # 例如 high，仅影响招呼语生成
+  greeting_review_reasoning_effort: "inherit"
+  # GPT-5.2 的 max 发 xhigh；DeepSeek V4 的 medium 发 high；Claude Opus / Sonnet 4.6 用自适应思考。
+  # 在工作台的 AI 设置中查看最近请求。成功返回不代表服务端确认了实际强度。
   timeout_seconds: 180
   scoring_max_tokens: 8192
   scoring_max_attempts: 2

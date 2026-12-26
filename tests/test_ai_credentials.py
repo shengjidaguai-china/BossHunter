@@ -173,7 +173,7 @@ class AnthropicCredentialTests(unittest.TestCase):
         fake_client = SimpleNamespace(trust_env=False, close=lambda: None)
         with (
             patch.dict("os.environ", {"HTTP_PROXY": "http://127.0.0.1:7897"}, clear=True),
-            patch("bosshunter.ai.credentials.httpx.Client", return_value=fake_client) as client_ctor,
+            patch("anthropic.DefaultHttpxClient", return_value=fake_client) as client_ctor,
         ):
             result = credentials.build_anthropic_client_kwargs({"ai": {"api_key": "from-config"}})
 

@@ -35,8 +35,11 @@ from bosshunter.agent_api import (
 	validate_agent_evaluations,
 )
 from bosshunter import __version__
-from bosshunter.ai.credentials import AIRequestError, ai_uses_no_auth, get_ai_api_key, list_ai_models
+from bosshunter.ai.credentials import (
+	AIRequestError, ai_uses_no_auth, get_ai_api_key, list_ai_models, validate_reasoning_config,
+)
 from bosshunter.ai.local_cli import is_local_ai, local_ai_authorized, verify_local_ai
+from bosshunter.ai.reasoning import reasoning_diagnostics
 from bosshunter.ai.scorer import sanitize_score_trace
 from bosshunter.cities import CityRefreshError, get_city_map, load_city_snapshot, refresh_city_cache
 from bosshunter.portable_launcher import instance_id as workbench_instance_id
@@ -1672,6 +1675,11 @@ def api_workbench_preflight():
 		return _json_response({"ok": False, "messages": [str(e)]}, 500)
 
 
+@app.route("/api/diagnostics/reasoning")
+def api_reasoning_diagnostics():
+	return _json_response({"requests": reasoning_diagnostics()})
+
+
 @app.route("/api/diagnostics/ai")
 def api_ai_diagnostics():
 	try:
@@ -2877,6 +2885,8 @@ def api_config_post():
 			return _json_response({"error": "Config body must be an object"}, 400)
 		try:
 			data = _sanitize_config_for_write(data)
+			if isinstance(data.get("ai"), dict):
+				validate_reasoning_config(data)
 		except ValueError as exc:
 			return _json_response({"error": str(exc)}, 400)
 		try:

@@ -849,8 +849,10 @@ def generate_greetings(config: dict, job_ids: list[str] | None = None, db_path=N
                         except OperationCancelled:
                             # Save the completed draft before honoring cancellation.
                             cancelled = True
-                        except AIRequestError:
+                        except AIRequestError as exc:
                             style_suggestions_enabled = False
+                            if exc.kind == "unsupported_effort":
+                                _notify(config, exc.user_message)
                             _notify(config, "质量检查暂不可用，本批跳过后续检查；已生成内容照常保留，继续生成其他岗位。")
 
                 if not greeting:

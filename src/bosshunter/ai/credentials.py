@@ -7,8 +7,8 @@ import threading
 
 import httpx
 
+from bosshunter.ai.reasoning import TASKS, Effort, map_effort, record_effort, resolve_effort
 from bosshunter.config import AI_SERVICE_PRESETS
-
 
 _MODEL_RESOLVE_CACHE: dict[tuple[str, str, str], str] = {}
 # (base_url, model, credential fingerprint) combinations whose gateway rejected the
@@ -197,6 +197,8 @@ def _coerce_timeout(value: object, default: float = 60.0) -> float:
 def resolve_thinking_options(
     config: dict,
     purpose: str | None = None,
+    *,
+    default_mode: str = "off",
 ) -> tuple[str, int]:
     """Resolve protocol-agnostic thinking settings for one AI task."""
     ai_cfg = config.get("ai", {}) if isinstance(config, dict) else {}
@@ -208,7 +210,7 @@ def resolve_thinking_options(
         (ai_cfg.get(mode_key) if mode_key else None)
         or family_mode
         or ai_cfg.get("thinking")
-        or "off"
+        or default_mode
     ).strip().lower()
     if mode == "default":
         mode = "off"
@@ -224,6 +226,42 @@ def resolve_thinking_options(
         32768,
     )
     return mode, budget
+
+
+def validate_reasoning_config(config: dict) -> None:
+    """Check the dashboard draft locally, without probing an endpoint or recording a request."""
+    ai = config.get("ai", {})
+    model = str(ai.get("model") or "").strip()
+    for purpose in (None, *TASKS):
+        level = resolve_effort(ai, purpose)
+        if level:
+            mode, _ = resolve_thinking_options(config, purpose, default_mode="auto")
+            map_effort(get_ai_provider(config), model, mode, level)
+
+
+def _request_options(config: dict, purpose: str | None, model: str) -> tuple[str, int, str | None, Effort | None]:
+    try:
+        level = resolve_effort(config.get("ai", {}), purpose)
+    except ValueError as exc:
+        raise AIRequestError("invalid_config", str(exc)) from None
+    mode, budget = resolve_thinking_options(config, purpose, default_mode="auto" if level else "off")
+    try:
+        return mode, budget, level, map_effort(get_ai_provider(config), model, mode, level)
+    except ValueError as exc:
+        record_effort(purpose, model, mode, level, None, status="unsupported")
+        raise AIRequestError("unsupported_effort", str(exc)) from None
+
+
+def _effort_failure(exc: Exception, response: object, effort: Effort) -> AIRequestError:
+    status = getattr(exc, "status_code", None) or getattr(response, "status_code", None)
+    detail = f"{exc} {_response_error_detail(response)}".lower()
+    if status in (400, 422) and any(key in detail for key in ("effort", "output_config", "thinking")):
+        return AIRequestError(
+            "unsupported_effort",
+            f"接口拒绝推理设置 {effort.parameter}={effort.value}，未降级重试。请更换强度或选择不指定。",
+            status,
+        )
+    return normalize_ai_error(exc, response)
 
 
 def _thinking_strategies(
@@ -554,7 +592,12 @@ def build_anthropic_client_kwargs(config: dict) -> dict:
         kwargs["default_headers"] = extra_headers
 
     if _ambient_proxy_vars():
-        kwargs["http_client"] = httpx.Client(trust_env=False)
+        # The SDK's transport can be httpx or httpx2 depending on its version.
+        try:
+            from anthropic import DefaultHttpxClient
+        except ImportError:
+            DefaultHttpxClient = httpx.Client
+        kwargs["http_client"] = DefaultHttpxClient(trust_env=False)
 
     return kwargs
 
@@ -612,6 +655,7 @@ def call_anthropic_text(
     ai_cfg = config.get("ai", {}) if isinstance(config, dict) else {}
     if get_ai_service(config) in {"codex_cli", "claude_cli"}:
         from bosshunter.ai.local_cli import call_local_text
+        _request_options(config, purpose, str(ai_cfg.get("model") or ""))
         return call_local_text(prompt, config, timeout=timeout)
     if get_ai_provider(config) == "openai_compatible":
         return call_openai_compatible_text(
@@ -631,9 +675,9 @@ def call_anthropic_text(
         return None
 
     model = resolve_anthropic_model(ai_cfg.get("model", "claude-sonnet-4-6"), config)
+    mode, budget, level, effort = _request_options(config, purpose, model)
     client = anthropic.Anthropic(**build_anthropic_client_kwargs(config))
-    mode, budget = resolve_thinking_options(config, purpose)
-    strategies = _thinking_strategies(mode, budget, max_tokens)
+    strategies = [(effort.overrides(), max_tokens)] if effort else _thinking_strategies(mode, budget, max_tokens)
     thinking_rejected = False
     compatibility_error: Exception | None = None
     output_truncated = False
@@ -651,11 +695,16 @@ def call_anthropic_text(
         try:
             response = client.messages.create(**request_kwargs)
         except Exception as exc:
+            if effort:
+                error = _effort_failure(exc, getattr(exc, "response", None), effort)
+                record_effort(purpose, model, mode, level, effort, status=error.kind)
+                raise error from None
             if _is_thinking_compatibility_error(exc):
                 thinking_rejected = True
                 compatibility_error = exc
                 continue
             raise normalize_ai_error(exc) from exc
+        record_effort(purpose, model, mode, level, effort, fallback=thinking_rejected)
         if getattr(response, "stop_reason", None) == "max_tokens":
             output_truncated = True
             continue
@@ -689,12 +738,12 @@ def call_openai_compatible_text(
     if (not api_key and not ai_uses_no_auth(config)) or not base_url:
         return None
 
-    mode, budget = resolve_thinking_options(config, purpose)
-    strategies = _openai_thinking_strategies(mode, budget, max_tokens)
+    mode, budget, level, effort = _request_options(config, purpose, model)
+    strategies = [(effort.overrides(), max_tokens)] if effort else _openai_thinking_strategies(mode, budget, max_tokens)
     request_timeout = _coerce_timeout(timeout if timeout is not None else ai_cfg.get("timeout_seconds", 60))
     thinking_cache_key = (base_url.rstrip("/"), model, _credential_fingerprint(api_key or ""))
     with _THINKING_REJECTED_CACHE_LOCK:
-        thinking_cached = mode == "auto" and thinking_cache_key in _THINKING_REJECTED_CACHE
+        thinking_cached = effort is None and mode == "auto" and thinking_cache_key in _THINKING_REJECTED_CACHE
     thinking_rejected = thinking_cached
     compatibility_error: Exception | None = None
     output_truncated = False
@@ -711,7 +760,7 @@ def call_openai_compatible_text(
             token_field: token_limit,
             **overrides,
         }
-        if token_field == "max_tokens":
+        if token_field == "max_tokens" and not effort:
             payload["temperature"] = 0.2
         try:
             response = httpx.post(
@@ -727,6 +776,10 @@ def call_openai_compatible_text(
             )
             response.raise_for_status()
         except Exception as exc:
+            if effort:
+                error = _effort_failure(exc, response, effort)
+                record_effort(purpose, model, mode, level, effort, status=error.kind)
+                raise error from None
             if _is_thinking_compatibility_error(exc, response):
                 if thinking_cached:
                     # The remembered fallback no longer works; probe again next time.
@@ -737,6 +790,8 @@ def call_openai_compatible_text(
                 compatibility_error = exc
                 continue
             raise normalize_ai_error(exc, response) from exc
+
+        record_effort(purpose, model, mode, level, effort, fallback=thinking_rejected)
 
         def accept_text(value: str) -> str:
             # Only a usable, complete response confirms that the fallback worked.
