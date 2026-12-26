@@ -10,7 +10,8 @@ interface SliderProps {
 }
 
 export function Slider({ value, onChange, min = 0, max = 100, step = 1, className }: SliderProps) {
-  const pct = ((value - min) / (max - min)) * 100
+  const span = max - min
+  const pct = span > 0 ? Math.min(100, Math.max(0, ((value - min) / span) * 100)) : 0
 
   return (
     <div className={cn('relative flex items-center', className)}>
