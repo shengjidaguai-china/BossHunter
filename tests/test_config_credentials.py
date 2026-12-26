@@ -6,6 +6,9 @@ from pathlib import Path
 
 import yaml
 from click.testing import CliRunner
+from unittest.mock import patch
+
+import bosshunter.config as config_module
 
 from bosshunter.config import (
     credentials_path_for,
@@ -87,6 +90,61 @@ class ConfigCredentialsTests(unittest.TestCase):
 
             self.assertFalse(private_path.exists())
             self.assertNotIn("api_key", load_config(config_path)["ai"])
+
+    def test_failed_public_write_rolls_back_new_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.yaml"
+            save_config(
+                {"ai": {"service": "custom", "provider": "openai_compatible",
+                        "base_url": "https://old.example/v1", "api_key": "old-key"}},
+                config_path,
+            )
+            original_write = config_module._write_yaml_atomic
+
+            def fail_public(path, data):
+                if Path(path) == config_path:
+                    raise OSError("disk full")
+                return original_write(path, data)
+
+            with patch.object(config_module, "_write_yaml_atomic", fail_public):
+                with self.assertRaises(OSError):
+                    save_config(
+                        {"ai": {"service": "custom", "provider": "openai_compatible",
+                                "base_url": "https://new.example/v1", "api_key": "new-key"}},
+                        config_path,
+                    )
+
+            loaded = load_config(config_path)
+            self.assertEqual(loaded["ai"]["base_url"], "https://old.example/v1")
+            self.assertEqual(loaded["ai"]["api_key"], "old-key")
+
+    def test_failed_credential_clear_rolls_back_public_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.yaml"
+            private_path = credentials_path_for(config_path)
+            save_config(
+                {"ai": {"service": "custom", "provider": "openai_compatible",
+                        "base_url": "https://old.example/v1", "api_key": "old-key"}},
+                config_path,
+            )
+            original_unlink = Path.unlink
+
+            def fail_private_unlink(path, missing_ok=False):
+                if Path(path) == private_path and not missing_ok:
+                    raise OSError("file locked")
+                return original_unlink(path, missing_ok=missing_ok)
+
+            with patch.object(Path, "unlink", fail_private_unlink):
+                with self.assertRaises(OSError):
+                    save_config(
+                        {"ai": {"service": "custom", "provider": "openai_compatible",
+                                "base_url": "https://new.example/v1"}},
+                        config_path,
+                    )
+
+            loaded = load_config(config_path)
+            self.assertEqual(loaded["ai"]["base_url"], "https://old.example/v1")
+            self.assertEqual(loaded["ai"]["api_key"], "old-key")
 
     def test_cli_startup_migrates_legacy_credentials_without_printing_them(self):
         original_cwd = Path.cwd()

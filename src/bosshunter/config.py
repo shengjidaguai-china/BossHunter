@@ -334,16 +334,25 @@ def save_config(config: dict[str, Any], config_path: Path | None = None) -> None
                     credentials[field] = value
 
         private_path = credentials_path_for(config_path)
-        if credentials:
-            _write_yaml_atomic(private_path, {"ai": credentials})
+        # The pair must move together: writing the new key first and then
+        # failing on config.yaml would pair it with the old endpoint (and
+        # vice versa when clearing). Snapshot both files and roll back on
+        # any failure so the previous consistent pair stays in place.
+        snapshots = _snapshot_files((config_path, private_path))
+        try:
+            if credentials:
+                _write_yaml_atomic(private_path, {"ai": credentials})
 
-        _write_yaml_atomic(config_path, public_config)
+            _write_yaml_atomic(config_path, public_config)
 
-        if not credentials:
-            try:
-                private_path.unlink()
-            except FileNotFoundError:
-                pass
+            if not credentials:
+                try:
+                    private_path.unlink()
+                except FileNotFoundError:
+                    pass
+        except BaseException:
+            _restore_files(snapshots)
+            raise
 
 
 def validate_config_send_windows(config: dict[str, Any]) -> None:
@@ -381,14 +390,19 @@ def migrate_legacy_credentials(config_path: Path | None = None) -> bool:
         else:
             private_ai.pop(field, None)
 
-    if private_ai:
-        _write_yaml_atomic(private_path, private_config)
-    _write_yaml_atomic(config_path, public_config)
-    if not private_ai:
-        try:
-            private_path.unlink()
-        except FileNotFoundError:
-            pass
+    snapshots = _snapshot_files((config_path, private_path))
+    try:
+        if private_ai:
+            _write_yaml_atomic(private_path, private_config)
+        _write_yaml_atomic(config_path, public_config)
+        if not private_ai:
+            try:
+                private_path.unlink()
+            except FileNotFoundError:
+                pass
+    except BaseException:
+        _restore_files(snapshots)
+        raise
     return True
 
 
@@ -404,22 +418,42 @@ def _load_yaml_mapping(path: Path) -> dict[str, Any]:
         return content if isinstance(content, dict) else {}
 
 
+def _snapshot_files(paths: tuple[Path, ...]) -> dict[Path, bytes | None]:
+    return {path: path.read_bytes() if path.exists() else None for path in paths}
+
+
+def _restore_files(snapshots: dict[Path, bytes | None]) -> None:
+    """Best-effort rollback; never mask the original save failure."""
+    for path, content in snapshots.items():
+        try:
+            if content is None:
+                path.unlink(missing_ok=True)
+            elif not path.exists() or path.read_bytes() != content:
+                _write_bytes_atomic(path, content)
+        except OSError:
+            pass
+
+
 def _write_yaml_atomic(path: Path, data: dict[str, Any]) -> None:
     """Atomically write a local YAML file with owner-only permissions."""
+    text = yaml.safe_dump(data, allow_unicode=True, default_flow_style=False, sort_keys=False)
+    _write_bytes_atomic(path, text.encode("utf-8"))
+
+
+def _write_bytes_atomic(path: Path, content: bytes) -> None:
     with _CONFIG_IO_LOCK:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary_path: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(
-                "w",
-                encoding="utf-8",
+                "wb",
                 dir=path.parent,
                 prefix=f".{path.name}.",
                 suffix=".tmp",
                 delete=False,
             ) as temporary:
                 temporary_path = Path(temporary.name)
-                yaml.safe_dump(data, temporary, allow_unicode=True, default_flow_style=False, sort_keys=False)
+                temporary.write(content)
                 temporary.flush()
                 os.fsync(temporary.fileno())
             os.chmod(temporary_path, 0o600)
