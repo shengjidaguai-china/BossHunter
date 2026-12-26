@@ -786,6 +786,8 @@ class BossCollector:
                 continue
             resolved_codes.add(city_code)
             saved_city = hooks.city_state(city)
+            if not isinstance(saved_city, dict):
+                saved_city = {}
             if saved_city.get("status") in TERMINAL_CITIES:
                 city_results[city] = saved_city
                 continue

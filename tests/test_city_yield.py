@@ -100,3 +100,45 @@ class CityYieldTests(TestCase):
         partial_tracker = CityYieldTracker({"enabled": True}, {"reason_code": "timing_gap"}, clock=self.clock)
         self.assertEqual(partial_tracker.state["next_check_ms"], 600000)
         self.assertEqual(partial_tracker.elapsed_ms(), 0)
+
+
+class MalformedRestoredStateTests(TestCase):
+    """Checkpoint JSON round-trips must not crash a resumed city tracker."""
+
+    def test_malformed_restored_fields_degrade_to_fresh_window(self):
+        clock = Clock()
+        malformed = [
+            {"active_elapsed_ms": "x"},
+            {"active_elapsed_ms": None},
+            {"active_elapsed_ms": float("inf"), "new_total": True},
+            {"window_events": "nope", "next_check_ms": 0},
+            {"window_events": [{"job_id": "a"}], "next_check_ms": 0},
+            {"window_events": [None, "x", 3], "next_check_ms": "soon"},
+            {"new_total": "x", "next_check_ms": -5},
+            {"reason_code": "timing_gap", "new_total": "x"},
+            "junk",
+            123,
+        ]
+        for restored in malformed:
+            with self.subTest(restored=restored):
+                tracker = CityYieldTracker(normalize_city_policy(), restored, clock=clock)
+                self.assertEqual(tracker.evaluate_due(), "continue")
+                self.assertEqual(tracker.with_insert("job", 0)["new_total"], 1)
+                self.assertEqual(tracker.state["next_check_ms"], 600000)
+
+    def test_valid_restored_state_is_preserved(self):
+        clock = Clock()
+        restored = {
+            "active_elapsed_ms": 570000,
+            "next_check_ms": 600000,
+            "new_total": 4,
+            "window_events": [
+                {"job_id": str(i), "active_elapsed_ms": 560000} for i in range(4)
+            ] + [{"job_id": "bad", "active_elapsed_ms": "x"}],
+        }
+        tracker = CityYieldTracker(normalize_city_policy(), restored, clock=clock)
+        self.assertEqual(tracker.elapsed_ms(), 570000)
+        self.assertEqual(tracker.state["new_total"], 4)
+        self.assertEqual(len(tracker.state["window_events"]), 4)
+        clock.value = 30
+        self.assertEqual(tracker.evaluate_due(), "low_yield")
