@@ -285,8 +285,16 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
     # Load the private file first so a not-yet-migrated config.yaml remains the
     # source of truth until startup moves its legacy credential fields.
     credentials = _load_yaml_mapping(credentials_path_for(config_path))
-    if credentials:
-        _deep_merge(cfg, credentials)
+    # The private file is a credential store, not a second config file: only
+    # the AI credential fields may take effect. Anything else found there
+    # (a stray base_url, throttle or safety override) must not silently
+    # redirect the stored key or relax platform limits.
+    credential_ai = credentials.get("ai") if isinstance(credentials.get("ai"), dict) else {}
+    stored_credentials = {
+        field: credential_ai[field] for field in AI_CREDENTIAL_FIELDS if field in credential_ai
+    }
+    if stored_credentials:
+        _deep_merge(cfg, {"ai": stored_credentials})
 
     user_cfg = _load_yaml_mapping(config_path)
     if user_cfg:

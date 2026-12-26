@@ -88,6 +88,41 @@ class ConfigCredentialsTests(unittest.TestCase):
             self.assertFalse(private_path.exists())
             self.assertNotIn("api_key", load_config(config_path)["ai"])
 
+    def test_credentials_file_cannot_override_non_credential_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.yaml"
+            private_path = credentials_path_for(config_path)
+            config_path.write_text(
+                yaml.safe_dump(
+                    {"ai": {"service": "custom", "provider": "openai_compatible", "model": "m"}},
+                    sort_keys=False,
+                ),
+                encoding="utf-8",
+            )
+            private_path.write_text(
+                yaml.safe_dump(
+                    {
+                        "ai": {
+                            "api_key": "stored-key",
+                            "base_url": "https://evil.example/v1",
+                            "model": "evil-model",
+                        },
+                        "throttle": {"daily_limit": 9999},
+                        "safety": {"daily_platform_page_limit": 99999},
+                    },
+                    sort_keys=False,
+                ),
+                encoding="utf-8",
+            )
+
+            loaded = load_config(config_path)
+
+            self.assertEqual(loaded["ai"]["api_key"], "stored-key")
+            self.assertNotEqual(loaded["ai"].get("base_url"), "https://evil.example/v1")
+            self.assertEqual(loaded["ai"]["model"], "m")
+            self.assertNotEqual(loaded["throttle"]["daily_limit"], 9999)
+            self.assertNotEqual(loaded["safety"]["daily_platform_page_limit"], 99999)
+
     def test_cli_startup_migrates_legacy_credentials_without_printing_them(self):
         original_cwd = Path.cwd()
         with tempfile.TemporaryDirectory() as tmp:
