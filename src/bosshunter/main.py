@@ -5,6 +5,7 @@ from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.markup import escape
 
 from bosshunter import __version__
 from bosshunter.config import load_config, migrate_legacy_credentials
@@ -138,8 +139,8 @@ def ai_status(ctx: click.Context) -> None:
         else:
             marker = "[red]✗[/red]"
             has_error = True
-        console.print(f"{marker} {check.get('message', 'AI 检测结果')}")
-        console.print(f"  [dim]{check.get('detail', '')}[/dim]")
+        console.print(f"{marker} {escape(str(check.get('message', 'AI 检测结果')))}")
+        console.print(f"  [dim]{escape(str(check.get('detail', '')))}[/dim]")
     if has_error:
         raise SystemExit(1)
 
@@ -155,7 +156,7 @@ def scrape(ctx: click.Context, keyword: str | None, limit: int | None) -> None:
     config = ctx.obj["config"]
     keywords = [keyword] if keyword else config["search"]["keywords"]
 
-    console.print(f"[bold]开始采集岗位...[/bold] 关键词: {keywords}")
+    console.print(f"[bold]开始采集岗位...[/bold] 关键词: {escape(str(keywords))}")
     count = scrape_jobs(config, keywords, limit)
     console.print(f"[green]✓[/green] 采集完成，共获取 {count} 个新岗位")
     _hint_web()
