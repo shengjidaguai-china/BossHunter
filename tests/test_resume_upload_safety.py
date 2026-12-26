@@ -16,6 +16,19 @@ def test_markdown_upload_keeps_valid_utf8_content():
     assert normalized == content
 
 
+def test_markdown_upload_strips_control_and_bidi_characters():
+    content = "# 张三\x1b[31m红色\x1b[0m\n- 熟悉\u202e倒置\u202c文本\x00\x07\n".encode("utf-8")
+    filename, normalized = prepare_resume_content("resume.md", content)
+
+    assert filename == "resume.md"
+    assert normalized.decode("utf-8") == "# 张三红色\n- 熟悉倒置文本\n"
+
+
+def test_markdown_upload_rejects_control_only_content():
+    with pytest.raises(ResumeUploadError, match="未识别到可用文字"):
+        prepare_resume_content("resume.md", "\x1b[31m\x00\u202e".encode("utf-8"))
+
+
 @pytest.mark.parametrize(
     ("raw_name", "expected"),
     [

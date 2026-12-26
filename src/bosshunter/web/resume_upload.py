@@ -64,11 +64,18 @@ def prepare_resume_content(filename: str, content: bytes) -> tuple[str, bytes]:
 			text = content.decode("utf-8")
 		except UnicodeDecodeError as exc:
 			raise ResumeUploadError("Markdown 文件必须使用 UTF-8 编码") from exc
-		return safe_name, sanitize_resume_text(text).encode("utf-8")
+		return safe_name, _cleaned_resume_bytes(text)
 
 	markdown = docx_to_markdown(content) if suffix == ".docx" else pdf_to_markdown(content)
 	output_name = f"{Path(safe_name).stem}.md"
-	return output_name, sanitize_resume_text(markdown).encode("utf-8")
+	return output_name, _cleaned_resume_bytes(markdown)
+
+
+def _cleaned_resume_bytes(text: str) -> bytes:
+	clean = sanitize_resume_text(text)
+	if not clean.strip():
+		raise ResumeUploadError("简历中未识别到可用文字")
+	return clean.encode("utf-8")
 
 
 def pdf_to_markdown(content: bytes) -> str:
