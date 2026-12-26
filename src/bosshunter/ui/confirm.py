@@ -10,6 +10,14 @@ from bosshunter.outsourcing import load_rules
 console = Console()
 
 
+def _ask(*args, **kwargs) -> str | None:
+    """Prompt.ask that returns None on EOF (stdin closed) or Ctrl+C."""
+    try:
+        return Prompt.ask(*args, **kwargs)
+    except (EOFError, KeyboardInterrupt):
+        return None
+
+
 def _outsourcing_badge(job: dict) -> str:
     """Return a Rich-styled outsourcing chip or empty string."""
     level = job.get("outsourcing_level") or "clean"
@@ -62,13 +70,13 @@ def show_confirmation(config: dict) -> bool:
     console.print()
 
     # Confirmation options
-    choice = Prompt.ask(
+    choice = _ask(
         "[bold]操作[/bold]",
         choices=["a", "s", "q"],
         default="s"
     )
 
-    if choice == "q":
+    if choice is None or choice == "q":
         console.print("[yellow]已取消[/yellow]")
         db.close()
         return False
@@ -89,9 +97,9 @@ def show_confirmation(config: dict) -> bool:
         console.print(f"  匹配分: {job['score']} | {job.get('score_reason', '')}")
         console.print(f"  招呼语: {job.get('greeting', '')}")
 
-        action = Prompt.ask("  ", choices=["y", "n", "e", "q"], default="y")
+        action = _ask("  ", choices=["y", "n", "e", "q"], default="y")
 
-        if action == "q":
+        if action is None or action == "q":
             break
         elif action == "y":
             update_job_status(db, job["id"], "approved")
@@ -99,7 +107,9 @@ def show_confirmation(config: dict) -> bool:
             approved_count += 1
         elif action == "e":
             # Edit greeting
-            new_greeting = Prompt.ask("  新招呼语")
+            new_greeting = _ask("  新招呼语")
+            if new_greeting is None:
+                break
             if new_greeting:
                 from bosshunter.db import update_job_greeting
                 update_job_greeting(db, job["id"], new_greeting)
