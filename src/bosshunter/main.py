@@ -84,6 +84,8 @@ def cli(ctx: click.Context, config_path: str | None) -> None:
     base_dir = _runtime_base_dir(path)
     if path is None and (base_dir / "config.yaml").exists():
         path = base_dir / "config.yaml"
+    if not base_dir.is_dir():
+        raise click.BadParameter(f"配置目录不存在：{base_dir}", param_hint="--config")
     ctx.obj["base_dir"] = base_dir
     os.chdir(base_dir)
     if path is not None:
