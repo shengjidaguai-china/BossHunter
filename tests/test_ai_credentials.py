@@ -667,6 +667,48 @@ class AnthropicCredentialTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.kind, "empty_response")
 
+    def test_openai_non_json_or_malformed_choices_raise_invalid_response(self):
+        config = {
+            "ai": {
+                "service": "deepseek",
+                "provider": "openai_compatible",
+                "model": "deepseek-chat",
+            }
+        }
+
+        def make_response(payload):
+            class Response:
+                status_code = 200
+
+                def raise_for_status(self):
+                    pass
+
+                def json(self):
+                    if isinstance(payload, Exception):
+                        raise payload
+                    return payload
+
+            return Response()
+
+        cases = [
+            ValueError("Expecting value: line 1 column 1 (char 0)"),  # HTML 200 page
+            ["not", "a", "dict"],
+            {"choices": {"0": {"message": {"content": "ok"}}}},
+            {"choices": "ok"},
+        ]
+        for payload in cases:
+            with (
+                self.subTest(payload=repr(payload)),
+                patch.dict("os.environ", {"DEEPSEEK_API_KEY": "deepseek-secret"}, clear=True),
+                patch(
+                    "bosshunter.ai.credentials.httpx.post",
+                    return_value=make_response(payload),
+                ),
+                self.assertRaises(credentials.AIRequestError) as raised,
+            ):
+                credentials.call_openai_compatible_text("prompt", config, 256)
+            self.assertEqual(raised.exception.kind, "invalid_response")
+
     def test_anthropic_thinking_only_response_raises_empty_response(self):
         class Client:
             def __init__(self, **kwargs):
