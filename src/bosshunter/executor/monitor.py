@@ -1,5 +1,6 @@
 """Monitor module - Watch for HR replies, auto-reply, and send resumes."""
 
+import math
 import time
 import json
 import re
@@ -72,6 +73,28 @@ def get_effective_monitor_interval_minutes(
     except (TypeError, ValueError):
         interval = 30.0
     return max(interval, 1.0) * get_boss_operation_interval_multiplier(config)
+
+
+def _follow_up_interval_hours(config: dict) -> float:
+    """Return a safe follow-up interval; malformed config falls back to 48h.
+
+    A raw value goes straight into ``timedelta(hours=...)``: quoted strings,
+    containers and None raise TypeError, inf/nan/huge ints raise
+    OverflowError/ValueError, and zero/negative values make every sent job
+    immediately stale. Numeric strings keep their value; the result is
+    capped at 720h (30 days, same bound as recontact).
+    """
+    follow_up_cfg = config.get("follow_up", {})
+    raw_value = follow_up_cfg.get("interval_hours", 48) if isinstance(follow_up_cfg, dict) else 48
+    if isinstance(raw_value, bool):
+        return 48.0
+    try:
+        hours = float(raw_value)
+    except (TypeError, ValueError, OverflowError):
+        return 48.0
+    if not math.isfinite(hours) or hours <= 0:
+        return 48.0
+    return min(hours, 720.0)
 
 
 # JS: Extract chat list with full message context
@@ -2143,7 +2166,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
         if today >= 5:  # Saturday=5, Sunday=6
             return 0
 
-    interval_hours = follow_up_cfg.get("interval_hours", 48)
+    interval_hours = _follow_up_interval_hours(config)
 
     db = get_db()
     sent_jobs = get_jobs_by_status(db, "sent")
@@ -2173,7 +2196,8 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
         db.close()
         return 0
 
-    console.print(f"\n[cyan]发现 {len(stale_jobs)} 个超过{interval_hours}小时无回复的对话，尝试跟进...[/cyan]")
+    interval_label = int(interval_hours) if interval_hours.is_integer() else interval_hours
+    console.print(f"\n[cyan]发现 {len(stale_jobs)} 个超过{interval_label}小时无回复的对话，尝试跟进...[/cyan]")
 
     count = 0
     for job in stale_jobs:
@@ -2221,8 +2245,9 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
 
 def _generate_follow_up(job: dict, config: dict) -> str | None:
     """Generate a short follow-up message via AI."""
-    interval_hours = config.get("follow_up", {}).get("interval_hours", 48)
-    prompt = f"""你是一位求职者，之前在BOSS直聘上给HR发了招呼消息，但{interval_hours}小时没收到回复。请生成一条简短的跟进消息。
+    interval_hours = _follow_up_interval_hours(config)
+    interval_label = int(interval_hours) if interval_hours.is_integer() else interval_hours
+    prompt = f"""你是一位求职者，之前在BOSS直聘上给HR发了招呼消息，但{interval_label}小时没收到回复。请生成一条简短的跟进消息。
 
 ## 岗位信息
 - 职位：{job.get('title', '')}
