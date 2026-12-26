@@ -14,7 +14,7 @@ _SOURCE_NOISE = (
 
 def clean_job_description(value: object) -> str:
     """Remove known page-source boilerplate without rewriting JD facts."""
-    text = str(value or "").replace("\u00a0", " ").strip()
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " ").strip()
     for pattern in _SOURCE_NOISE:
         text = pattern.sub("", text)
     text = re.sub(r"[ \t]+", " ", text)
