@@ -1,5 +1,6 @@
 """Pre-filter module - hard filtering before LLM evaluation."""
 
+import math
 import re
 
 from bosshunter.employment import internship_rejection
@@ -74,7 +75,7 @@ def salary_filter_result(salary: str, profile: dict) -> tuple[int, str]:
     if salary_min > 0 and job_salary_max < salary_min:
         return 0, f"薪资低于硬性要求: {_format_k(job_salary_max)}K < {_format_k(salary_min)}K"
 
-    salary_ceil_ratio = max(_as_number(profile.get("salary_ceil_ratio", 1.5)), 1.0)
+    salary_ceil_ratio = max(_as_number(profile.get("salary_ceil_ratio", 1.5), 1.5), 1.0)
     if salary_max > 0 and job_salary_min > salary_max * salary_ceil_ratio:
         return 0, (
             f"薪资远超期望上限: 报价下限 {_format_k(job_salary_min)}K > "
@@ -95,11 +96,14 @@ def _parse_salary_range_k(salary: str) -> tuple[float, float] | None:
     return parse_monthly_salary_k(salary)
 
 
-def _as_number(value: object) -> float:
+def _as_number(value: object, default: float = 0) -> float:
     try:
-        return float(value)
-    except (TypeError, ValueError):
-        return 0
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    # YAML 的 .nan/.inf 会解析成非有限 float：nan 让所有薪资比较为 False
+    # （硬过滤静默放行），inf 则把阈值顶到无穷。统一回退默认值。
+    return number if math.isfinite(number) else default
 
 
 def _as_bool(value: object) -> bool:
