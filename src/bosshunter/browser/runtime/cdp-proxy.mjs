@@ -194,10 +194,18 @@ function getWebSocketUrl(port, wsPath, wsUrl) {
   return null;
 }
 
-async function connect() {
-  if (ws && (ws.readyState === WS.OPEN || ws.readyState === 1)) return;
+function connect() {
+  if (ws && (ws.readyState === WS.OPEN || ws.readyState === 1)) return Promise.resolve();
   if (connectingPromise) return connectingPromise;
+  // Claim the in-flight slot synchronously, before discovery awaits anything:
+  // concurrent requests used to each discover Chrome and open their own
+  // WebSocket, and the loser's close/error handler then cleared the live
+  // connection's state and rejected its pending commands.
+  connectingPromise = connectOnce().finally(() => { connectingPromise = null; });
+  return connectingPromise;
+}
 
+async function connectOnce() {
   if (!chromePort) {
     const discovered = await discoverChromePort();
     if (!discovered) {
@@ -212,12 +220,11 @@ async function connect() {
 
   const wsUrl = getWebSocketUrl(chromePort, chromeWsPath, chromeWsUrl);
   if (!wsUrl) throw new Error('Chrome browser WebSocket URL not found. Check Chrome remote debugging permissions.');
-  connectingPromise = new Promise((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     ws = new WS(wsUrl);
 
     const onOpen = () => {
       cleanup();
-      connectingPromise = null;
       console.log(`[BossHunter Browser Runtime] Connected to Chrome port ${chromePort}`);
       // When Chrome only exposes the browser WebSocket there is no /json/version
       // to read the browser identity from, so ask CDP for what it would report.
@@ -237,7 +244,6 @@ async function connect() {
     };
     const onError = (event) => {
       cleanup();
-      connectingPromise = null;
       ws = null;
       chromePort = null;
       chromeWsPath = null;
@@ -301,8 +307,6 @@ async function connect() {
       ws.addEventListener('message', onMessage);
     }
   });
-
-  return connectingPromise;
 }
 
 function rejectPending(err) {
