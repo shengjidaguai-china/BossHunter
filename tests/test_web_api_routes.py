@@ -5092,6 +5092,37 @@ class WebApiRouteTests(unittest.TestCase):
             self.assertEqual(row["resume_review_status"], "ready")
             self.assertIsNotNone(row["resume_reviewed_at"])
 
+    def test_outreach_resume_save_rejects_non_string_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            server.set_base_dir(root)
+            db = get_db(root / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("job-md-type"))
+            finally:
+                db.close()
+
+            with patch("bosshunter.ai.resume.save_resume_draft") as save_draft:
+                save_draft.return_value = root / "job-md-type.png"
+                for markdown in ({"name": "张三"}, ["# 简历"], 123, True):
+                    status, _, body = self._request(
+                        "/api/jobs/job-md-type/outreach-resume",
+                        method="PUT",
+                        json_body={"markdown": markdown},
+                    )
+                    self.assertTrue(status.startswith("400"), body)
+                    self.assertIn("必须是字符串", body)
+                save_draft.assert_not_called()
+
+                status, _, body = self._request(
+                    "/api/jobs/job-md-type/outreach-resume",
+                    method="PUT",
+                    json_body={"markdown": "# 候选人\n"},
+                )
+                self.assertTrue(status.startswith("200"), body)
+                save_draft.assert_called_once()
+                self.assertEqual(save_draft.call_args.args[1], "# 候选人\n")
+
     def test_greeting_selection_during_send_cannot_change_sent_text(self):
         from bosshunter.executor.sender import send_greetings
 

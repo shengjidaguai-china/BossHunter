@@ -2578,7 +2578,10 @@ def api_job_outreach_resume(job_id):
 @app.route("/api/jobs/<job_id>/outreach-resume", method="PUT")
 def api_job_outreach_resume_save(job_id):
 	body = request.json or {}
-	markdown_text = str(body.get("markdown") or "")
+	markdown_value = body.get("markdown")
+	if markdown_value is not None and not isinstance(markdown_value, str):
+		return _json_response({"error": "图片简历内容必须是字符串"}, 400)
+	markdown_text = markdown_value or ""
 	if len(markdown_text) > 30000:
 		return _json_response({"error": "图片简历内容过长"}, 400)
 	source = "codex" if body.get("source") == "codex" else "human_edit"
