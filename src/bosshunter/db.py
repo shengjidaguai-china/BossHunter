@@ -491,6 +491,24 @@ def permanent_delete_jobs(
     return {"requested_count": len(ids), "affected_count": len(ids)}
 
 
+def _scalar_text(value: Any) -> str:
+    """Normalize a job text field: keep strings/numbers, drop containers.
+
+    Platform payloads occasionally drift into nested objects; binding a
+    dict/list crashes sqlite, and ``str()``-coercing one stores its repr.
+    Non-scalar values degrade to empty text instead.
+    """
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(value) if value == value and value not in (float("inf"), float("-inf")) else ""
+    return ""
+
+
 def insert_job_if_new(
     conn: sqlite3.Connection,
     job: dict[str, Any],
@@ -506,37 +524,40 @@ def insert_job_if_new(
     table consistent without forcing every caller to plumb a Rules
     instance.
     """
+    source_platform = _scalar_text(job.get("source_platform")) or "boss"
     values = {
-        "id": str(job.get("id") or ""),
-        "title": str(job.get("title") or ""),
-        "company": str(job.get("company") or ""),
-        "salary": job.get("salary", ""),
-        "city": job.get("city", ""),
-        "experience": job.get("experience", ""),
-        "education": job.get("education", ""),
+        "id": _scalar_text(job.get("id")),
+        "title": _scalar_text(job.get("title")),
+        "company": _scalar_text(job.get("company")),
+        "salary": _scalar_text(job.get("salary")),
+        "city": _scalar_text(job.get("city")),
+        "experience": _scalar_text(job.get("experience")),
+        "education": _scalar_text(job.get("education")),
         "recruitment_type": (
             job.get("recruitment_type")
-            if job.get("recruitment_type") in {"campus", "experienced"}
+            if job.get("recruitment_type") in ("campus", "experienced")
             else "unknown"
         ),
-        "jd": job.get("jd", ""),
-        "hr_name": job.get("hr_name", ""),
-        "hr_title": job.get("hr_title", ""),
-        "hr_active": job.get("hr_active", ""),
-        "company_size": job.get("company_size", ""),
-        "company_industry": job.get("company_industry", ""),
-        "url": job.get("url", ""),
-        "source_platform": str(job.get("source_platform") or "boss"),
-        "source_job_id": str(job.get("source_job_id") or "") or None,
-        "source_keyword": job.get("source_keyword", ""),
-        "source_city_code": job.get("source_city_code", ""),
+        "jd": _scalar_text(job.get("jd")),
+        "hr_name": _scalar_text(job.get("hr_name")),
+        "hr_title": _scalar_text(job.get("hr_title")),
+        "hr_active": _scalar_text(job.get("hr_active")),
+        "company_size": _scalar_text(job.get("company_size")),
+        "company_industry": _scalar_text(job.get("company_industry")),
+        "url": _scalar_text(job.get("url")),
+        "source_platform": source_platform,
+        "source_job_id": _scalar_text(job.get("source_job_id")) or None,
+        "source_keyword": _scalar_text(job.get("source_keyword")),
+        "source_city_code": _scalar_text(job.get("source_city_code")),
         "employment_source": (
             BOSS_INTERNSHIP_CARD
-            if str(job.get("source_platform") or "boss") == "boss"
+            if source_platform == "boss"
             and job.get("employment_source") == BOSS_INTERNSHIP_CARD
             else None
         ),
     }
+    if not values["id"]:
+        return False
     os_columns = compute_outsourcing_columns(values, rules or _default_outsourcing_rules())
     values.update({
         "outsourcing_level": os_columns["outsourcing_level"],
