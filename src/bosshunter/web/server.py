@@ -8,11 +8,14 @@ Serves:
 from bosshunter.employment import classify_employment, internship_rejection
 
 import json
+from contextlib import ExitStack
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 import math
 import mimetypes
 import random
+import socket
+import sys
 import time
 from copy import deepcopy
 from pathlib import Path
@@ -46,6 +49,7 @@ from bosshunter.config import (
 )
 from bosshunter.db import (
 	GREETING_ALLOWED_STATUSES,
+	MAX_JOB_IDS,
 	REJECT_ALLOWED_STATUSES,
 	JobDeletionConflictError,
 	JobManualSentConflictError,
@@ -78,6 +82,7 @@ from bosshunter.db import (
 	select_job_greeting,
 	soft_delete_jobs,
 	edit_job_greeting,
+	edit_jobs_greeting,
 	update_job_status,
 	update_jobs_manual_status,
 )
@@ -99,6 +104,7 @@ from bosshunter.job_filters import (
 	job_keyword_match_clause,
 	matching_blocked_company,
 	parse_monthly_salary_k,
+	matches_hr_activity, parse_hr_active_days, validate_hr_activity_config, validate_hr_activity_filter,
 )
 from bosshunter.job_export import InvalidJobSelectionError, export_jobs, export_row_count
 from bosshunter.scoring_run_store import (
@@ -110,6 +116,7 @@ from bosshunter.scoring_run_store import (
 )
 from bosshunter.scoring_selection import preview_scoring, select_scoring_jobs, validate_options
 from bosshunter.web.greeting_activity import GreetingActivityRegistry
+from bosshunter.executor.recontact import get_recontact_candidates, get_recontact_sent_today, recontact_hours, recontact_job_ids, resolve_recontact_greeting
 from bosshunter.web.preflight import check_ai_connection, collect_preflight_checks, error_messages
 from bosshunter.web.resume_info import (
 	build_resume_info_payload,
@@ -203,7 +210,13 @@ class ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
 	"""Handle Chrome preconnect sockets without blocking other requests."""
 
 	daemon_threads = True
-	allow_reuse_address = True
+	# Windows SO_REUSEADDR lets an older workbench share the port with a new one.
+	allow_reuse_address = sys.platform != "win32"
+
+	def server_bind(self):
+		if sys.platform == "win32":
+			self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+		super().server_bind()
 
 # Paths
 FRONTEND_DIR = Path(__file__).parent / "frontend" / "dist"
@@ -284,6 +297,7 @@ def _serialize_job(item, *, config=None):
 	record["employment_type"] = classify_employment(record)
 	record["employment_review"] = internship_rejection(record, config if config is not None else load_config(CONFIG_PATH))
 	record["greeting_activity"] = greeting_activity.get(str(record.get("id") or ""))
+	record["hr_active_days"] = parse_hr_active_days(record.get("hr_active"))
 	raw_issues = record.get("greeting_style_issues")
 	if isinstance(raw_issues, str):
 		try:
@@ -312,6 +326,8 @@ def _redact_config_for_response(config):
 	ai_cfg = redacted.get("ai")
 	if isinstance(ai_cfg, dict):
 		ai_cfg.pop("local_cli_grant", None)
+		ai_cfg.pop("extra_headers", None)
+		ai_cfg.pop("extra_headers_for", None)
 		ai_cfg["local_cli_authorized"] = local_ai_authorized(config)
 		key = ai_cfg.pop("api_key", None)
 		if key:
@@ -379,6 +395,18 @@ def _sanitize_config_for_write(data):
 		raise ValueError("请选择有效的 AI 认证方式；无需认证仅适用于 OpenAI 兼容接口。")
 	if ai_cfg.get("token_limit_field", "max_tokens") not in {"max_tokens", "max_completion_tokens"}:
 		raise ValueError("请选择有效的输出 Token 参数。")
+
+	# These are local YAML settings. Never trust browser drafts to rebind them.
+	keep_routing = (
+		service == existing_ai.get("service")
+		and ai_cfg["provider"] == existing_ai.get("provider")
+		and str(ai_cfg.get("base_url") or "").strip().rstrip("/")
+		== str(existing_ai.get("base_url") or "").strip().rstrip("/")
+	)
+	for field in ("extra_headers", "extra_headers_for"):
+		ai_cfg.pop(field, None)
+		if keep_routing and field in existing_ai:
+			ai_cfg[field] = deepcopy(existing_ai[field])
 
 	clear_credentials = bool(ai_cfg.pop("clear_credentials", False)) or (
 		service != existing_ai.get("service") or ai_cfg["provider"] != existing_ai.get("provider")
@@ -1147,6 +1175,35 @@ def _execute_greet(task: WorkbenchTask, config: dict) -> None:
 			raise RuntimeError(f"招呼语生成已安全暂停：{pause_reason}")
 
 
+def _execute_recontact(task: WorkbenchTask, config: dict) -> None:
+	from bosshunter.executor.recontact import send_recontacts
+	from bosshunter.throttle import SendWindowChecker
+
+	if _stop_for_active_platform_lock(task):
+		return
+	runtime = dict(config)
+	runtime["_workbench_stop_event"] = task.stop_requested
+	runtime["_workbench_log"] = lambda text: _log(task, text)
+	runtime["_workbench_greeting_activity"] = greeting_activity.claim
+	_log(task, f"开始再次投递：{len(runtime.get('_recontact_job_ids', []))} 个岗位，发送前逐一核对 HR 回复")
+	report = send_recontacts(runtime, db_path=DATA_DIR / "bosshunter.db")
+	task.metrics.update({f"recontact_{key}": value for key, value in report.items() if isinstance(value, int)})
+	_log(task, f"再次投递结果：成功 {report['sent']}，HR 已回复跳过 {report['skipped_hr']}，下架跳过 {report.get('skipped_closed', 0)}，状态变化跳过 {report['skipped_changed']}，无法核验 {report['unverified']}，失败 {report['failed']}，待下次处理 {report['deferred']}")
+	if report.get("stop_reason"):
+		task.stop_reason = str(report["stop_reason"])
+		labels = {
+			"daily_limit": "今日发送额度已用完",
+			"outside_window": "当前不在发送时间窗口，" + SendWindowChecker(config.get("throttle", {}).get("send_windows", [])).next_window_info(),
+			"day_off": "今日随机休息", "stopped": "用户已停止",
+			"send_unconfirmed": "发送结果无法确认，请手动检查对话",
+			"consecutive_page_failures": "连续页面访问失败，已安全暂停；请检查 BOSS 登录状态及原岗位能否继续沟通",
+			"captcha": "BOSS 要求安全验证，请手动完成后再继续",
+			"rate_limit": "BOSS 提示操作频繁，已暂停，请稍后再试",
+			"blocked": "BOSS 账号或请求受限，已停止，请手动检查",
+		}
+		_log(task, f"再次投递已暂停：{labels.get(task.stop_reason, task.stop_reason)}")
+
+
 task_runner._executors.update({
 	"full": _execute_full,
 	"collect": _execute_collect,
@@ -1155,6 +1212,7 @@ task_runner._executors.update({
 	"greet": _execute_greet,
 	"monitor": _execute_monitor,
 	"deliver": _execute_deliver,
+	"recontact": _execute_recontact,
 })
 
 
@@ -1191,7 +1249,10 @@ def api_stats():
 
 @app.route("/api/activity")
 def api_activity():
-	days = int(request.params.get("days", 7))
+	try:
+		days = _integer_param("days", 7, minimum=1, maximum=90)
+	except ValueError as exc:
+		return _json_response({"error": str(exc)}, 400)
 	db = _get_web_db()
 	try:
 		data = get_daily_activity(db, days)
@@ -1281,6 +1342,7 @@ def _query_values(name: str) -> list[str]:
 @app.route("/api/jobs/search")
 def api_job_search():
 	try:
+		activity_filter = validate_hr_activity_filter(request.params.get("hr_active_within", "").strip())
 		minimum_score = _optional_float_param("min_score", maximum=100)
 		salary_min = _optional_float_param("salary_min")
 		salary_max = _optional_float_param("salary_max")
@@ -1398,6 +1460,7 @@ def api_job_search():
 					continue
 				filtered_rows.append(row)
 			rows = filtered_rows
+		rows = [row for row in rows if matches_hr_activity(row.get("hr_active"), activity_filter)]
 		total = len(rows)
 		return _json_response({
 			"items": [_serialize_job(row, config=config) for row in rows[offset:offset + limit]],
@@ -1413,7 +1476,10 @@ def api_job_search():
 
 @app.route("/api/top-companies")
 def api_top_companies():
-	limit = int(request.params.get("limit", 5))
+	try:
+		limit = _integer_param("limit", 5, minimum=1, maximum=200)
+	except ValueError as exc:
+		return _json_response({"error": str(exc)}, 400)
 	db = _get_web_db()
 	try:
 		data = get_top_companies(db, limit)
@@ -1424,7 +1490,10 @@ def api_top_companies():
 
 @app.route("/api/history")
 def api_history():
-	limit = int(request.params.get("limit", 15))
+	try:
+		limit = _integer_param("limit", 15, minimum=1, maximum=200)
+	except ValueError as exc:
+		return _json_response({"error": str(exc)}, 400)
 	include_unresolved = request.params.get("include_unresolved", "").lower() in ("1", "true", "yes")
 	include_monitor_conversations = request.params.get("include_monitor_conversations", "").lower() in ("1", "true", "yes")
 	db = _get_web_db()
@@ -1567,13 +1636,14 @@ def api_workbench():
 		threshold = config.get("scoring", {}).get("threshold", 60)
 		daily_limit = int(config.get("throttle", {}).get("daily_limit", 30) or 30)
 		today_sent_row = db.execute(
-			"SELECT COUNT(*) AS cnt FROM history WHERE action='sent' AND date(created_at)=date('now')"
+			"SELECT COUNT(*) AS cnt FROM history WHERE action IN ('sent','follow_up_sent') AND date(created_at)=date('now')"
 		).fetchone()
 		today_sent = int(today_sent_row["cnt"] if today_sent_row else 0)
 		status = task_runner.status()
 		return _json_response({
 			"funnel": get_funnel_stats(db),
 			"funnel_today": get_funnel_stats(db, today=True),
+			"recontact_default_greeting": str(config.get("profile", {}).get("fixed_greeting") or "").strip(),
 			"pending_confirmation": [
 				_serialize_job(job) for job in get_jobs_pending_confirmation(db)
 				if int(job.get("score") or 0) >= threshold
@@ -2164,6 +2234,60 @@ def api_workbench_deliver():
 		return _json_response({"error": str(e)}, 500)
 
 
+@app.route("/api/workbench/recontact")
+def api_recontact_candidates():
+	try:
+		hours = recontact_hours(request.query.get("min_hours", "48"))
+		default_greeting = str(load_config(CONFIG_PATH).get("profile", {}).get("fixed_greeting") or "").strip()
+		db = _get_web_db()
+		try:
+			items = get_recontact_candidates(db, hours)
+			sent_today = get_recontact_sent_today(db)
+		finally:
+			db.close()
+		return _json_response({
+			"items": [_serialize_job(item) for item in items[:MAX_JOB_IDS]], "total": len(items), "min_hours": hours,
+			"sent_today": [_serialize_job(item) for item in sent_today[:MAX_JOB_IDS]],
+			"sent_today_total": len(sent_today), "day_timezone": "Asia/Shanghai",
+			"default_greeting": default_greeting,
+		})
+	except ValueError as exc:
+		return _json_response({"error": str(exc)}, 400)
+
+
+@app.route("/api/workbench/recontact", method="POST")
+def api_start_recontact():
+	try:
+		body = request.json or {}
+		if not isinstance(body, dict) or body.get("confirmed") is not True:
+			return _json_response({"error": "再次投递需要明确确认 confirmed=true"}, 400)
+		ids = recontact_job_ids(body.get("job_ids"))
+		hours = recontact_hours(body.get("min_hours", 48))
+		greeting = body.get("greeting", "")
+		if not isinstance(greeting, str) or len(greeting.strip()) > 300:
+			return _json_response({"error": "招呼语必须是 300 字以内的文本"}, 400)
+		with job_mutation_lock:
+			db = _get_web_db()
+			try:
+				eligible = {str(job["id"]) for job in get_recontact_candidates(db, hours, ids)}
+			finally:
+				db.close()
+			invalid = [job_id for job_id in ids if job_id not in eligible]
+			if invalid:
+				return _json_response({"error": "部分岗位当日已投递、已有 HR 回复、尚未到再次投递间隔或当前不能联系，请刷新列表", "invalid_ids": invalid}, 409)
+			greeting = resolve_recontact_greeting(load_config(CONFIG_PATH), greeting)
+			task = task_runner.start("recontact", _task_config({
+				"_recontact_job_ids": ids,
+				"_recontact_min_hours": hours,
+				"_recontact_greeting": greeting.strip(),
+			}))
+		return _json_response(task)
+	except ValueError as exc:
+		return _json_response({"error": str(exc)}, 400)
+	except TaskAlreadyRunningError as exc:
+		return _json_response({"error": str(exc)}, 409)
+
+
 @app.route("/api/workbench/reject", method="POST")
 def api_workbench_reject():
 	try:
@@ -2307,6 +2431,49 @@ def api_job_update_greeting(job_id):
 			finally:
 				db.close()
 		return _json_response({"success": True, "greeting": greeting})
+	except Exception as e:
+		return _json_response({"error": str(e)}, 500)
+
+
+@app.route("/api/workbench/greetings/bulk-edit", method="POST")
+def api_bulk_edit_greetings():
+	"""Apply one greeting to several already-reviewed, unsent jobs."""
+	try:
+		body = request.json or {}
+		if not isinstance(body, dict):
+			return _json_response({"error": "请求体必须是对象"}, 400)
+		raw_job_ids = body.get("job_ids")
+		if not isinstance(raw_job_ids, list) or any(not isinstance(job_id, str) for job_id in raw_job_ids):
+			return _json_response({"error": "岗位 ID 必须是字符串数组"}, 400)
+		job_ids: list[str] = []
+		for raw_job_id in raw_job_ids:
+			job_id = raw_job_id.strip()
+			if job_id and job_id not in job_ids:
+				job_ids.append(job_id)
+		if not job_ids:
+			return _json_response({"error": "岗位 ID 不能为空"}, 400)
+		if len(job_ids) > MAX_JOB_IDS:
+			return _json_response({"error": f"一次最多处理 {MAX_JOB_IDS} 个岗位"}, 400)
+		greeting = str(body.get("greeting") or "").strip()
+		if not greeting:
+			return _json_response({"error": "招呼语不能为空"}, 400)
+		if len(greeting) > 300:
+			return _json_response({"error": "招呼语不能超过300字"}, 400)
+		if body.get("confirmed") is not True:
+			return _json_response({"error": "批量保存招呼语需要 confirmed=true"}, 400)
+
+		with job_mutation_lock, ExitStack() as claims:
+			for job_id in job_ids:
+				if not claims.enter_context(greeting_activity.claim(job_id, "editing")):
+					return _greeting_edit_blocked_response(job_id)
+			db = _get_web_db()
+			try:
+				updated_ids = edit_jobs_greeting(db, job_ids, greeting)
+			finally:
+				db.close()
+		return _json_response({"success": True, "updated_count": len(updated_ids)})
+	except ValueError as exc:
+		return _json_response({"error": str(exc)}, 409)
 	except Exception as e:
 		return _json_response({"error": str(e)}, 500)
 
@@ -2742,6 +2909,15 @@ def api_config_post():
 		if profile.get("salary_min", 0) > profile.get("salary_max", 0) and profile.get("salary_max", 0) > 0:
 			return _json_response({"error": "salary_min must be <= salary_max"}, 400)
 
+		try:
+			days = profile.get("hr_active_max_days", 0)
+			unchanged = (
+				type(days) is int and days > 365
+				and load_config(CONFIG_PATH)["profile"].get("hr_active_max_days") == days
+			)
+			validate_hr_activity_config(profile, stored=unchanged)
+		except ValueError as exc:
+			return _json_response({"error": str(exc)}, 400)
 		from bosshunter.ai.greeter import greeting_config_error
 		if error := greeting_config_error(data):
 			return _json_response({"error": error}, 400)
@@ -3621,7 +3797,7 @@ def _serve_static(filename: str, root: Path):
 	"""
 	file_path = (root / filename).resolve()
 	resolved_root = root.resolve()
-	if str(file_path).startswith(str(resolved_root)):
+	if file_path.is_relative_to(resolved_root):
 		try:
 			data = file_path.read_bytes()
 		except OSError:

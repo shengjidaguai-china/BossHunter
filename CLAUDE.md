@@ -20,7 +20,7 @@
 >
 > 我可以帮你自动完成整个求职流程：
 >
-> 搜索岗位 → AI 评分筛选 → 生成个性化招呼语 → 人工确认 → 自动发送 → 监听HR回复 → 投递定制简历
+> 搜索岗位 → AI 评分筛选 → 人工确认 → 生成个性化招呼语 → 低频发送 → 监听HR回复 → 生成定制简历（手动发送）
 >
 > 所有投递都需要你确认后才会发送，不会偷跑。
 >
@@ -97,8 +97,8 @@ bosshunter ai-status        # 安全检测 AI API 连接（不显示 Key）
 bosshunter run              # 一键执行完整流程
 bosshunter scrape -k "关键词"  # 采集岗位
 bosshunter score            # AI 评分
+bosshunter confirm          # 人工确认（approved 后才生成招呼语）
 bosshunter greet            # 生成招呼语
-bosshunter confirm          # 人工确认
 bosshunter send             # 发送
 bosshunter monitor          # 监听 HR 回复
 bosshunter status --full    # 查看状态
