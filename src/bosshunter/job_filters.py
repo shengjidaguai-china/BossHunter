@@ -39,6 +39,46 @@ def city_match_clause(cities: list[str]) -> tuple[str, list[str]]:
     return f"({' OR '.join(clauses)})", params
 
 
+HR_ACTIVITY_FILTERS = {"", "1d", "3d", "7d", "30d", "unknown"}
+
+
+def validate_hr_activity_config(profile: dict, *, stored: bool = False) -> None:
+    days = profile.get("hr_active_max_days", 0)
+    if type(days) is not int or days < 0 or (days > 365 and not stored):
+        raise ValueError("hr_active_max_days 必须是 0-365 的整数（0 表示不限）")
+    if not isinstance(profile.get("hr_active_keep_unknown", True), bool):
+        raise ValueError("hr_active_keep_unknown 必须是布尔值")  # noqa: TRY004 - config errors use ValueError
+
+
+def hr_activity_filter_reason(value: str | None, profile: dict) -> str | None:
+    """Return a collection rejection reason; unknown activity is kept by default."""
+    validate_hr_activity_config(profile, stored=True)
+    limit = profile.get("hr_active_max_days", 0)
+    if not limit:
+        return None
+    days = parse_hr_active_days(value)
+    if days is None:
+        return None if profile.get("hr_active_keep_unknown", True) else "HR 活跃度未知"
+    if days > limit:
+        return f"HR 活跃时间不在近 {limit} 天内：{value}"
+    return None
+
+
+def validate_hr_activity_filter(value: str) -> str:
+    if value not in HR_ACTIVITY_FILTERS:
+        raise ValueError("hr_active_within 参数无效")
+    return value
+
+
+def matches_hr_activity(value: str | None, activity_filter: str) -> bool:
+    if not activity_filter:
+        return True
+    days = parse_hr_active_days(value)
+    if activity_filter == "unknown":
+        return days is None
+    return days is not None and days <= int(activity_filter[:-1])
+
+
 def matching_deal_breaker(text: str, deal_breakers: list[str]) -> str | None:
     """Return the first deal-breaker keyword found in text."""
     text_lower = text.lower()
@@ -60,15 +100,24 @@ def matching_blocked_company(company: str, blocked_companies: list[str]) -> str 
 
 
 _HR_ACTIVE_NOISE = ("来自boss直聘", "boss直聘", "kanzhun", "直聘", "boss", "来自")
-_HR_ACTIVE_DAY_PATTERNS = (
-    (re.compile(r"(\d+)\s*日内"), 1),
-    (re.compile(r"(\d+)\s*周内"), 7),
-    (re.compile(r"(\d+)\s*月内"), 30),
-    (re.compile(r"(\d+)\s*年内"), 365),
+_HR_ACTIVE_DURATION_RE = re.compile(
+    r"(?:近|最近)?([0-9]{1,4}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])"
+    r"(分钟|小时|日|天|周|个?月|年)(?:内|前)?活跃"
 )
+_CN_DIGITS = {char: value for value, char in enumerate("零一二三四五六七八九")}
+_CN_DIGITS["两"] = 2
 
 
-def parse_hr_active_days(value: str) -> int | None:
+def _activity_amount(token: str) -> int:
+    if token.isdecimal():
+        return int(token)
+    tens, separator, ones = token.partition("十")
+    if not separator:
+        return _CN_DIGITS[token]
+    return _CN_DIGITS.get(tens, 1) * 10 + _CN_DIGITS.get(ones, 0)
+
+
+def parse_hr_active_days(value: str | None) -> float | None:
     """Parse BOSS 招聘者活跃度文案为“最多多少天前活跃”，无法识别时返回 None。
 
     BOSS 详情页会把渠道水印插进文案（如「刚刚kanzhun活跃」「2直聘月内活跃」），
@@ -77,15 +126,20 @@ def parse_hr_active_days(value: str) -> int | None:
     text = str(value or "").strip().lower()
     for noise in _HR_ACTIVE_NOISE:
         text = text.replace(noise, "")
-    text = text.replace(" ", "")
-    if not text:
+    text = re.sub(r"\s+", "", text)
+    if not text or "未活跃" in text or "不活跃" in text or text.startswith("非"):
         return None
-    if "刚刚" in text or "今日" in text:
+    if text in {"在线", "当前在线", "今天活跃"} or "刚刚" in text or "今日" in text:
         return 0
-    for pattern, unit_days in _HR_ACTIVE_DAY_PATTERNS:
-        match = pattern.search(text)
-        if match:
-            return int(match.group(1)) * unit_days
+    if text in {"昨日活跃", "昨天活跃"}:
+        return 2
+    match = _HR_ACTIVE_DURATION_RE.fullmatch(text)
+    if match:
+        token, unit = match.groups()
+        amount = _activity_amount(token)
+        if unit in {"分钟", "小时"}:
+            return amount / (1440 if unit == "分钟" else 24)
+        return amount * {"天": 1, "日": 1, "周": 7, "月": 30, "个月": 30, "年": 365}[unit]
     if "本周" in text:
         return 7
     if "本月" in text:
