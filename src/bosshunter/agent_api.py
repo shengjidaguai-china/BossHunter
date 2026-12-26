@@ -23,6 +23,37 @@ _ALLOWED_FIELDS = frozenset(
 )
 _MAX_AGENT_EVALUATIONS = 10
 _GREETING_URL_PATTERN = re.compile(r"(?i)(?:https?://|www\.|[a-z0-9-]+\.[a-z]{2,})(?:/[^\s]*)?")
+# Bare IPv4 hosts have no alphabetic TLD, so the pattern above misses them.
+_GREETING_IPV4_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_@.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}"
+    r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![0-9]|\.[0-9])"
+    r"(?::\d{1,5})?(?:/[^\s]*)?"
+)
+_ZERO_WIDTH_CHARS = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad"))
+# Full-width spellings (ｅｘａｍｐｌｅ．ｃｏｍ) fold to ASCII. Deliberately
+# not NFKC: that also rewrites Chinese punctuation (，。) into ASCII, which
+# would break the URL boundary the patterns rely on.
+_FULLWIDTH_CHARS = {
+    **{0xFF21 + i: chr(0x41 + i) for i in range(26)},
+    **{0xFF41 + i: chr(0x61 + i) for i in range(26)},
+    **{0xFF10 + i: chr(0x30 + i) for i in range(10)},
+    **{ord(k): v for k, v in {"．": ".", "／": "/", "：": ":", "－": "-", "＿": "_",
+                               "～": "~", "？": "?", "＃": "#", "＠": "@", "․": "."}.items()},
+}
+# "example。com" uses the ideographic full stop as a dot. Only convert it
+# before a well-known TLD so prose like "熟悉Vue。React也熟练" stays prose.
+_IDEOGRAPHIC_DOT_PATTERN = re.compile(
+    r"(?i)(?<=[a-z0-9-])。(?=(?:com|cn|net|org|io|co|me|dev|app|xyz|top|site|"
+    r"online|info|biz|cc|tv|ai|tech|blog|shop|store|club|vip|pro|work|life|"
+    r"world|today|edu|gov|hk|tw|jp|kr|uk|de|fr|us|ca|au|in|sg)(?![a-z]))"
+)
+
+
+def _normalize_url_candidate_text(text: str) -> str:
+    """Fold full-width/zero-width spellings so URL detection cannot be dodged."""
+    normalized = text.translate(_FULLWIDTH_CHARS)
+    normalized = normalized.translate(_ZERO_WIDTH_CHARS)
+    return _IDEOGRAPHIC_DOT_PATTERN.sub(".", normalized)
 
 
 class AgentRequestError(ValueError):
@@ -80,7 +111,8 @@ def _validated_agent_greeting(value: Any) -> str:
     greeting = " ".join(value.split())
     if not 20 <= len(greeting) <= 150:
         raise AgentRequestError("greeting 必须在 20-150 字之间")
-    if _GREETING_URL_PATTERN.search(greeting):
+    candidate_text = _normalize_url_candidate_text(greeting)
+    if _GREETING_URL_PATTERN.search(candidate_text) or _GREETING_IPV4_PATTERN.search(candidate_text):
         raise AgentRequestError("greeting 不能包含网址；请由用户在确认时自行补充")
     return greeting
 
