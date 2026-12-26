@@ -12,9 +12,24 @@ from bosshunter.collection.text import clean_job_description
 PlatformId = Literal["boss", "zhilian", "51job", "liepin", "yupao"]
 
 
+# Negated recruitment markers, e.g. 谢绝应届生 / 不接受毕业生 / 应届生勿投 / 非校招.
+# Shared with the BOSS detail-page JS in platforms/boss.py so the two
+# classifiers cannot drift; keep it valid in both Python and JS RegExp.
+NEGATED_RECRUITMENT_MARKER_PATTERN = (
+    r"(?<!不)(?:谢绝|拒绝|不接受|不招收|不招|不收|不面向|不考虑|不欢迎|暂不招|暂不接受|非|无)"
+    r"\s*(?:任何|各类|一切)?\s*"
+    r"(?:校园招聘|校招|应届毕业生|应届生|应届|毕业生|管培生|社会招聘|社招)"
+    r"|(?:校园招聘|校招|应届毕业生|应届生|应届|毕业生|管培生|社会招聘|社招)"
+    r"\s*(?:勿投递|勿投|勿扰|请勿投递|请勿投|不要投递|不要投|不予考虑|谢绝投递|谢绝)"
+)
+_NEGATED_RECRUITMENT_MARKER_RE = re.compile(NEGATED_RECRUITMENT_MARKER_PATTERN)
+
+
 def classify_recruitment_type(title: str = "", experience: str = "", jd: str = "") -> str:
     """Classify explicit campus/social recruitment signals conservatively."""
     text = " ".join(str(value or "") for value in (title, experience, jd))
+    # Drop negated markers first: 谢绝应届生，需3年经验 is not a campus job.
+    text = _NEGATED_RECRUITMENT_MARKER_RE.sub("", text)
     if any(marker in text for marker in ("校招", "校园招聘", "应届", "毕业生", "管培生")):
         return "campus"
     if any(marker in text for marker in ("社招", "社会招聘")):

@@ -24,7 +24,12 @@ from bosshunter.browser import close_tab, evaluate, navigate, new_tab, scroll, w
 from bosshunter.cities import get_city_code
 from bosshunter.collection.city_yield import CityYieldTracker, TERMINAL_CITIES, normalize_city_policy
 from bosshunter.collection.base import CollectionError, CollectorHooks
-from bosshunter.collection.models import JobCandidate, PlatformCollectionRequest, PlatformCollectionResult
+from bosshunter.collection.models import (
+    NEGATED_RECRUITMENT_MARKER_PATTERN,
+    JobCandidate,
+    PlatformCollectionRequest,
+    PlatformCollectionResult,
+)
 from bosshunter.collection.platforms.boss_font import (
     JS_COLLECT_FONT_SOURCES,
     build_boss_digit_map,
@@ -353,7 +358,8 @@ JS_EXTRACT_DETAIL = """
     const tagTexts = Array.from(tagItems).map(t => t.textContent.trim());
     info.experience = tagTexts[0] || '';
     info.education = tagTexts[1] || '';
-    const pageText = [info.title, info.experience, document.querySelector('.job-sec-text')?.textContent || ''].join(' ');
+    const pageText = [info.title, info.experience, document.querySelector('.job-sec-text')?.textContent || ''].join(' ')
+        .replace(new RegExp('__NEGATED_RECRUITMENT_MARKER_PATTERN__', 'g'), '');
     info.recruitment_type = /校招|校园招聘|应届|毕业生|管培生/.test(pageText)
         ? 'campus'
         : (/社招|社会招聘/.test(pageText) ? 'experienced' : 'unknown');
@@ -399,7 +405,12 @@ JS_EXTRACT_DETAIL = """
     info.url = window.location.pathname;
     return JSON.stringify(info);
 })()
-""".replace("__HR_ACTIVE_PATTERN__", HR_ACTIVE_PATTERN)
+""".replace("__HR_ACTIVE_PATTERN__", HR_ACTIVE_PATTERN).replace(
+    # The pattern sits inside a JS string literal, so backslashes must be
+    # doubled for the RegExp constructor to see them.
+    "__NEGATED_RECRUITMENT_MARKER_PATTERN__",
+    NEGATED_RECRUITMENT_MARKER_PATTERN.replace("\\", "\\\\"),
+)
 
 JS_DETECT_COLLECTION_RISK = """
 (() => {

@@ -25,6 +25,19 @@ class ClassifyRecruitmentTypeTests(unittest.TestCase):
     def test_unknown_when_no_signal(self):
         self.assertEqual(classify_recruitment_type(title="Python工程师"), "unknown")
 
+    def test_negated_campus_markers_are_not_campus(self):
+        self.assertEqual(classify_recruitment_type(jd="谢绝应届生，需3年经验"), "experienced")
+        self.assertEqual(classify_recruitment_type(jd="不接受毕业生"), "unknown")
+        self.assertEqual(classify_recruitment_type(jd="本岗位不招应届生"), "unknown")
+        self.assertEqual(classify_recruitment_type(title="非应届勿投"), "unknown")
+        self.assertEqual(classify_recruitment_type(jd="应届生勿投"), "unknown")
+        self.assertEqual(classify_recruitment_type(title="社招，谢绝应届"), "experienced")
+
+    def test_negation_does_not_hide_positive_campus_signal(self):
+        self.assertEqual(classify_recruitment_type(jd="不接受应届生，但管培生计划另行招聘"), "campus")
+        self.assertEqual(classify_recruitment_type(jd="谢绝社招，应届生专场"), "campus")
+        self.assertEqual(classify_recruitment_type(jd="欢迎应届生投递"), "campus")
+
 
 class JobCandidateStorageIdTests(unittest.TestCase):
     def test_boss_uses_raw_source_id(self):
