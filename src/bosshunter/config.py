@@ -443,6 +443,37 @@ def _write_yaml_atomic(path: Path, data: dict[str, Any]) -> None:
                     pass
 
 
+def _profile_bool(value: Any, *, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"false", "off", "no", "0"}:
+            return False
+        if normalized in {"true", "on", "yes", "1"}:
+            return True
+    return default
+
+
+def _normalize_profile_bool_fields(config: dict[str, Any]) -> None:
+    """Parse quoted YAML booleans in profile switches before any consumer.
+
+    Hand-written ``allow_internship: "false"`` otherwise stays a truthy
+    string: collectors using ``bool()`` let internship jobs through while
+    the strict ``is True`` checks block them, and ``"true"`` is blocked by
+    the strict checks despite the user's intent.  Normalize every profile
+    field whose default is a bool so all consumers see a real bool.
+    """
+    profile = config.get("profile")
+    if not isinstance(profile, dict):
+        return
+    for key, default in DEFAULTS["profile"].items():
+        if isinstance(default, bool) and key in profile:
+            profile[key] = _profile_bool(profile[key], default=default)
+
+
 def _normalize_internship_salary_filter(config: dict[str, Any]) -> None:
     """Daily internship pay must not be rejected as an unparsed monthly salary."""
     profile = config.get("profile")
@@ -456,6 +487,7 @@ def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
         if isinstance(defaults, dict) and not isinstance(config.get(section), dict):
             config[section] = _deep_copy_dict(defaults)
 
+    _normalize_profile_bool_fields(config)
     _normalize_internship_salary_filter(config)
     _normalize_legacy_send_windows(config)
     return remove_retired_collection_settings(config)
