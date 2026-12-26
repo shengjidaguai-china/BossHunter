@@ -69,6 +69,44 @@ URL_PATTERN = re.compile(
     r")"
 )
 
+# Bare IPv4 hosts have no alphabetic TLD, so URL_PATTERN misses them.
+_IPV4_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_@.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}"
+    r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![0-9]|\.[0-9])"
+    r"(?::\d{1,5})?(?:/[^\s<>()\[\]{}\"'，。！？；、：（）【】《》“”‘’「」『』`]*)?"
+)
+_ZERO_WIDTH_CHARS = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad"))
+# Full-width spellings (ｅｘａｍｐｌｅ．ｃｏｍ) fold to ASCII. Deliberately
+# not NFKC: that also rewrites Chinese punctuation (，。) into ASCII, which
+# would break the URL boundary the patterns rely on.
+_FULLWIDTH_CHARS = {
+    **{0xFF21 + i: chr(0x41 + i) for i in range(26)},
+    **{0xFF41 + i: chr(0x61 + i) for i in range(26)},
+    **{0xFF10 + i: chr(0x30 + i) for i in range(10)},
+    **{ord(k): v for k, v in {"．": ".", "／": "/", "：": ":", "－": "-", "＿": "_",
+                               "～": "~", "？": "?", "＃": "#", "＠": "@", "․": "."}.items()},
+}
+# "example。com" uses the ideographic full stop as a dot. Only convert it
+# before a well-known TLD so prose like "熟悉Vue。React也熟练" stays prose.
+_IDEOGRAPHIC_DOT_PATTERN = re.compile(
+    r"(?i)(?<=[a-z0-9-])。(?=(?:com|cn|net|org|io|co|me|dev|app|xyz|top|site|"
+    r"online|info|biz|cc|tv|ai|tech|blog|shop|store|club|vip|pro|work|life|"
+    r"world|today|edu|gov|hk|tw|jp|kr|uk|de|fr|us|ca|au|in|sg)(?![a-z]))"
+)
+
+
+def _normalize_url_candidate_text(text: str) -> str:
+    """Fold full-width/zero-width spellings so URL detection cannot be dodged.
+
+    Full-width letters/dots/slashes (ｅｘａｍｐｌｅ．ｃｏｍ) fold to
+    ASCII; zero-width characters glued to a dot (example\\u200b.com) are
+    dropped. Applied to both trusted sources and generated greetings, so a
+    user-provided URL written either way still matches itself.
+    """
+    normalized = str(text or "").translate(_FULLWIDTH_CHARS)
+    normalized = normalized.translate(_ZERO_WIDTH_CHARS)
+    return _IDEOGRAPHIC_DOT_PATTERN.sub(".", normalized)
+
 REVIEW_PROMPT = """请评估以下{platform}招呼语的质量。
 
 ## 岗位
@@ -196,9 +234,10 @@ def _normalize_url(value: str) -> str:
 
 
 def _extract_urls(text: str) -> set[str]:
+    candidate_text = _normalize_url_candidate_text(text)
     return {
         normalized
-        for match in URL_PATTERN.findall(str(text or ""))
+        for match in URL_PATTERN.findall(candidate_text) + _IPV4_PATTERN.findall(candidate_text)
         if (normalized := _normalize_url(match))
     }
 
@@ -209,7 +248,7 @@ def _trusted_greeting_urls(resume_text: str, config: dict) -> set[str]:
     profile = config.get("profile", {})
     portfolio_url = str(profile.get("portfolio_url", "") or "").strip()
     if portfolio_url:
-        trusted_urls.add(_normalize_url(portfolio_url))
+        trusted_urls.add(_normalize_url(_normalize_url_candidate_text(portfolio_url)))
     # These are also user-supplied factual sources included in GREETING_PROMPT.
     # A portfolio link in preferences/highlights is no less trusted than the
     # same link in the separate portfolio field. Never trust URLs from the JD.
