@@ -450,12 +450,56 @@ def _normalize_internship_salary_filter(config: dict[str, Any]) -> None:
         profile["filter_unparsed_salary"] = False
 
 
+def _normalize_throttle_browser_bool_fields(config: dict[str, Any]) -> None:
+    """Parse throttle/browser boolean switches written as quoted strings.
+
+    Hand-edited YAML such as ``browse_before_greet: "false"`` or
+    ``auto_start_proxy: "off"`` otherwise reaches truthiness checks as a
+    non-empty string, so the switch the user meant to turn off stays on
+    (pre-send browsing, proxy auto-start, port guard).  Fields whose
+    default is a bool are parsed uniformly: bools pass through, 0/1 and
+    ``false/off/no/0`` / ``true/on/yes/1`` strings (case/space
+    insensitive) resolve to real bools, anything else falls back to the
+    field default.
+    """
+    for section in ("throttle", "browser"):
+        values = config.get(section)
+        defaults = DEFAULTS.get(section)
+        if not isinstance(values, dict) or not isinstance(defaults, dict):
+            continue
+        for key, default in defaults.items():
+            if not isinstance(default, bool) or key not in values:
+                continue
+            value = values[key]
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, (int, float)) and value in (0, 1):
+                values[key] = bool(value)
+            elif isinstance(value, str) and value.strip().lower() in {
+                "false",
+                "off",
+                "no",
+                "0",
+            }:
+                values[key] = False
+            elif isinstance(value, str) and value.strip().lower() in {
+                "true",
+                "on",
+                "yes",
+                "1",
+            }:
+                values[key] = True
+            else:
+                values[key] = default
+
+
 def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
     """Replace malformed sections and discard retired collection-count settings."""
     for section, defaults in DEFAULTS.items():
         if isinstance(defaults, dict) and not isinstance(config.get(section), dict):
             config[section] = _deep_copy_dict(defaults)
 
+    _normalize_throttle_browser_bool_fields(config)
     _normalize_internship_salary_filter(config)
     _normalize_legacy_send_windows(config)
     return remove_retired_collection_settings(config)
