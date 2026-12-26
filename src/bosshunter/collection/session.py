@@ -24,6 +24,37 @@ QUOTA_REASONS = {"daily_search_page_limit", "daily_detail_page_limit", "daily_pl
 ROUND_REASONS = {"search_exhausted", "no_new_jobs", "search_page_not_advanced", "repeated_search_page", "low_yield", "no_jobs_for_search"}
 
 
+def _keyword_start_value(value, keyword_count: int) -> int | None:
+    if type(value) is int:
+        candidate = value
+    elif isinstance(value, float) and value.is_integer():
+        candidate = int(value)
+    elif isinstance(value, str) and value.strip().isdigit() and len(value.strip()) <= 10:
+        candidate = int(value.strip())
+    else:
+        return None
+    return candidate if 0 <= candidate < keyword_count else None
+
+
+def _clean_keyword_start(value, keyword_count: int) -> dict:
+    """Drop malformed persisted cursors so a resumed session restarts those cities.
+
+    Session state is durable JSON that can be hand-edited or written by an older
+    version; the orchestrator rightly rejects non-integer/out-of-range cursors,
+    so without cleaning here one bad entry fails the whole resumed session.
+    """
+    if not isinstance(value, dict) or keyword_count <= 0:
+        return {}
+    cleaned = {}
+    for city, raw in value.items():
+        if not isinstance(city, str) or not city.strip():
+            continue
+        parsed = _keyword_start_value(raw, keyword_count)
+        if parsed is not None:
+            cleaned[city.strip()] = parsed
+    return cleaned
+
+
 def normalize_session_options(value) -> dict:
     if not isinstance(value, dict) or set(value) - (set(SESSION_DEFAULTS) | {"end_at"}):
         raise ValueError("持续采集参数无效")
@@ -210,6 +241,10 @@ class CollectionSession:
                               "rate_limit_retries": 0, "keyword_start": {}, "continue_version": 0}
                 create_session(self.db_path, self.id, options, self.state)
             self.settings = options["continuous_collection"]
+            boss_options = options.get("platforms", {}).get("boss", {}) if isinstance(options.get("platforms"), dict) else {}
+            keywords = boss_options.get("keywords") if isinstance(boss_options, dict) else None
+            keyword_count = len(keywords) if isinstance(keywords, (list, tuple)) else 0
+            self.state["keyword_start"] = _clean_keyword_start(self.state.get("keyword_start"), keyword_count)
             self.deadline = datetime.fromisoformat(self.state["deadline_at"])
             self.monotonic_deadline = self.clock() + max(0, (self.deadline - self.now()).total_seconds())
             self.phase_clock = self.clock()
@@ -263,8 +298,10 @@ class CollectionSession:
                         break
                     if reason in ROUND_REASONS and boss.get("status") in {"completed", "completed_with_shortage"}:
                         for city, state in boss.get("city_results", {}).items():
-                            if "next_keyword_index" in state:
-                                self.state["keyword_start"][city] = state["next_keyword_index"]
+                            if isinstance(state, dict) and "next_keyword_index" in state and isinstance(city, str) and city.strip():
+                                parsed = _keyword_start_value(state["next_keyword_index"], keyword_count)
+                                if parsed is not None:
+                                    self.state["keyword_start"][city.strip()] = parsed
                         self.state["run_id"] = None
                         self.state["zero_rounds"] = 0 if result.get("collected_job_ids") else self.state["zero_rounds"] + 1
                         zero = self.state["zero_rounds"]
