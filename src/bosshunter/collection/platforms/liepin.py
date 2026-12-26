@@ -88,12 +88,40 @@ CITY_SNAPSHOT_FALLBACK = (
 )
 
 
+def _clean_city_entries(raw: Any) -> list[dict[str, str]]:
+    """Keep only entries whose name/code are usable scalars.
+
+    A hand-edited or corrupted snapshot must not crash city lookup
+    (non-mapping elements) or leak a repr into the search URL
+    (non-scalar name/code).
+    """
+    cities: list[dict[str, str]] = []
+    if not isinstance(raw, list):
+        return cities
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        code = item.get("code")
+        if isinstance(code, bool):
+            continue
+        if isinstance(code, int):
+            code = str(code)
+        if not isinstance(name, str) or not isinstance(code, str):
+            continue
+        name = name.strip()
+        code = code.strip()
+        if name and code:
+            cities.append({"name": name, "code": code})
+    return cities
+
+
 def load_liepin_city_snapshot() -> dict[str, Any]:
     try:
         payload = json.loads(CITY_SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (OSError, json.JSONDecodeError, TypeError, RecursionError):
         payload = {}
-    cities = payload.get("cities") if isinstance(payload, dict) and isinstance(payload.get("cities"), list) else []
+    cities = _clean_city_entries(payload.get("cities")) if isinstance(payload, dict) else []
     if not cities:
         cities = [dict(item) for item in CITY_SNAPSHOT_FALLBACK]
     return {
@@ -108,8 +136,12 @@ def load_liepin_city_snapshot() -> dict[str, Any]:
 def get_liepin_city_code(city: str) -> str | None:
     normalized = str(city or "").strip().removesuffix("市")
     for item in load_liepin_city_snapshot()["cities"]:
-        if str(item.get("name", "")).removesuffix("市") == normalized:
-            return item.get("code")
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        code = item.get("code")
+        if isinstance(name, str) and isinstance(code, str) and name.removesuffix("市") == normalized:
+            return code
     return None
 
 
@@ -214,7 +246,7 @@ def _payload(raw: Any) -> dict[str, Any]:
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             return {}
     return raw if isinstance(raw, dict) else {}
 
