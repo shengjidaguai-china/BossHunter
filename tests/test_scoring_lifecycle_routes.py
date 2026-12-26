@@ -217,3 +217,24 @@ def test_worker_return_without_checkpoint_is_recoverable(runtime, monkeypatch):
 	run = get_scoring_run(path, "early-return")
 	assert run["status"] == "paused"
 	assert run["remaining_job_ids"] == ["remaining"]
+
+
+def test_resume_start_failure_returns_run_to_paused(runtime, monkeypatch):
+	from bosshunter.scoring_run_store import create_scoring_run, update_scoring_run
+
+	path, runner, _ai = runtime
+	seed_jobs(path, 1)
+	create_scoring_run(path, run_id="resume-fails", options={}, job_ids=["0"])
+	update_scoring_run(path, "resume-fails", status="paused")
+
+	def broken_start(*args, **kwargs):
+		raise RuntimeError("worker failed to start")
+
+	monkeypatch.setattr(runner, "start", broken_start)
+	status, _result = request("/api/scoring/runs/resume-fails/resume", {})
+
+	assert status == 500
+	run = get_scoring_run(path, "resume-fails")
+	assert run["status"] == "paused"
+	assert run["remaining_job_ids"] == ["0"]
+	assert "worker failed to start" in run["error"]
