@@ -3684,8 +3684,9 @@ def api_resume_upload():
 		if not upload:
 			return _json_response({"error": "No file uploaded"}, 400)
 
-		# Validate size (10MB max)
-		content = upload.file.read()
+		# Validate size (10MB max); bounded read so an oversized upload is
+		# never fully loaded into memory before the size check.
+		content = upload.file.read(10 * 1024 * 1024 + 1)
 		if len(content) > 10 * 1024 * 1024:
 			return _json_response({"error": "文件大小超过 10MB 限制"}, 400)
 
