@@ -163,3 +163,32 @@ class SalaryFilterResultTests(unittest.TestCase):
             self.assertEqual(score, 0, f"{salary}: {reason}")
             self.assertIn("无法解析", reason)
             self.assertNotIn("薪资低于硬性要求", reason)
+
+    def test_nonfinite_salary_thresholds_fall_back_to_no_threshold(self):
+        from bosshunter.ai.prefilter import salary_filter_result
+
+        # YAML .nan/.inf 解析成非有限 float：nan 让比较全为 False 静默放行，
+        # inf 把下限顶到无穷拦截一切。回退默认 0（未设置阈值）。
+        for bad in (float("nan"), float("inf"), float("-inf"), "nan", "inf"):
+            self.assertEqual(
+                salary_filter_result("3-5K", {"salary_min": bad}),
+                (100, "预筛通过"),
+                f"salary_min={bad!r}",
+            )
+            self.assertEqual(
+                salary_filter_result("100-120K", {"salary_max": bad}),
+                (100, "预筛通过"),
+                f"salary_max={bad!r}",
+            )
+
+    def test_nonfinite_ceil_ratio_falls_back_to_default(self):
+        from bosshunter.ai.prefilter import salary_filter_result
+
+        # ratio 为 nan/inf 时上限比较恒为 False，远超上限的岗位被放行；
+        # 回退默认 1.5 后 100K > 20K × 1.5 应拦截。
+        for bad in (float("nan"), float("inf"), "nan", "inf"):
+            score, reason = salary_filter_result(
+                "100-120K", {"salary_max": 20, "salary_ceil_ratio": bad}
+            )
+            self.assertEqual(score, 0, f"salary_ceil_ratio={bad!r}: {reason}")
+            self.assertIn("薪资远超期望上限", reason)
