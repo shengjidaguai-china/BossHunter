@@ -39,6 +39,10 @@ const reasonLabels: Record<string, string> = {
   service_restarted: '服务重启，等待恢复', restart_retry_exhausted: '重启恢复次数已用完',
   retry_exhausted: '自动恢复次数已用完', clock_unreliable: '系统时间发生变化',
   session_error: '会话运行失败', list_load_unconfirmed: '列表尚未可靠加载',
+  no_valid_city: '没有可用的有效城市', list_parse_failed: '列表页面解析失败',
+  internship_filter_not_applied: '实习筛选未生效', callback_stopped: '回调请求停止',
+  cdp_empty_shell: '页面返回空壳，未加载内容', no_jobs_extracted: '未能提取到岗位',
+  incomplete_search: '本轮搜索未完整结束',
 }
 
 export function CollectionSessionsPanel() {
