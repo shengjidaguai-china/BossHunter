@@ -18,6 +18,24 @@ def create_session(db_path: Path, session_id: str, options: dict, state: dict) -
         conn.close()
 
 
+def _decode_options(raw) -> dict:
+    """Stored options are hand-editable; malformed JSON must not crash readers.
+
+    Anything that is not a JSON object degrades to ``{}`` so the session list
+    and startup recovery survive, and resume validation can fail the session
+    cleanly instead of leaving a zombie ``running`` row.
+    """
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return {}
+    if not isinstance(value, dict):
+        return {}
+    if "continuous_collection" in value and not isinstance(value["continuous_collection"], dict):
+        value = {**value, "continuous_collection": {}}
+    return value
+
+
 def get_session(db_path: Path, session_id: str) -> dict | None:
     conn = get_db(db_path)
     try:
@@ -25,7 +43,7 @@ def get_session(db_path: Path, session_id: str) -> dict | None:
         if row is None:
             return None
         result = dict(row)
-        result["options"] = json.loads(result.pop("options_json"))
+        result["options"] = _decode_options(result.pop("options_json"))
         result["state"] = json.loads(result.pop("state_json"))
         children = conn.execute("SELECT id, collected_job_ids_json, platform_states_json, boss_checkpoint_json FROM collection_runs WHERE session_id = ? ORDER BY session_round", (session_id,)).fetchall()
         result["collected_job_ids"] = list(dict.fromkeys(job_id for child in children for job_id in json.loads(child["collected_job_ids_json"])))

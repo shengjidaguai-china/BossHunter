@@ -52,6 +52,36 @@ def normalize_session_options(value) -> dict:
     return result
 
 
+def _clean_resumed_options(options) -> dict | None:
+    """Re-validate stored session options before resuming; None means invalid.
+
+    Creation validates strictly, but the stored JSON can be hand-edited or
+    written by an older version. Without re-validation, malformed settings
+    (string durations, ``enabled: "false"``, missing platforms) crash the
+    resume path before its try block and leave a zombie ``running`` session
+    that crashes again on every restart.
+    """
+    from bosshunter.collection.orchestrator import validate_collection_options
+
+    if not isinstance(options, dict):
+        return None
+    boss = options.get("platforms", {}).get("boss") if isinstance(options.get("platforms"), dict) else None
+    if isinstance(boss, dict):
+        # _clean_strings would str()-coerce non-scalars into repr searches.
+        for key in ("keywords", "cities"):
+            values = boss.get(key)
+            if isinstance(values, list) and any(not isinstance(value, str) for value in values):
+                return None
+    try:
+        normalized = validate_collection_options(deepcopy(options))
+    except (ValueError, TypeError, AttributeError, KeyError, OverflowError, RecursionError):
+        return None
+    settings = normalized.get("continuous_collection") or {}
+    if settings.get("enabled") is not True or normalized["platform_order"] != ["boss"]:
+        return None
+    return normalized
+
+
 class SessionSignal:
     def __init__(self, session):
         self.session = session
@@ -195,8 +225,18 @@ class CollectionSession:
                 saved = get_session(self.db_path, self.id)
                 if not saved or saved["status"] != "running":
                     raise ValueError("持续采集会话已结束或不存在")
-                options = saved["options"]
                 self.state = claim_session(self.db_path, self.id, self.owner)
+                options = _clean_resumed_options(saved["options"])
+                if options is None:
+                    # Fail the session cleanly instead of crashing before the
+                    # try block and leaving a zombie running row.
+                    self.settings = {**SESSION_DEFAULTS, "enabled": True}
+                    self.deadline = self.now()
+                    self.monotonic_deadline = self.clock()
+                    self.phase_clock = self.clock()
+                    self.state["status"] = "failed"
+                    self.phase("finished", "invalid_session_options")
+                    return get_session(self.db_path, self.id)
             else:
                 options = normalize_collection_options(self.config, raw_options)
                 settings = options.get("continuous_collection", {})
