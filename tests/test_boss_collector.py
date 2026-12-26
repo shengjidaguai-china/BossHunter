@@ -751,6 +751,10 @@ class BossEdgeCaseTests(TestCase):
         self.assertEqual(_positive_int(0, 60), 1)
         self.assertEqual(_positive_int(-5, 60), 1)
         self.assertEqual(_positive_int(10, 60), 10)
+        # YAML .inf/.nan are legal float literals in hand-edited config.
+        self.assertEqual(_positive_int(float("inf"), 60), 60)
+        self.assertEqual(_positive_int(float("-inf"), 60), 60)
+        self.assertEqual(_positive_int(float("nan"), 60), 60)
 
     def test_bounded_float_invalid_returns_default(self):
         from bosshunter.collection.platforms.boss import _bounded_float
@@ -759,6 +763,11 @@ class BossEdgeCaseTests(TestCase):
         self.assertEqual(_bounded_float(0.5, 1.5, 1.0, 5.0), 1.0)
         self.assertEqual(_bounded_float(10.0, 1.5, 1.0, 5.0), 5.0)
         self.assertEqual(_bounded_float(2.0, 1.5, 1.0, 5.0), 2.0)
+        # NaN must fall back to the default, not slip through min/max and
+        # silently disable the collection delay multiplier.
+        self.assertEqual(_bounded_float(float("nan"), 1.5, 1.0, 5.0), 1.5)
+        self.assertEqual(_bounded_float(float("inf"), 1.5, 1.0, 5.0), 5.0)
+        self.assertEqual(_bounded_float(float("-inf"), 1.5, 1.0, 5.0), 1.0)
 
     def test_list_candidate_non_dict_returns_none(self):
         self.assertIsNone(BossCollector._list_candidate("not dict", "北京", "101010100", "AI"))
