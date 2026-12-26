@@ -375,6 +375,32 @@ def _payload(raw: Any) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def _scalar_text(value: Any) -> str:
+    """API 字段归一化为文本：只接受字符串与数字（不含 bool）。
+
+    平台 API 的字段类型可能漂移成嵌套对象/列表（如 company 为
+    ``{"name": ...}``、salary 为 ``{"min": ..., "max": ...}``），
+    直接 ``str()`` 会把 Python repr 当公司名/薪资入库。这类非标量
+    一律降级为空字符串，由调用方走别名字段回退或必填校验。
+    """
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        return str(value)
+    return ""
+
+
+def _first_scalar_text(item: dict, *keys: str) -> str:
+    """按别名顺序取第一个非空标量文本，畸形主字段不堵住回退。"""
+    for key in keys:
+        text = _scalar_text(item.get(key))
+        if text:
+            return text
+    return ""
+
+
 def _analyze_api_response(http_status: int, content_type: str, body: str) -> dict:
     """分析智联 API 原始返回，输出 {ok, level, signal, note, jobs, total}。
 
@@ -1064,37 +1090,17 @@ class ZhilianCollector:
         """
         if not isinstance(item, dict):
             return None
-        job_id = str(
-            item.get("number") or item.get("jobId") or item.get("positionId") or ""
-        ).strip()
-        title = str(
-            item.get("jobName") or item.get("positionName") or item.get("name") or ""
-        ).strip()
+        job_id = _first_scalar_text(item, "number", "jobId", "positionId")
+        title = _first_scalar_text(item, "jobName", "positionName", "name")
         if not job_id or not title:
             return None
-        company = str(
-            item.get("companyName") or item.get("company")
-            or item.get("fullCompanyName") or ""
-        ).strip()
-        salary = str(
-            item.get("salary") or item.get("salaryStr")
-            or item.get("jobSalary") or ""
-        ).strip()
-        city_str = str(
-            item.get("cityName") or item.get("workCity")
-            or item.get("city") or city
-        ).strip()
-        jd = str(
-            item.get("jobDesc") or item.get("positionDesc")
-            or item.get("jobDescribe") or ""
-        ).strip()
-        experience = str(
-            item.get("workingExp") or item.get("workYear") or ""
-        ).strip()
-        education = str(
-            item.get("education") or item.get("degree") or ""
-        ).strip()
-        url_str = str(item.get("url") or item.get("positionURL") or "").strip()
+        company = _first_scalar_text(item, "companyName", "company", "fullCompanyName")
+        salary = _first_scalar_text(item, "salary", "salaryStr", "jobSalary")
+        city_str = _first_scalar_text(item, "cityName", "workCity", "city") or city
+        jd = _first_scalar_text(item, "jobDesc", "positionDesc", "jobDescribe")
+        experience = _first_scalar_text(item, "workingExp", "workYear")
+        education = _first_scalar_text(item, "education", "degree")
+        url_str = _first_scalar_text(item, "url", "positionURL")
         if not url_str:
             url_str = _detail_url("", job_id)
         return JobCandidate(

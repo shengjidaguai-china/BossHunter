@@ -998,6 +998,43 @@ class ZhilianItemToCandidateTests(TestCase):
         self.assertIsNone(ZhilianCollector._item_to_candidate("not_a_dict", "北京", "530", "AI"))
         self.assertIsNone(ZhilianCollector._item_to_candidate(None, "北京", "530", "AI"))
 
+    def test_non_scalar_fields_not_stored_as_repr(self):
+        item = _api_item(
+            companyName={"name": "嵌套公司"},
+            company="备用公司",
+            salary={"min": 10, "max": 20},
+            cityName=["北京"],
+            jobDesc=["负责开发"],
+            workingExp={"years": 3},
+            education=["本科"],
+            url={"href": "https://www.zhaopin.com/jobdetail/CC123.htm"},
+        )
+        cand = ZhilianCollector._item_to_candidate(item, "北京", "530", "AI")
+        self.assertIsNotNone(cand)
+        self.assertEqual(cand.company, "备用公司")
+        self.assertEqual(cand.salary, "")
+        self.assertEqual(cand.city, "北京")
+        self.assertEqual(cand.jd, "")
+        self.assertEqual(cand.experience, "")
+        self.assertEqual(cand.education, "")
+        self.assertIn("CC123", cand.url)
+        self.assertNotIn("{", cand.company + cand.salary + cand.url)
+
+    def test_non_scalar_id_or_title_returns_none(self):
+        self.assertIsNone(ZhilianCollector._item_to_candidate(
+            _api_item(number={"id": 123}), "北京", "530", "AI"))
+        self.assertIsNone(ZhilianCollector._item_to_candidate(
+            _api_item(jobName=["AI 工程师"]), "北京", "530", "AI"))
+        self.assertIsNone(ZhilianCollector._item_to_candidate(
+            _api_item(number=True), "北京", "530", "AI"))
+
+    def test_numeric_id_and_salary_kept(self):
+        cand = ZhilianCollector._item_to_candidate(
+            _api_item(number=12345, salary=15000), "北京", "530", "AI")
+        self.assertIsNotNone(cand)
+        self.assertEqual(cand.source_job_id, "12345")
+        self.assertEqual(cand.salary, "15000")
+
 
 class ZhilianApiFetchEnabledTests(TestCase):
     """_api_fetch_enabled 配置开关测试。"""
