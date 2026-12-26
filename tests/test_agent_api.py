@@ -1,4 +1,7 @@
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from bosshunter.agent_api import AgentRequestError, agent_preferences, apply_preferences
 from bosshunter.config import load_config
@@ -37,6 +40,22 @@ class AgentPreferencesTests(unittest.TestCase):
 
         self.assertNotIn("ai", preferences)
         self.assertNotIn("private-key-must-not-be-exposed", str(preferences))
+
+    def test_agent_resume_context_reads_only_the_returned_prefix(self):
+        from bosshunter.web import server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            resume = Path(tmp) / "resume.md"
+            # Invalid UTF-8 past the returned prefix: a whole-file read
+            # would fail outright instead of returning the truncated text.
+            resume.write_bytes(b"a" * 30005 + b"\xff")
+            config = {"profile": {"resume_path": str(resume)}}
+            with patch.object(Path, "read_text", side_effect=AssertionError("whole-file read")):
+                context = server._agent_resume_context(config, True)
+
+        self.assertTrue(context["included"])
+        self.assertTrue(context["truncated"])
+        self.assertEqual(context["content"], "a" * 30000)
 
     def test_credentials_and_delivery_settings_are_rejected(self):
         for patch in (
