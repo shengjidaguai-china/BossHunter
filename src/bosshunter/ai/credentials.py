@@ -499,7 +499,11 @@ def list_ai_models(config: dict) -> list[str]:
     params = {"limit": 1000} if anthropic else {}
     models: set[str] = set()
     cursors: set[str] = set()
-    while True:
+    # Bound pagination: a misbehaving gateway that always returns has_more
+    # with a fresh cursor would otherwise loop (and request) forever. At
+    # limit=1000 per page, 20 pages is far beyond any real model list.
+    max_pages = 20
+    for _page in range(max_pages):
         try:
             result = httpx.get(endpoint, headers=headers, params=params, timeout=15, trust_env=False, follow_redirects=False)
             # Some compatible services expose /v1/models at an unversioned base.
@@ -527,6 +531,7 @@ def list_ai_models(config: dict) -> list[str]:
             raise AIRequestError("invalid_response", "模型列表分页信息无效，可手动填写模型 ID")
         cursors.add(cursor)
         params["after_id"] = cursor
+    raise AIRequestError("invalid_response", "模型列表分页过多，可手动填写模型 ID")
 
 
 def build_anthropic_client_kwargs(config: dict) -> dict:
