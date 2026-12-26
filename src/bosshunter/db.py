@@ -1543,7 +1543,36 @@ def set_platform_safety_lock(
 
 
 def get_active_platform_safety_lock(conn: sqlite3.Connection) -> dict[str, str] | None:
-    """Return the active safety lock, clearing it after its cooldown expires."""
+    """Return the active safety lock, clearing it after its cooldown expires.
+
+    The expired-row cleanup is conditional on the exact ``locked_until``
+    that was read: another process may install a fresh lock between the
+    read and the delete, and an unconditional delete would silently clear
+    that new lock (fail-open). When the conditional delete removes
+    nothing, re-read and report whatever lock is current.
+    """
+    for _ in range(3):
+        row = conn.execute(
+            "SELECT reason, locked_until FROM platform_safety_state WHERE id = 1"
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            locked_until = datetime.fromisoformat(str(row["locked_until"]))
+            if locked_until.tzinfo is None:
+                locked_until = locked_until.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            locked_until = datetime.now(timezone.utc)
+        if locked_until > datetime.now(timezone.utc):
+            return {"reason": str(row["reason"]), "locked_until": locked_until.isoformat()}
+        cursor = conn.execute(
+            "DELETE FROM platform_safety_state WHERE id = 1 AND locked_until = ?",
+            (row["locked_until"],),
+        )
+        conn.commit()
+        if cursor.rowcount:
+            return None
+    # Repeatedly raced: report the current lock without deleting anything.
     row = conn.execute(
         "SELECT reason, locked_until FROM platform_safety_state WHERE id = 1"
     ).fetchone()
@@ -1554,12 +1583,10 @@ def get_active_platform_safety_lock(conn: sqlite3.Connection) -> dict[str, str] 
         if locked_until.tzinfo is None:
             locked_until = locked_until.replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
-        locked_until = datetime.now(timezone.utc)
-    if locked_until <= datetime.now(timezone.utc):
-        conn.execute("DELETE FROM platform_safety_state WHERE id = 1")
-        conn.commit()
         return None
-    return {"reason": str(row["reason"]), "locked_until": locked_until.isoformat()}
+    if locked_until > datetime.now(timezone.utc):
+        return {"reason": str(row["reason"]), "locked_until": locked_until.isoformat()}
+    return None
 
 
 def get_funnel_stats(conn: sqlite3.Connection, *, today: bool = False) -> dict[str, int]:
