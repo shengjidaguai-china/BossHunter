@@ -308,6 +308,41 @@ def _check_ai_connection(config: dict, required: bool) -> list[dict[str, str]]:
 			)
 		]
 
+	# A 2xx alone proves little: a wrong Base URL can land on a website or
+	# captive portal that answers 200 with HTML. Only a model-list payload
+	# verifies the endpoint, mirroring list_ai_models' validation.
+	try:
+		payload = result.json()
+	except ValueError:
+		payload = None
+	if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+		return [
+			_check(
+				"ai_connection",
+				"AI 接口连接",
+				"warning",
+				"接口可访问，但未返回模型列表",
+				"该地址返回的内容不是模型列表，可能 Base URL 填错或指向了普通网页；BossHunter 启动时仍会尝试消息接口。",
+				"config",
+			)
+		]
+	model_ids = {
+		item["id"].strip()
+		for item in payload["data"]
+		if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
+	}
+	if model_ids and model not in model_ids:
+		return [
+			_check(
+				"ai_connection",
+				"AI 接口连接",
+				"warning",
+				"接口已连接，但模型列表中未找到当前模型",
+				f"服务商模型列表未包含“{model}”，请核对模型 ID 是否拼写正确；部分网关的列表不完整，BossHunter 启动时仍会尝试消息接口。",
+				"config",
+			)
+		]
+
 	return [
 		_check(
 			"ai_connection",

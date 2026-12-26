@@ -27,7 +27,7 @@ class AiPreflightTests(unittest.TestCase):
 
 	@patch("bosshunter.web.preflight.httpx.get")
 	def test_valid_api_connection_returns_pass(self, http_get):
-		http_get.return_value = Mock(status_code=200)
+		http_get.return_value = Mock(status_code=200, json=lambda: {"data": [{"id": "claude-sonnet-4-6"}]})
 		config = {"ai": {"api_key": "secret-key", "model": "claude-sonnet-4-6"}}
 
 		checks = check_ai_connection(config, required=True)
@@ -138,7 +138,7 @@ class AiPreflightTests(unittest.TestCase):
 	@patch("bosshunter.web.preflight.httpx.get")
 	def test_prerelease_python_adds_runtime_warning(self, http_get):
 		"""预发布 Python 可能存在依赖兼容风险，连接成功时也应明确警告。"""
-		http_get.return_value = Mock(status_code=200)
+		http_get.return_value = Mock(status_code=200, json=lambda: {"data": [{"id": "claude-sonnet-4-6"}]})
 		config = {"ai": {"api_key": "secret-key", "model": "claude-sonnet-4-6"}}
 
 		checks = check_ai_connection(config, required=True)
@@ -148,6 +148,33 @@ class AiPreflightTests(unittest.TestCase):
 		self.assertEqual(warning["status"], "warning")
 		self.assertIn("预发布", warning["message"])
 		self.assertIn("3.13.0a5", warning["detail"])
+		self.assertNotIn("secret-key", str(checks))
+
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_ai_preflight_does_not_pass_on_non_model_list_200(self, http_get):
+		for payload in (ValueError("html"), {"data": "nope"}, ["claude-sonnet-4-6"]):
+			response = Mock(status_code=200)
+			if isinstance(payload, Exception):
+				response.json.side_effect = payload
+			else:
+				response.json.return_value = payload
+			http_get.return_value = response
+			config = {"ai": {"api_key": "secret-key", "model": "claude-sonnet-4-6"}}
+			with patch.dict("os.environ", {}, clear=True):
+				checks = check_ai_connection(config, required=True)
+			self.assertEqual(checks[0]["status"], "warning", payload)
+			self.assertIn("未返回模型列表", checks[0]["message"])
+
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_ai_preflight_warns_when_model_missing_from_list(self, http_get):
+		http_get.return_value = Mock(
+			status_code=200, json=lambda: {"data": [{"id": "other-model"}]}
+		)
+		config = {"ai": {"api_key": "secret-key", "model": "claude-sonnet-4-6"}}
+		with patch.dict("os.environ", {}, clear=True):
+			checks = check_ai_connection(config, required=True)
+		self.assertEqual(checks[0]["status"], "warning")
+		self.assertIn("未找到当前模型", checks[0]["message"])
 		self.assertNotIn("secret-key", str(checks))
 
 	@patch("bosshunter.web.preflight.httpx.get")
