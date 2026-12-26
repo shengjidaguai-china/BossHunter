@@ -1,3 +1,4 @@
+import math
 import unittest
 
 from bosshunter.agent_api import AgentRequestError, agent_preferences, apply_preferences
@@ -53,6 +54,29 @@ class AgentPreferencesTests(unittest.TestCase):
             apply_preferences(load_config(), {"salary": {"min": 40, "max": 20}})
         with self.assertRaisesRegex(AgentRequestError, "max_pages"):
             apply_preferences(load_config(), {"max_pages": 11})
+
+    def test_malformed_stored_config_degrades_instead_of_crashing(self):
+        config = load_config()
+        config["collection"]["default_order"] = 5
+        config["profile"]["salary_min"] = math.inf
+        config["profile"]["education"] = {"level": "本科"}
+        config["profile"]["allow_internship"] = "false"
+        config["search"]["keywords"] = [None, {"a": 1}, ["x"], " Python ", ""]
+        config["platforms"]["boss"]["search"]["max_pages"] = math.inf
+        config["scoring"]["threshold"] = math.nan
+
+        preferences = agent_preferences(config)
+
+        self.assertEqual(preferences["platform_order"], ["boss"])
+        self.assertEqual(preferences["salary"], {"min": 0, "max": 0})
+        self.assertEqual(preferences["education"], "")
+        self.assertFalse(preferences["allow_internship"])
+        self.assertEqual(preferences["keywords"], ["Python"])
+        self.assertEqual(preferences["max_pages"]["boss"], 3)
+        self.assertEqual(preferences["score_threshold"], 71)
+
+        updated, _ = apply_preferences(config, {"keywords": ["AI"]})
+        self.assertEqual(updated["platforms"]["boss"]["search"]["keywords"], ["AI"])
 
 
 if __name__ == "__main__":
