@@ -3,7 +3,7 @@
 import io
 import json
 import unittest
-from unittest import TestCase
+from unittest import TestCase, mock
 
 from bosshunter.collection.platforms import boss as boss_module
 from bosshunter.collection.platforms import boss_font
@@ -162,6 +162,112 @@ class FontSourceTest(TestCase):
             "@font-face{font-family:b;src:url(https://cdn/x.woff2);unicode-range:U+E032;}"
         )
         self.assertEqual(["https://cdn/x.woff2"], boss_font.parse_font_face_urls(css))
+
+
+class _FakeStreamResponse:
+    def __init__(self, chunks, status_code=200):
+        self._chunks = chunks
+        self.status_code = status_code
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def iter_bytes(self):
+        yield from self._chunks
+
+
+class FontFetchGuardTest(TestCase):
+    """Page-supplied CSS/font URLs must not reach local services or memory."""
+
+    def test_validator_rejects_non_https_and_non_public_hosts(self):
+        rejected = [
+            "http://static.zhipin.com/font/mix.woff2",
+            "ftp://static.zhipin.com/font/mix.woff2",
+            "https://127.0.0.1:8686/font.woff2",
+            "https://[::1]/font.woff2",
+            "https://[::ffff:127.0.0.1]/font.woff2",
+            "https://10.0.0.8/font.woff2",
+            "https://172.16.0.8/font.woff2",
+            "https://192.168.1.8/font.woff2",
+            "https://169.254.1.8/font.woff2",
+            "https://[fe80::1]/font.woff2",
+            "https://[fd00::1]/font.woff2",
+            "https://240.0.0.1/font.woff2",
+            "https://0.0.0.0/font.woff2",
+            "https://localhost:8686/font.woff2",
+            "https://sub.localhost/font.woff2",
+            "https://localhost./font.woff2",
+            # inet_aton-style numeric hosts that still resolve to loopback.
+            "https://127.1/font.woff2",
+            "https://2130706433/font.woff2",
+            "https://0x7f000001/font.woff2",
+            "https://0177.0.0.1/font.woff2",
+            # IDNA/UTS46 folding must not smuggle loopback past the check:
+            # full-width digits, U+3002 dots and full-width localhost all
+            # normalize to 127.0.0.1/localhost inside httpx.
+            "https://１２７.0.0.1/font.woff2",
+            "https://127。0。0。1/font.woff2",
+            "https://ｌｏｃａｌｈｏｓｔ/font.woff2",
+            "https://%31%32%37.0.0.1/font.woff2",
+            "https://printer.local/font.woff2",
+            # Transition prefixes embedding a private IPv4 address.
+            "https://[64:ff9b::7f00:1]/font.woff2",
+            "https://[2002:7f00:1::]/font.woff2",
+            "https:///font.woff2",
+            "",
+        ]
+        for url in rejected:
+            with self.subTest(url=url):
+                self.assertFalse(boss_module._is_public_https_url(url))
+
+    def test_validator_allows_public_https_hosts(self):
+        allowed = [
+            "https://static.zhipin.com/font/mix.woff2",
+            "https://cdn.example.com:8443/font.woff2",
+            "https://93.184.216.34/font.woff2",
+            "https://[2606:4700:4700::1111]/font.woff2",
+        ]
+        for url in allowed:
+            with self.subTest(url=url):
+                self.assertTrue(boss_module._is_public_https_url(url))
+
+    def test_loopback_url_never_issues_a_request(self):
+        with mock.patch.object(boss_module.httpx, "stream") as stream:
+            self.assertIsNone(boss_module._fetch_font_asset("https://127.0.0.1:8686/x.woff2", 1024))
+            self.assertIsNone(boss_module._fetch_font_asset("http://127.0.0.1:8686/x.css", 1024))
+        stream.assert_not_called()
+
+    def test_refresh_with_only_loopback_sources_issues_no_request(self):
+        payload = json.dumps({
+            "faces": [{"src": 'url("https://127.0.0.1:8686/font.woff2")', "range": "U+E031-U+E03A"}],
+            "sheets": ["https://127.0.0.1:8686/main.css"],
+            "inline": [],
+        })
+        collector = boss_module.BossCollector.__new__(boss_module.BossCollector)
+        collector.browser = mock.Mock()
+        collector.browser.evaluate.return_value = payload
+        with mock.patch.object(boss_module.httpx, "stream") as stream:
+            self.assertFalse(collector._refresh_font_digits("target-1"))
+        stream.assert_not_called()
+
+    def test_oversized_response_is_abandoned(self):
+        url = "https://static.zhipin.com/font/mix.woff2"
+        with mock.patch.object(
+            boss_module.httpx, "stream", return_value=_FakeStreamResponse([b"123456", b"789012"])
+        ):
+            self.assertIsNone(boss_module._fetch_font_asset(url, 10))
+        # A body exactly at the cap still comes through whole.
+        with mock.patch.object(
+            boss_module.httpx, "stream", return_value=_FakeStreamResponse([b"123456", b"7890"])
+        ):
+            self.assertEqual(b"1234567890", boss_module._fetch_font_asset(url, 10))
+
+    def test_fetch_caps_match_the_documented_limits(self):
+        self.assertEqual(1 * 1024 * 1024, boss_module._FONT_CSS_MAX_BYTES)
+        self.assertEqual(4 * 1024 * 1024, boss_module._FONT_MAX_BYTES)
 
 
 if __name__ == "__main__":
