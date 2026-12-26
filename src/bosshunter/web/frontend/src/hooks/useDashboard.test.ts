@@ -93,4 +93,13 @@ describe('dashboard progress polling', () => {
     expect(result.current.workbench.task).toBeNull()
     expect(result.current.history).toEqual([])
   })
+
+  it('URL-encodes taskId when calling stopTask', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ id: 'a/b?c', status: 'stopping' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { result } = renderHook(() => useDashboard('workbench'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await act(async () => { await result.current.stopTask('a/b?c') })
+    expect(fetchMock).toHaveBeenCalledWith('/api/workbench/task/a%2Fb%3Fc/stop', { method: 'POST' })
+  })
 })
