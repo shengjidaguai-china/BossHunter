@@ -300,6 +300,7 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
     # Only legacy presets inherit the global model when the field is absent.
     if preset.get("missing_model") != "inherit" and "model" not in user_ai:
         cfg["ai"]["model"] = preset.get("default_model", "")
+    _normalize_ai_model(cfg, preset)
     if preset.get("provider") == "local_cli":
         cfg["_local_ai_config_path"] = str(config_path.resolve())
     if cfg["ai"].get("service") == "custom" and "provider" not in user_ai:
@@ -448,6 +449,28 @@ def _normalize_internship_salary_filter(config: dict[str, Any]) -> None:
     profile = config.get("profile")
     if isinstance(profile, dict) and profile.get("allow_internship") is True:
         profile["filter_unparsed_salary"] = False
+
+
+def _normalize_ai_model(config: dict[str, Any], preset: dict[str, Any]) -> None:
+    """Coerce a hand-edited non-string ai.model back to a usable model name.
+
+    A mapping/list model otherwise survives loading: the Anthropic path
+    crashes on the unhashable cache key and the OpenAI-compatible path sends
+    the container's repr as the model name. Numeric scalars (unquoted YAML
+    model versions) keep working via str().
+    """
+    model = config["ai"].get("model")
+    if isinstance(model, str):
+        return
+    if isinstance(model, (int, float)) and not isinstance(model, bool):
+        config["ai"]["model"] = str(model)
+        return
+    # Mirror the absent-model behaviour: legacy presets inherit the global
+    # default, others fall back to their own (possibly empty) default.
+    if preset.get("missing_model") == "inherit" or not preset:
+        config["ai"]["model"] = DEFAULTS["ai"]["model"]
+    else:
+        config["ai"]["model"] = preset.get("default_model", "")
 
 
 def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
