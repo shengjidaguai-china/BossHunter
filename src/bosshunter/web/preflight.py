@@ -192,8 +192,12 @@ def _check_ai_connection(config: dict, required: bool) -> list[dict[str, str]]:
 		root = base_url.rstrip('/') if base_url else "https://api.anthropic.com"
 		models_url = f"{root}/models" if root.endswith('/v1') else f"{root}/v1/models"
 		# 凭证块整体优先：config 任一凭证字段非空就不读 env，与 credentials 解析保持一致。
-		if ai_cfg.get("api_key") or ai_cfg.get("auth_token"):
-			auth_token = ai_cfg.get("auth_token")
+		config_token = ai_cfg.get("auth_token")
+		config_key = ai_cfg.get("api_key")
+		if isinstance(config_token, str) and config_token:
+			auth_token = config_token
+		elif isinstance(config_key, str) and config_key:
+			auth_token = None
 		else:
 			auth_token = os.environ.get("ANTHROPIC_AUTH_TOKEN")
 		headers = (
