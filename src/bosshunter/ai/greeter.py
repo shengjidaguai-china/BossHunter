@@ -234,23 +234,27 @@ def _notify(config: dict, message: str, *, error: bool = False) -> None:
         callback(message)
 
 
-def _json_greeting_text(value: object) -> str | None:
+def _json_greeting_text(value: object, _depth: int = 0) -> str | None:
+    # Provider wrappers nest a few levels at most; cap recursion so a
+    # deeply nested payload degrades to "no greeting" instead of crashing.
+    if _depth > 20:
+        return None
     if isinstance(value, str):
         return value.strip() or None
     if isinstance(value, list):
         for item in value:
-            nested = _json_greeting_text(item)
+            nested = _json_greeting_text(item, _depth + 1)
             if nested:
                 return nested
         return None
     if not isinstance(value, dict):
         return None
     for key in ("greeting", "message", "text", "content"):
-        nested = _json_greeting_text(value.get(key))
+        nested = _json_greeting_text(value.get(key), _depth + 1)
         if nested:
             return nested
     for key in ("data", "result", "output"):
-        nested = _json_greeting_text(value.get(key))
+        nested = _json_greeting_text(value.get(key), _depth + 1)
         if nested:
             return nested
     return None
@@ -277,7 +281,9 @@ def _normalize_greeting_response(response: str | None) -> str | None:
     if structured_response:
         try:
             parsed = json.loads(greeting)
-        except (json.JSONDecodeError, TypeError):
+        except (ValueError, TypeError, RecursionError):
+            # ValueError covers JSONDecodeError and the integer-string
+            # conversion limit; RecursionError covers deep nesting.
             return None
         parsed_greeting = _json_greeting_text(parsed)
     else:
@@ -287,7 +293,11 @@ def _normalize_greeting_response(response: str | None) -> str | None:
                 continue
             try:
                 parsed, _ = decoder.raw_decode(greeting[index:])
-            except (json.JSONDecodeError, TypeError):
+            except RecursionError:
+                # Deeply nested output is not a greeting wrapper; rescanning
+                # every inner bracket would repeat the same failure.
+                return None
+            except (ValueError, TypeError):
                 continue
             parsed_greeting = _json_greeting_text(parsed)
             if parsed_greeting:
