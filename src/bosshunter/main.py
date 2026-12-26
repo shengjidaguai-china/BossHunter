@@ -146,7 +146,7 @@ def ai_status(ctx: click.Context) -> None:
 
 @cli.command()
 @click.option("--keyword", "-k", default=None, help="搜索关键词（覆盖配置文件）")
-@click.option("--limit", "-l", default=None, type=int, help="最多抓取岗位数（默认不限制）")
+@click.option("--limit", "-l", default=None, type=click.IntRange(min=1), help="最多抓取岗位数（默认不限制）")
 @click.pass_context
 def scrape(ctx: click.Context, keyword: str | None, limit: int | None) -> None:
     """采集岗位信息"""
@@ -256,7 +256,7 @@ def resume(ctx: click.Context, job_id: str | None) -> None:
 
 @cli.command()
 @click.option("--once", is_flag=True, help="只检查一次（不循环）")
-@click.option("--interval", default=None, type=int, help="循环检查间隔(分钟)，默认读取配置文件")
+@click.option("--interval", default=None, type=click.IntRange(min=1), help="循环检查间隔(分钟)，默认读取配置文件")
 @click.pass_context
 def monitor(ctx: click.Context, once: bool, interval: int | None) -> None:
     """监控HR回复，自动回复或发送简历"""
