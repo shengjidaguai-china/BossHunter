@@ -450,6 +450,27 @@ def generate_boss_job_id(url: str) -> str:
     return hashlib.md5(str(url or "").encode()).hexdigest()[:16]
 
 
+def _normalize_job_url(url: str) -> str:
+    """Return the site-relative /job_detail/... path, or "" if not a BOSS job link.
+
+    List extraction reads the literal href attribute, which may be relative,
+    protocol-relative, or absolute; callers build the detail URL by prefixing
+    the host, so anything else (foreign host, non-job path, other scheme)
+    must be rejected instead of producing a malformed double-host URL.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    if parts.scheme and parts.scheme not in ("http", "https"):
+        return ""
+    if parts.netloc and parts.netloc != "www.zhipin.com":
+        return ""
+    if not parts.path.startswith("/job_detail/"):
+        return ""
+    return parts.path + (f"?{parts.query}" if parts.query else "")
+
+
 def _wait_or_stop(stop_event, seconds: float, sleep: Callable[[float], None] = time.sleep) -> bool:
     seconds = max(0.0, float(seconds))
     if stop_event is not None:
@@ -1155,7 +1176,7 @@ class BossCollector:
         if not isinstance(raw, dict):
             return None
         raw = _decode_fields(raw)
-        url = str(raw.get("url") or "").strip()
+        url = _normalize_job_url(str(raw.get("url") or "").strip())
         if not url:
             return None
         return JobCandidate(
