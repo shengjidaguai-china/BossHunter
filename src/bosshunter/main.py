@@ -144,6 +144,52 @@ def ai_status(ctx: click.Context) -> None:
         raise SystemExit(1)
 
 
+# 采集硬失败原因：零新增时退出码为 1。健康空结果（no_jobs_for_search/
+# search_exhausted/low_yield）、用户停止与安全延期（daily_*_limit/
+# persistent_risk_lock）不在此列，仍为 0，避免误伤正常空结果与防封延期。
+_SCRAPE_HARD_STOP_REASONS = {
+    "captcha",
+    "blocked",
+    "rate_limit",
+    "login_required",
+    "internship_config_conflict",
+    "list_parse_failed",
+    "list_load_unconfirmed",
+    "consecutive_page_failures",
+    "cdp_empty_shell",
+    "no_jobs_extracted",
+    "timing_gap",
+    "persistence_error",
+    "browser_disconnected",
+}
+
+
+def _scrape_report_count(report: dict, key: str) -> int:
+    value = report.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _scrape_hard_failed(config: dict, count: int) -> str:
+    """Return the hard-failure reason when a scrape produced nothing, else ''."""
+    if count > 0:
+        return ""
+    report = config.get("_workbench_collect_report")
+    if not isinstance(report, dict):
+        return ""
+    stop_reason = report.get("stop_reason")
+    if isinstance(stop_reason, str) and stop_reason in _SCRAPE_HARD_STOP_REASONS:
+        return stop_reason
+    progress = _scrape_report_count(report, "duplicate_count") + _scrape_report_count(
+        report, "filtered_count"
+    )
+    failed = _scrape_report_count(report, "save_failed_count") + _scrape_report_count(
+        report, "parse_failed_count"
+    )
+    if failed > 0 and progress == 0:
+        return "save_or_parse_failed"
+    return ""
+
+
 @cli.command()
 @click.option("--keyword", "-k", default=None, help="搜索关键词（覆盖配置文件）")
 @click.option("--limit", "-l", default=None, type=int, help="最多抓取岗位数（默认不限制）")
@@ -157,6 +203,9 @@ def scrape(ctx: click.Context, keyword: str | None, limit: int | None) -> None:
 
     console.print(f"[bold]开始采集岗位...[/bold] 关键词: {keywords}")
     count = scrape_jobs(config, keywords, limit)
+    if failure := _scrape_hard_failed(config, count):
+        console.print(f"[red]✗[/red] 采集失败（{failure}），未获取新岗位")
+        raise SystemExit(1)
     console.print(f"[green]✓[/green] 采集完成，共获取 {count} 个新岗位")
     _hint_web()
     _hint_star_support()
