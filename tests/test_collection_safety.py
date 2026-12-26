@@ -143,6 +143,59 @@ platforms:
             self.assertEqual(lock["reason"], "captcha")
             reopened.close()
 
+    def test_expired_lock_cleanup_does_not_delete_a_concurrent_fresh_lock(self):
+        # Another process can install a fresh lock after this connection
+        # reads the expired row but before it deletes it. The cleanup must
+        # only remove the exact expired row it read, never the fresh lock.
+        with tempfile.TemporaryDirectory() as tmp:
+            db = get_db(Path(tmp) / "bosshunter.db")
+            db.execute(
+                "INSERT INTO platform_safety_state (id, reason, locked_until) "
+                "VALUES (1, 'old', '2000-01-01T00:00:00+00:00')"
+            )
+            db.commit()
+
+            class RelockingConnection:
+                def __init__(self, real):
+                    self._real = real
+                    self._relocked = False
+
+                def execute(self, sql, params=()):
+                    if sql.strip().upper().startswith("DELETE") and not self._relocked:
+                        self._relocked = True
+                        self._real.execute(
+                            "UPDATE platform_safety_state SET reason = 'rate_limit', "
+                            "locked_until = '2999-01-01T00:00:00+00:00' WHERE id = 1"
+                        )
+                        self._real.commit()
+                    return self._real.execute(sql, params)
+
+                def commit(self):
+                    self._real.commit()
+
+            lock = get_active_platform_safety_lock(RelockingConnection(db))
+            self.assertIsNotNone(lock)
+            self.assertEqual(lock["reason"], "rate_limit")
+            row = db.execute(
+                "SELECT reason FROM platform_safety_state WHERE id = 1"
+            ).fetchone()
+            self.assertEqual(row["reason"], "rate_limit")
+            db.close()
+
+    def test_expired_lock_is_cleared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = get_db(Path(tmp) / "bosshunter.db")
+            db.execute(
+                "INSERT INTO platform_safety_state (id, reason, locked_until) "
+                "VALUES (1, 'old', '2000-01-01T00:00:00+00:00')"
+            )
+            db.commit()
+            self.assertIsNone(get_active_platform_safety_lock(db))
+            self.assertIsNone(
+                db.execute("SELECT 1 FROM platform_safety_state WHERE id = 1").fetchone()
+            )
+            db.close()
+
     def test_collection_risk_stops_and_records_safe_reason(self):
         db = get_db(Path(":memory:"))
         progress = MagicMock()
