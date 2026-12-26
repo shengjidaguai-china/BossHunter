@@ -1777,6 +1777,18 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertTrue(status.startswith("200"), body)
         self.assertIsInstance(json.loads(body), list)
 
+    def test_legacy_jobs_endpoint_rejects_offset_beyond_sqlite_integer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+
+            status, _, body = self._request("/api/jobs?offset=9223372036854775808")
+            self.assertTrue(status.startswith("400"), body)
+            self.assertIn("error", json.loads(body))
+
+            status, _, body = self._request("/api/jobs?offset=9223372036854775807")
+            self.assertTrue(status.startswith("200"), body)
+            self.assertEqual(json.loads(body), [])
+
     def test_workbench_greeting_generation_moves_jobs_between_disjoint_queues(self):
         from bosshunter.ai.greeter import generate_greetings
         with tempfile.TemporaryDirectory() as tmp:

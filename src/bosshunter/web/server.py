@@ -1247,7 +1247,8 @@ def api_jobs():
 		deleted = request.params.get("deleted", "active").strip()
 		limit = int(request.params.get("limit", 100))
 		offset = int(request.params.get("offset", 0))
-		if deleted not in {"active", "only", "all"} or not 1 <= limit <= 500 or offset < 0:
+		# offset 会绑定为 SQLite INTEGER，超过 int64 上限会在查询时溢出抛错（500），先按参数无效拒绝。
+		if deleted not in {"active", "only", "all"} or not 1 <= limit <= 500 or not 0 <= offset <= 9223372036854775807:
 			raise ValueError("岗位查询参数无效")
 	except (TypeError, ValueError) as exc:
 		return _json_response({"error": str(exc)}, 400)
