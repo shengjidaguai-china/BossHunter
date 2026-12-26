@@ -10,6 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 import re
 from typing import Any
+import unicodedata
 
 
 from bosshunter.collection.capabilities import PLATFORM_LABELS
@@ -23,6 +24,14 @@ _ALLOWED_FIELDS = frozenset(
 )
 _MAX_AGENT_EVALUATIONS = 10
 _GREETING_URL_PATTERN = re.compile(r"(?i)(?:https?://|www\.|[a-z0-9-]+\.[a-z]{2,})(?:/[^\s]*)?")
+# Bidi embedding/override/isolate controls can make the confirmation UI show
+# different text than what would actually be sent to the HR.
+_BIDI_CONTROLS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
+def _reject_control_characters(field: str, text: str) -> None:
+    if any(unicodedata.category(char) == "Cc" or char in _BIDI_CONTROLS for char in text):
+        raise AgentRequestError(f"{field} 不能包含控制字符")
 
 
 class AgentRequestError(ValueError):
@@ -46,6 +55,7 @@ def validate_agent_evaluations(value: Any, threshold: int) -> list[dict[str, Any
         job_id = item.get("job_id")
         if not isinstance(job_id, str) or not (job_id := job_id.strip()) or len(job_id) > 200:
             raise AgentRequestError("job_id 必须是非空且不超过 200 字的字符串")
+        _reject_control_characters("job_id", job_id)
         if job_id in seen_job_ids:
             raise AgentRequestError("同一岗位不能重复提交评分")
         seen_job_ids.add(job_id)
@@ -78,6 +88,7 @@ def _validated_agent_greeting(value: Any) -> str:
     if not isinstance(value, str):
         raise AgentRequestError("通过岗位必须提供 greeting 字符串")
     greeting = " ".join(value.split())
+    _reject_control_characters("greeting", greeting)
     if not 20 <= len(greeting) <= 150:
         raise AgentRequestError("greeting 必须在 20-150 字之间")
     if _GREETING_URL_PATTERN.search(greeting):
@@ -248,6 +259,7 @@ def _validated_string_list(field: str, value: Any) -> list[str]:
         cleaned = item.strip()
         if not cleaned or len(cleaned) > 120:
             raise AgentRequestError(f"{field} 包含空值或过长文本")
+        _reject_control_characters(field, cleaned)
         if cleaned not in result:
             result.append(cleaned)
     return result
@@ -256,7 +268,9 @@ def _validated_string_list(field: str, value: Any) -> list[str]:
 def _validated_optional_text(field: str, value: Any) -> str:
     if not isinstance(value, str) or len(value.strip()) > 60:
         raise AgentRequestError(f"{field} 必须是不超过 60 字的文本")
-    return value.strip()
+    cleaned = value.strip()
+    _reject_control_characters(field, cleaned)
+    return cleaned
 
 
 def _validated_number(field: str, value: Any, minimum: int, maximum: int) -> int:
