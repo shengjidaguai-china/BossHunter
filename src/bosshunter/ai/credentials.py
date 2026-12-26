@@ -308,12 +308,23 @@ def _is_thinking_compatibility_error(exc: Exception, response: object | None = N
     return any(marker in raw for marker in parameter_markers)
 
 
+def _credential_text(value: object) -> str | None:
+    """Return a configured credential only when it is a non-empty string.
+
+    Hand-edited YAML can turn ``api_key``/``auth_token`` into a mapping,
+    list, number, or bool. Such values must be treated as unset: passing
+    them through shadows the env fallback, puts a Python repr into auth
+    headers, and crashes credential fingerprinting.
+    """
+    return value if isinstance(value, str) and value else None
+
+
 def get_anthropic_api_key(config: dict) -> str | None:
     """Resolve the Anthropic API key from config first, then env as fallback."""
     ai_cfg = config.get("ai", {}) if isinstance(config, dict) else {}
     return (
-        ai_cfg.get("api_key")
-        or ai_cfg.get("auth_token")
+        _credential_text(ai_cfg.get("api_key"))
+        or _credential_text(ai_cfg.get("auth_token"))
         or os.environ.get("ANTHROPIC_API_KEY")
         or os.environ.get("ANTHROPIC_AUTH_TOKEN")
     )
@@ -378,7 +389,7 @@ def get_ai_api_key(config: dict) -> str | None:
         return None
     if get_ai_provider(config) == "anthropic":
         return get_anthropic_api_key(config)
-    return (ai_cfg.get("api_key") or ai_cfg.get("auth_token")
+    return (_credential_text(ai_cfg.get("api_key")) or _credential_text(ai_cfg.get("auth_token"))
             or next((os.environ[name] for name in _key_env_names(config) if os.environ.get(name)), None))
 
 
@@ -387,9 +398,9 @@ def get_ai_key_source(config: dict) -> str | None:
     ai_cfg = config.get("ai", {}) if isinstance(config, dict) else {}
     if get_ai_service(config) in {"codex_cli", "claude_cli"} or ai_uses_no_auth(config):
         return None
-    if ai_cfg.get("api_key"):
+    if _credential_text(ai_cfg.get("api_key")):
         return "本地配置"
-    if ai_cfg.get("auth_token"):
+    if _credential_text(ai_cfg.get("auth_token")):
         return "本地配置（Auth Token）"
     for env_name in _key_env_names(config):
         if os.environ.get(env_name):
@@ -533,8 +544,8 @@ def build_anthropic_client_kwargs(config: dict) -> dict:
     """Build Anthropic SDK client kwargs from config first, then env."""
     ai_cfg = config.get("ai", {}) if isinstance(config, dict) else {}
     # api_key/auth_token 是一对凭证：config 任一非空就整体不读 env，避免混用两个来源。
-    api_key = ai_cfg.get("api_key")
-    auth_token = ai_cfg.get("auth_token")
+    api_key = _credential_text(ai_cfg.get("api_key"))
+    auth_token = _credential_text(ai_cfg.get("auth_token"))
     if not api_key and not auth_token:
         api_key = os.environ.get("ANTHROPIC_API_KEY")
         auth_token = os.environ.get("ANTHROPIC_AUTH_TOKEN")
@@ -566,9 +577,9 @@ def resolve_anthropic_model(model: str, config: dict) -> str:
     if not base_url:
         return model
 
-    if ai_cfg.get("api_key") or ai_cfg.get("auth_token"):
-        auth_token = ai_cfg.get("auth_token")
-        api_key = ai_cfg.get("api_key")
+    if _credential_text(ai_cfg.get("api_key")) or _credential_text(ai_cfg.get("auth_token")):
+        auth_token = _credential_text(ai_cfg.get("auth_token"))
+        api_key = _credential_text(ai_cfg.get("api_key"))
     else:
         auth_token = os.environ.get("ANTHROPIC_AUTH_TOKEN")
         api_key = os.environ.get("ANTHROPIC_API_KEY")
