@@ -39,6 +39,23 @@ def close_tab(target_id: str) -> bool:
     return _browser_close_tab(target_id)
 
 
+def _close_tab_on_error(tab_holder: dict) -> None:
+    """Close the tab recorded in ``tab_holder`` without masking the real error.
+
+    Long monitor flows close their tab manually on every return path; this is
+    only for the exception path, where the target id would otherwise be lost
+    with the stack frame and the tab leaked. Closing an already-closed tab is
+    harmless (the client degrades HTTP errors to False), and the shared chat
+    tab stays alive via ``close_tab`` above.
+    """
+    target_id = tab_holder.get("target_id")
+    if target_id:
+        try:
+            close_tab(str(target_id))
+        except Exception:
+            pass
+
+
 def get_boss_operation_interval_multiplier(config: dict) -> float:
     """Return the bounded BOSS page-operation interval multiplier."""
     raw_value = config.get("collection", {}).get("collection_delay_multiplier", 1.5)
@@ -966,6 +983,16 @@ def _send_message_in_chat(target_id: str, message: str, config: dict | None = No
 
 
 def _open_conversation(job: dict, config: dict) -> str | None:
+    """Open a conversation, closing the job tab if anything raises midway."""
+    tab_holder: dict = {}
+    try:
+        return _open_conversation_impl(job, config, tab_holder)
+    except BaseException:
+        _close_tab_on_error(tab_holder)
+        raise
+
+
+def _open_conversation_impl(job: dict, config: dict, tab_holder: dict) -> str | None:
     """Open a conversation with HR. Returns target_id or None.
 
     Strategies tried in order:
@@ -983,6 +1010,7 @@ def _open_conversation(job: dict, config: dict) -> str | None:
         for attempt in range(2):
             _monitor_progress(config, f"定位原会话：岗位页面尝试 {attempt + 1}/2")
             target_id = _open_monitor_tab(job_url, config)
+            tab_holder["target_id"] = target_id
             if not target_id:
                 _record_page_failure_unless_stopped(config)
                 if attempt == 0:
@@ -1059,6 +1087,24 @@ def _open_conversation_from_chat_list(
     *,
     background: bool = True,
 ) -> str | None:
+    """Open from the chat list, closing the list tab if anything raises."""
+    tab_holder: dict = {}
+    try:
+        return _open_conversation_from_chat_list_impl(
+            job, config, background=background, tab_holder=tab_holder,
+        )
+    except BaseException:
+        _close_tab_on_error(tab_holder)
+        raise
+
+
+def _open_conversation_from_chat_list_impl(
+    job: dict,
+    config: dict,
+    *,
+    background: bool = True,
+    tab_holder: dict,
+) -> str | None:
     """Open conversation from chat list. Matches by name+company, then company-only fallback."""
     if stop_requested(config):
         return None
@@ -1070,6 +1116,7 @@ def _open_conversation_from_chat_list(
     monitor_cfg = config.get("monitor", {})
     chat_url = monitor_cfg.get("chat_url", "https://www.zhipin.com/web/geek/chat")
     target_id = _open_monitor_tab(chat_url, config, background=background)
+    tab_holder["target_id"] = target_id
     if not target_id:
         _record_page_failure_unless_stopped(config)
         return None
@@ -1592,6 +1639,18 @@ def _open_scanned_conversation(
 
 
 def _handle_conversation(job: dict, config: dict, conversation: dict | None = None) -> str:
+    """Handle one conversation, closing its tab if anything raises midway."""
+    tab_holder: dict = {}
+    try:
+        return _handle_conversation_impl(job, config, conversation, tab_holder)
+    except BaseException:
+        _close_tab_on_error(tab_holder)
+        raise
+
+
+def _handle_conversation_impl(
+    job: dict, config: dict, conversation: dict | None, tab_holder: dict,
+) -> str:
     """Handle a single conversation that has an HR reply.
 
     Returns action taken: 'stopped', 'recorded_user_reply', 'skipped_user_replied',
@@ -1613,6 +1672,7 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
             return "stopped"
         console.print("[yellow]    无法打开对话[/yellow]")
         return "failed"
+    tab_holder["target_id"] = target_id
 
     if _wait_or_stop(config, 2):
         close_tab(target_id)
