@@ -700,7 +700,7 @@ class Job51Collector:
         raw = search_cfg.get("resume_ttl_hours", 24)
         try:
             return max(1, min(int(raw or 24), 720))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return 24
 
     def collect(
