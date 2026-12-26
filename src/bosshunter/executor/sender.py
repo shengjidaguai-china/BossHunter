@@ -724,41 +724,6 @@ def _fill_chat_input(target_id: str, greeting: str) -> dict:
 
 
 # JS: 在岗位详情页点击"立即沟通"并发送招呼语
-JS_SEND_GREETING = """
-(async (greeting) => {
-    // 找到"立即沟通"按钮
-    const btn = document.querySelector('.btn-startchat, .op-btn-chat, [ka="job_detail_chat"]');
-    if (!btn) return JSON.stringify({success: false, error: 'no_chat_button'});
-
-    btn.click();
-    await new Promise(r => setTimeout(r, 2000));
-
-    // 等待聊天输入框出现
-    const input = document.querySelector('.chat-input textarea, .chat-input [contenteditable], .input-area textarea');
-    if (!input) return JSON.stringify({success: false, error: 'no_input_box'});
-
-    // 输入招呼语
-    if (input.tagName === 'TEXTAREA') {
-        input.value = greeting;
-        input.dispatchEvent(new Event('input', {bubbles: true}));
-    } else {
-        input.innerHTML = greeting;
-        input.dispatchEvent(new Event('input', {bubbles: true}));
-    }
-
-    await new Promise(r => setTimeout(r, 500));
-
-    // 点击发送
-    const sendBtn = document.querySelector('.btn-send, .send-btn, [class*="send"]');
-    if (sendBtn) {
-        sendBtn.click();
-        await new Promise(r => setTimeout(r, 1000));
-        return JSON.stringify({success: true});
-    }
-
-    return JSON.stringify({success: false, error: 'no_send_button'});
-})(arguments[0])
-"""
 
 
 def _detect_job_closed_on_page(target_id: str) -> dict | None:
@@ -1225,200 +1190,197 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     ``db_path`` lets web callers pin the runtime database; without it the
     module-level default (CWD-relative) is used for CLI compatibility.
     """
+    # fail-closed：send_windows 校验必须先于 get_db（见 test_invalid_windows_fail_closed）
     throttle_config = dict(config.get("throttle", {}))
     window_checker = SendWindowChecker(throttle_config.get("send_windows", ["09:00-16:00"]))
     if not force:
         throttle_config["_send_window_checker"] = window_checker
     db = get_db(db_path)
-    stop_event = config.get("_workbench_stop_event")
-    workbench_job_ids = {str(job_id) for job_id in config.get("_workbench_job_ids", [])}
-    send_report = {
-        "requested_count": len(workbench_job_ids),
-        "eligible_count": 0,
-        "scheduled_count": 0,
-        "attempted_count": 0,
-        "sent_count": 0,
-        "failed_count": 0,
-        "deferred_count": len(workbench_job_ids),
-        "quota_deferred_count": 0,
-        "already_sent": 0,
-        "daily_limit": 0,
-        "remaining_quota": 0,
-        "stop_reason": None,
-    }
-    # Keep the integer return value for CLI/backward compatibility while giving
-    # the web workflow enough detail to distinguish failures from quota deferrals.
-    config["_workbench_send_report"] = send_report
-    if isinstance(stop_event, Event):
-        throttle_config["_workbench_stop_event"] = stop_event
-    access_guard = PlatformAccessGuard(db, config, "send")
-    throttle_config["_platform_access_guard"] = access_guard
     try:
-        access_guard.ensure_unlocked()
-    except PlatformSafetyStop as exc:
-        send_report["stop_reason"] = exc.reason
-        console.print("[yellow]为了账户安全，平台风险冷却尚未结束，已停止投递[/yellow]")
+        return _send_greetings_inner(db, config, force, throttle_config, window_checker)
+    finally:
         db.close()
-        return 0
 
-    # Anti-ban: random day off (可通过 --force 跳过)
-    day_off_prob = throttle_config.get("day_off_probability", 0.05)
-    if not force and should_take_day_off(day_off_prob):
-        console.print("[yellow]🎲 今日随机休息（防检测），跳过发送[/yellow]")
-        add_risk_event(db, "day_off", "随机休息日")
-        send_report["stop_reason"] = "day_off"
-        db.close()
-        return 0
 
-    # Anti-ban: send window check (可通过 --force 跳过)
-    if not force and not window_checker.is_active():
-        info = window_checker.next_window_info()
-        console.print("[yellow]⏰ 当前不在发送时间窗口内，暂不发送[/yellow]")
-        console.print(f"[dim]  {info}[/dim]")
-        add_risk_event(db, "outside_window", info)
-        send_report["stop_reason"] = "outside_window"
-        db.close()
-        return 0
+def _send_greetings_inner(db, config: dict, force: bool, throttle_config: dict, window_checker) -> int:
+        """Original send_greetings body; connection lifecycle owned by the wrapper."""
+        stop_event = config.get("_workbench_stop_event")
+        workbench_job_ids = {str(job_id) for job_id in config.get("_workbench_job_ids", [])}
+        send_report = {
+            "requested_count": len(workbench_job_ids),
+            "eligible_count": 0,
+            "scheduled_count": 0,
+            "attempted_count": 0,
+            "sent_count": 0,
+            "failed_count": 0,
+            "deferred_count": len(workbench_job_ids),
+            "quota_deferred_count": 0,
+            "already_sent": 0,
+            "daily_limit": 0,
+            "remaining_quota": 0,
+            "stop_reason": None,
+        }
+        # Keep the integer return value for CLI/backward compatibility while giving
+        # the web workflow enough detail to distinguish failures from quota deferrals.
+        config["_workbench_send_report"] = send_report
+        if isinstance(stop_event, Event):
+            throttle_config["_workbench_stop_event"] = stop_event
+        access_guard = PlatformAccessGuard(db, config, "send")
+        throttle_config["_platform_access_guard"] = access_guard
+        try:
+            access_guard.ensure_unlocked()
+        except PlatformSafetyStop as exc:
+            send_report["stop_reason"] = exc.reason
+            console.print("[yellow]为了账户安全，平台风险冷却尚未结束，已停止投递[/yellow]")
+            db.close()
+            return 0
 
-    jobs = get_jobs_ready_to_send(db)
-    type_blocked = [job for job in jobs if internship_rejection(job, config)]
-    send_report["employment_blocked_ids"] = [str(job["id"]) for job in type_blocked]
-    for job in type_blocked:
-        console.print(f"[yellow]跳过岗位：{job.get('title', '')}（{internship_rejection(job, config)}）[/yellow]")
-    jobs = [job for job in jobs if not internship_rejection(job, config)]
-    # Review choices made during generation require a separate send confirmation.
-    pending_review_ids = config.get("_workbench_pending_review_ids", set())
-    jobs = [job for job in jobs if str(job["id"]) not in pending_review_ids]
-    if workbench_job_ids:
-        jobs = [job for job in jobs if str(job["id"]) in workbench_job_ids]
-    unsupported_jobs = [
-        job for job in jobs
-        if not platform_supports(str(job.get("source_platform") or "boss"), "deliver")
-    ]
-    if unsupported_jobs:
-        send_report["unsupported_platform_ids"] = [str(job["id"]) for job in unsupported_jobs]
-        for job in unsupported_jobs:
-            console.print(f"[yellow]跳过岗位：{job.get('company', '')}｜{job.get('title', '')}（来源平台未提供发送适配器）[/yellow]")
-        jobs = [job for job in jobs if job not in unsupported_jobs]
-    send_report["eligible_count"] = len(jobs)
-    send_report["deferred_count"] = len(workbench_job_ids) if workbench_job_ids else len(jobs)
+        # Anti-ban: random day off (可通过 --force 跳过)
+        day_off_prob = throttle_config.get("day_off_probability", 0.05)
+        if not force and should_take_day_off(day_off_prob):
+            console.print("[yellow]🎲 今日随机休息（防检测），跳过发送[/yellow]")
+            add_risk_event(db, "day_off", "随机休息日")
+            send_report["stop_reason"] = "day_off"
+            db.close()
+            return 0
 
-    if not jobs:
-        console.print("[yellow]没有已生成招呼语的待发送岗位，请先运行 bosshunter greet[/yellow]")
-        send_report["stop_reason"] = "no_ready_jobs"
-        db.close()
-        return 0
+        # Anti-ban: send window check (可通过 --force 跳过)
+        if not force and not window_checker.is_active():
+            info = window_checker.next_window_info()
+            console.print("[yellow]⏰ 当前不在发送时间窗口内，暂不发送[/yellow]")
+            console.print(f"[dim]  {info}[/dim]")
+            add_risk_event(db, "outside_window", info)
+            send_report["stop_reason"] = "outside_window"
+            db.close()
+            return 0
 
-    # Check daily limit
-    daily_limit = throttle_config.get("daily_limit", 30)
-    interval_min = throttle_config.get("interval_min", 60)
-    interval_max = throttle_config.get("interval_max", 180)
+        jobs = get_jobs_ready_to_send(db)
+        type_blocked = [job for job in jobs if internship_rejection(job, config)]
+        send_report["employment_blocked_ids"] = [str(job["id"]) for job in type_blocked]
+        for job in type_blocked:
+            console.print(f"[yellow]跳过岗位：{job.get('title', '')}（{internship_rejection(job, config)}）[/yellow]")
+        jobs = [job for job in jobs if not internship_rejection(job, config)]
+        # Review choices made during generation require a separate send confirmation.
+        pending_review_ids = config.get("_workbench_pending_review_ids", set())
+        jobs = [job for job in jobs if str(job["id"]) not in pending_review_ids]
+        if workbench_job_ids:
+            jobs = [job for job in jobs if str(job["id"]) in workbench_job_ids]
+        unsupported_jobs = [
+            job for job in jobs
+            if not platform_supports(str(job.get("source_platform") or "boss"), "deliver")
+        ]
+        if unsupported_jobs:
+            send_report["unsupported_platform_ids"] = [str(job["id"]) for job in unsupported_jobs]
+            for job in unsupported_jobs:
+                console.print(f"[yellow]跳过岗位：{job.get('company', '')}｜{job.get('title', '')}（来源平台未提供发送适配器）[/yellow]")
+            jobs = [job for job in jobs if job not in unsupported_jobs]
+        send_report["eligible_count"] = len(jobs)
+        send_report["deferred_count"] = len(workbench_job_ids) if workbench_job_ids else len(jobs)
 
-    # Count today's sent
-    today_sent = db.execute(
-        "SELECT COUNT(*) as cnt FROM history WHERE action IN ('sent','follow_up_sent') AND date(created_at)=date('now')"
-    ).fetchone()
-    already_sent = today_sent["cnt"] if today_sent else 0
+        if not jobs:
+            console.print("[yellow]没有已生成招呼语的待发送岗位，请先运行 bosshunter greet[/yellow]")
+            send_report["stop_reason"] = "no_ready_jobs"
+            db.close()
+            return 0
 
-    remaining_quota = daily_limit - already_sent
-    send_report["already_sent"] = already_sent
-    send_report["daily_limit"] = daily_limit
-    send_report["remaining_quota"] = max(remaining_quota, 0)
-    if remaining_quota <= 0:
-        console.print(f"[yellow]今日已达发送上限 ({daily_limit})[/yellow]")
-        send_report["quota_deferred_count"] = len(jobs)
-        send_report["stop_reason"] = "daily_limit"
-        db.close()
-        return 0
+        # Check daily limit
+        daily_limit = throttle_config.get("daily_limit", 30)
+        interval_min = throttle_config.get("interval_min", 60)
+        interval_max = throttle_config.get("interval_max", 180)
 
-    jobs_to_send = jobs[:remaining_quota]
-    send_report["scheduled_count"] = len(jobs_to_send)
-    send_report["quota_deferred_count"] = max(len(jobs) - len(jobs_to_send), 0)
-    if send_report["quota_deferred_count"]:
-        send_report["stop_reason"] = "daily_limit"
-    throttle = RequestThrottle(delay_min=interval_min, delay_max=interval_max)
-    backoff = ProgressiveBackoff()
-    sent_count = 0
-    workbench_log = config.get("_workbench_log")
+        # Count today's sent
+        today_sent = db.execute(
+            "SELECT COUNT(*) as cnt FROM history WHERE action IN ('sent','follow_up_sent') AND created_at >= datetime('now','localtime','start of day','utc')"
+        ).fetchone()
+        already_sent = today_sent["cnt"] if today_sent else 0
 
-    console.print(f"[bold]准备发送 {len(jobs_to_send)} 条招呼语[/bold] (今日已发 {already_sent}/{daily_limit})")
+        remaining_quota = daily_limit - already_sent
+        send_report["already_sent"] = already_sent
+        send_report["daily_limit"] = daily_limit
+        send_report["remaining_quota"] = max(remaining_quota, 0)
+        if remaining_quota <= 0:
+            console.print(f"[yellow]今日已达发送上限 ({daily_limit})[/yellow]")
+            send_report["quota_deferred_count"] = len(jobs)
+            send_report["stop_reason"] = "daily_limit"
+            db.close()
+            return 0
 
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TextColumn("{task.completed}/{task.total}"),
-        console=console
-    ) as progress:
-        task = progress.add_task("发送中", total=len(jobs_to_send))
+        jobs_to_send = jobs[:remaining_quota]
+        send_report["scheduled_count"] = len(jobs_to_send)
+        send_report["quota_deferred_count"] = max(len(jobs) - len(jobs_to_send), 0)
+        if send_report["quota_deferred_count"]:
+            send_report["stop_reason"] = "daily_limit"
+        throttle = RequestThrottle(delay_min=interval_min, delay_max=interval_max)
+        backoff = ProgressiveBackoff()
+        sent_count = 0
+        workbench_log = config.get("_workbench_log")
 
-        for index, job in enumerate(jobs_to_send):
-            if _stop_requested(stop_event):
-                console.print("[yellow]已请求停止，结束发送[/yellow]")
-                send_report["stop_reason"] = "stopped"
-                break
+        console.print(f"[bold]准备发送 {len(jobs_to_send)} 条招呼语[/bold] (今日已发 {already_sent}/{daily_limit})")
 
-            current_job = f"{job.get('company') or '公司未知'}｜{job.get('title') or '职位未知'}"
-            next_job = jobs_to_send[index + 1] if index + 1 < len(jobs_to_send) else None
-            next_label = (
-                f"下一条：{next_job.get('company') or '公司未知'}｜{next_job.get('title') or '职位未知'}"
-                if next_job else "下一条：无"
-            )
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            TextColumn("{task.completed}/{task.total}"),
+            console=console
+        ) as progress:
+            task = progress.add_task("发送中", total=len(jobs_to_send))
 
-            # Wait between sends (except first)
-            if sent_count > 0:
-                if callable(workbench_log):
-                    workbench_log(
-                        f"招呼语进度 {index + 1}/{len(jobs_to_send)}\n等待发送：{current_job}\n{next_label}"
-                    )
-                progress.update(task, description="等待间隔...")
-                if throttle.wait(stop_event):
+            for index, job in enumerate(jobs_to_send):
+                if _stop_requested(stop_event):
                     console.print("[yellow]已请求停止，结束发送[/yellow]")
                     send_report["stop_reason"] = "stopped"
                     break
 
-            if not force and not window_checker.is_active():
-                send_report["stop_reason"] = "outside_window"
-                break
+                current_job = f"{job.get('company') or '公司未知'}｜{job.get('title') or '职位未知'}"
+                next_job = jobs_to_send[index + 1] if index + 1 < len(jobs_to_send) else None
+                next_label = (
+                    f"下一条：{next_job.get('company') or '公司未知'}｜{next_job.get('title') or '职位未知'}"
+                    if next_job else "下一条：无"
+                )
 
-            activity_guard = config.get("_workbench_greeting_activity")
-            with activity_guard(job["id"], "sending") if callable(activity_guard) else nullcontext(True) as acquired:
-                if not acquired:
-                    progress.update(task, advance=1)
-                    continue
-                if callable(activity_guard):
-                    row = db.execute("SELECT * FROM jobs WHERE id = ? AND deleted_at IS NULL", (job["id"],)).fetchone()
-                    if row is None or row["status"] not in {"ready", "approved"} or row["greeting_selection"] == "pending":
-                        progress.update(task, advance=1)
-                        continue
-                    job = dict(row)
-                greeting = job.get("greeting", "")
-                if not greeting:
-                    update_job_status(db, job["id"], "error")
-                    update_job_last_error(db, job["id"], "该岗位没有已生成的招呼语，无法发送", "no_greeting")
-                    send_report["attempted_count"] += 1
-                    send_report["failed_count"] += 1
-                    progress.update(task, advance=1)
-                    continue
+                # Wait between sends (except first)
+                if sent_count > 0:
+                    if callable(workbench_log):
+                        workbench_log(
+                            f"招呼语进度 {index + 1}/{len(jobs_to_send)}\n等待发送：{current_job}\n{next_label}"
+                        )
+                    progress.update(task, description="等待间隔...")
+                    if throttle.wait(stop_event):
+                        console.print("[yellow]已请求停止，结束发送[/yellow]")
+                        send_report["stop_reason"] = "stopped"
+                        break
 
-                if callable(workbench_log):
-                    workbench_log(
-                        f"招呼语进度 {index + 1}/{len(jobs_to_send)}\n正在发送：{current_job}\n{next_label}"
-                    )
-                progress.update(task, description=f"发送: {job['company'][:10]} - {job['title'][:15]}")
-
-                result_data, failed_target_id = _send_greeting_once(job, greeting, throttle_config)
-                if result_data.get("error") == "outside_window":
-                    if failed_target_id:
-                        close_tab(failed_target_id)
+                if not force and not window_checker.is_active():
                     send_report["stop_reason"] = "outside_window"
                     break
-                if result_data.get("error") == "stopped":
-                    send_report["stop_reason"] = "stopped"
-                    break
-                if result_data.get("error") == "no_chat_input" and failed_target_id:
-                    console.print("[yellow]    ! 未进入具体聊天会话，重新打开岗位页再试一次[/yellow]")
-                    close_tab(failed_target_id)
+
+                activity_guard = config.get("_workbench_greeting_activity")
+                with activity_guard(job["id"], "sending") if callable(activity_guard) else nullcontext(True) as acquired:
+                    if not acquired:
+                        progress.update(task, advance=1)
+                        continue
+                    if callable(activity_guard):
+                        row = db.execute("SELECT * FROM jobs WHERE id = ? AND deleted_at IS NULL", (job["id"],)).fetchone()
+                        if row is None or row["status"] not in {"ready", "approved"} or row["greeting_selection"] == "pending":
+                            progress.update(task, advance=1)
+                            continue
+                        job = dict(row)
+                    greeting = job.get("greeting", "")
+                    if not greeting:
+                        update_job_status(db, job["id"], "error")
+                        update_job_last_error(db, job["id"], "该岗位没有已生成的招呼语，无法发送", "no_greeting")
+                        send_report["attempted_count"] += 1
+                        send_report["failed_count"] += 1
+                        progress.update(task, advance=1)
+                        continue
+
+                    if callable(workbench_log):
+                        workbench_log(
+                            f"招呼语进度 {index + 1}/{len(jobs_to_send)}\n正在发送：{current_job}\n{next_label}"
+                        )
+                    progress.update(task, description=f"发送: {job['company'][:10]} - {job['title'][:15]}")
+
                     result_data, failed_target_id = _send_greeting_once(job, greeting, throttle_config)
                     if result_data.get("error") == "outside_window":
                         if failed_target_id:
@@ -1428,83 +1390,95 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                     if result_data.get("error") == "stopped":
                         send_report["stop_reason"] = "stopped"
                         break
-
-                send_report["attempted_count"] += 1
-
-                if not result_data.get("success"):
-                    console.print(f"[yellow]    ! 发送失败，已记录并关闭任务页面: {result_data.get('error', 'unknown')}[/yellow]")
-                    if failed_target_id:
+                    if result_data.get("error") == "no_chat_input" and failed_target_id:
+                        console.print("[yellow]    ! 未进入具体聊天会话，重新打开岗位页再试一次[/yellow]")
                         close_tab(failed_target_id)
-                        failed_target_id = None
-
-                if result_data.get("success"):
-                    throttle.mark()
-                    update_job_status(db, job["id"], "sent")
-                    update_job_last_error(db, job["id"], "")
-                    add_history(db, job["id"], "sent", greeting[:50])
-                    sent_count += 1
-                    send_report["sent_count"] = sent_count
-                    backoff.record_success()
-                else:
-                    error = result_data.get("error", "unknown")
-                    if error in {"daily_platform_page_limit", "persistent_risk_lock"}:
-                        send_report["stop_reason"] = error
-                        console.print("[yellow]为了账户安全，已达到平台页面访问上限或仍处于风险冷却，停止投递[/yellow]")
-                        break
-                    send_report["failed_count"] += 1
-                    history_detail = result_data.get("history_detail", f"发送失败: {error}")
-                    update_job_status(db, job["id"], "error")
-                    update_job_last_error(db, job["id"], history_detail, error)
-                    add_history(db, job["id"], "error", history_detail)
-                    if result_data.get("skip_backoff"):
-                        progress.update(task, advance=1)
-                        continue
-
-                    throttle.mark()
-
-                    # Progressive backoff on errors
-                    pause_duration = backoff.record_error()
-                    add_risk_event(db, "send_error", f"{error} (连续{backoff._consecutive_errors}次)")
-
-                    # If we encounter rate limiting, stop immediately
-                    if error in ["captcha", "rate_limit", "blocked"]:
-                        console.print(f"\n[red]⚠ 检测到风控信号: {error}，安全暂停[/red]")
-                        add_risk_event(db, error, f"触发风控: {error}")
-                        lock_minutes = config.get("safety", {}).get("risk_lock_minutes", 10)
-                        try:
-                            lock_minutes = max(int(lock_minutes), 1)
-                        except (TypeError, ValueError):
-                            lock_minutes = 10
-                        set_platform_safety_lock(db, error, minutes=lock_minutes)
-                        send_report["stop_reason"] = error
-                        break
-
-                    # If too many consecutive errors, pause
-                    if backoff.should_pause_long:
-                        console.print(f"\n[red]⚠ 连续错误过多，暂停 {int(pause_duration/60)} 分钟[/red]")
-                        add_risk_event(db, "backoff_pause", f"暂停{int(pause_duration)}秒")
-                        lock_minutes = config.get("safety", {}).get("risk_lock_minutes", 10)
-                        try:
-                            lock_minutes = max(int(lock_minutes), 1)
-                        except (TypeError, ValueError):
-                            lock_minutes = 10
-                        set_platform_safety_lock(db, "consecutive_errors", minutes=lock_minutes)
-                        send_report["stop_reason"] = "consecutive_errors"
-                        break
-                    elif pause_duration > 0:
-                        console.print(f"\n[yellow]  错误退避: 额外等待 {int(pause_duration)}秒[/yellow]")
-                        if _sleep_or_stop(pause_duration, stop_event):
+                        result_data, failed_target_id = _send_greeting_once(job, greeting, throttle_config)
+                        if result_data.get("error") == "outside_window":
+                            if failed_target_id:
+                                close_tab(failed_target_id)
+                            send_report["stop_reason"] = "outside_window"
+                            break
+                        if result_data.get("error") == "stopped":
                             send_report["stop_reason"] = "stopped"
                             break
 
-                progress.update(task, advance=1)
+                    send_report["attempted_count"] += 1
 
-    console.print(f"\n[green]✓ 成功发送 {sent_count} 条[/green]")
-    report_total = len(workbench_job_ids) if workbench_job_ids else len(jobs)
-    send_report["sent_count"] = sent_count
-    send_report["deferred_count"] = max(
-        report_total - sent_count - send_report["failed_count"],
-        0,
-    )
-    db.close()
-    return sent_count
+                    if not result_data.get("success"):
+                        console.print(f"[yellow]    ! 发送失败，已记录并关闭任务页面: {result_data.get('error', 'unknown')}[/yellow]")
+                        if failed_target_id:
+                            close_tab(failed_target_id)
+                            failed_target_id = None
+
+                    if result_data.get("success"):
+                        throttle.mark()
+                        update_job_status(db, job["id"], "sent")
+                        update_job_last_error(db, job["id"], "")
+                        add_history(db, job["id"], "sent", greeting[:50])
+                        sent_count += 1
+                        send_report["sent_count"] = sent_count
+                        backoff.record_success()
+                    else:
+                        error = result_data.get("error", "unknown")
+                        if error in {"daily_platform_page_limit", "persistent_risk_lock"}:
+                            send_report["stop_reason"] = error
+                            console.print("[yellow]为了账户安全，已达到平台页面访问上限或仍处于风险冷却，停止投递[/yellow]")
+                            break
+                        send_report["failed_count"] += 1
+                        history_detail = result_data.get("history_detail", f"发送失败: {error}")
+                        update_job_status(db, job["id"], "error")
+                        update_job_last_error(db, job["id"], history_detail, error)
+                        add_history(db, job["id"], "error", history_detail)
+                        if result_data.get("skip_backoff"):
+                            progress.update(task, advance=1)
+                            continue
+
+                        throttle.mark()
+
+                        # Progressive backoff on errors
+                        pause_duration = backoff.record_error()
+                        add_risk_event(db, "send_error", f"{error} (连续{backoff._consecutive_errors}次)")
+
+                        # If we encounter rate limiting, stop immediately
+                        if error in ["captcha", "rate_limit", "blocked"]:
+                            console.print(f"\n[red]⚠ 检测到风控信号: {error}，安全暂停[/red]")
+                            add_risk_event(db, error, f"触发风控: {error}")
+                            lock_minutes = config.get("safety", {}).get("risk_lock_minutes", 10)
+                            try:
+                                lock_minutes = max(int(lock_minutes), 1)
+                            except (TypeError, ValueError):
+                                lock_minutes = 10
+                            set_platform_safety_lock(db, error, minutes=lock_minutes)
+                            send_report["stop_reason"] = error
+                            break
+
+                        # If too many consecutive errors, pause
+                        if backoff.should_pause_long:
+                            console.print(f"\n[red]⚠ 连续错误过多，暂停 {int(pause_duration/60)} 分钟[/red]")
+                            add_risk_event(db, "backoff_pause", f"暂停{int(pause_duration)}秒")
+                            lock_minutes = config.get("safety", {}).get("risk_lock_minutes", 10)
+                            try:
+                                lock_minutes = max(int(lock_minutes), 1)
+                            except (TypeError, ValueError):
+                                lock_minutes = 10
+                            set_platform_safety_lock(db, "consecutive_errors", minutes=lock_minutes)
+                            send_report["stop_reason"] = "consecutive_errors"
+                            break
+                        elif pause_duration > 0:
+                            console.print(f"\n[yellow]  错误退避: 额外等待 {int(pause_duration)}秒[/yellow]")
+                            if _sleep_or_stop(pause_duration, stop_event):
+                                send_report["stop_reason"] = "stopped"
+                                break
+
+                    progress.update(task, advance=1)
+
+        console.print(f"\n[green]✓ 成功发送 {sent_count} 条[/green]")
+        report_total = len(workbench_job_ids) if workbench_job_ids else len(jobs)
+        send_report["sent_count"] = sent_count
+        send_report["deferred_count"] = max(
+            report_total - sent_count - send_report["failed_count"],
+            0,
+        )
+        db.close()
+        return sent_count

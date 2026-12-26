@@ -273,39 +273,6 @@ JS_EXTRACT_CONVERSATION = r"""
 """
 
 # JS: Check if resume dialog appeared
-JS_CHECK_RESUME_DIALOG = """
-(async () => {
-    for (let i = 0; i < 10; i++) {
-        const dialog = document.querySelector('.choose-resume-dialog');
-        if (dialog && dialog.offsetHeight > 0) {
-            const items = dialog.querySelectorAll('.list-item');
-            const names = Array.from(items).map(it => {
-                const n = it.querySelector('.resume-name');
-                return n ? n.textContent.trim() : '';
-            });
-            return JSON.stringify({success: true, items: names.length, names: names});
-        }
-        await new Promise(r => setTimeout(r, 300));
-    }
-    return JSON.stringify({success: false, error: 'dialog_not_appeared'});
-})()
-"""
-
-# JS: Verify resume was sent
-JS_VERIFY_RESUME_SENT = """
-(async () => {
-    await new Promise(r => setTimeout(r, 2000));
-    const msgs = document.querySelectorAll('.message-item');
-    const lastEight = Array.from(msgs).slice(-8);
-    for (const m of lastEight) {
-        const text = m.textContent.trim();
-        if (text.includes('附件简历请求已发送') || text.includes('联系方式已隐藏') || text.includes('简历已发送')) {
-            return JSON.stringify({sent: true});
-        }
-    }
-    return JSON.stringify({sent: false});
-})()
-"""
 
 
 def _call_claude(prompt: str, config: dict) -> str | None:
@@ -902,7 +869,14 @@ def _generate_auto_reply(messages: list[dict], job: dict, config: dict) -> str |
     # Read resume summary from file
     from pathlib import Path
     resume_path = Path(config.get("profile", {}).get("resume_path", "./resume.md"))
-    resume_summary = resume_path.read_text(encoding="utf-8")[:800] if resume_path.exists() else "（未配置简历）"
+    resume_summary = "（未配置简历）"
+    if resume_path.exists():
+        try:
+            resume_summary = resume_path.read_text(encoding="utf-8")[:800]
+        except UnicodeDecodeError:
+            # resume_path 指向 .docx/.pdf 等二进制格式时降级，不让整个监测任务崩溃
+            console.print(f"[yellow]简历文件不是纯文本（{resume_path.name}），自动回复将不引用简历内容[/yellow]")
+            resume_summary = "（简历为非文本格式，未引用）"
 
     prompt = f"""你是一位求职者，正在BOSS直聘上和HR沟通。请根据对话上下文生成一条自然、礼貌的回复。
 
@@ -1214,56 +1188,6 @@ def _open_conversation_from_chat_list(
     return None
 
 
-def _deliver_resume_to_chat(target_id: str) -> bool:
-    """Send platform resume in an already-open chat conversation.
-
-    Flow: Click "发简历" → select resume → confirm send
-    """
-    # Click "发简历" button
-    if not click(target_id, '[d-c="62009"]'):
-        console.print("[dim]    未找到发简历按钮[/dim]")
-        return False
-
-    time.sleep(2)
-
-    # Wait for resume selection dialog
-    dialog_result = evaluate(target_id, JS_CHECK_RESUME_DIALOG)
-    if not dialog_result:
-        return False
-
-    try:
-        dialog_data = json.loads(dialog_result) if isinstance(dialog_result, str) else dialog_result
-    except (json.JSONDecodeError, TypeError):
-        return False
-
-    if not dialog_data.get("success"):
-        console.print(f"[dim]    简历选择框未出现: {dialog_data.get('error', '')}[/dim]")
-        return False
-
-    console.print(f"[dim]    可选简历: {dialog_data.get('names', [])}[/dim]")
-
-    # Select first resume item
-    if not click(target_id, ".choose-resume-dialog .list-item"):
-        return False
-    time.sleep(1)
-
-    # Click send button
-    if not click(target_id, ".choose-resume-dialog .btn-confirm"):
-        return False
-    time.sleep(2)
-
-    # Verify success
-    verify_result = evaluate(target_id, JS_VERIFY_RESUME_SENT)
-    if verify_result:
-        try:
-            verify_data = json.loads(verify_result) if isinstance(verify_result, str) else verify_result
-            if verify_data.get("sent"):
-                return True
-        except (json.JSONDecodeError, TypeError):
-            pass
-
-    console.print("[dim]    发送验证不确定，可能已发送[/dim]")
-    return True  # Optimistic - resume dialog appeared and we clicked send
 
 
 def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) -> list[dict]:
@@ -2128,8 +2052,6 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
     Respects config: follow_up.enabled, follow_up.interval_hours, follow_up.max_times, follow_up.skip_weekends.
     Returns count of follow-ups sent.
     """
-    from datetime import datetime, timedelta
-
     stop_event = get_stop_event(config)
     if stop_event and stop_event.is_set():
         return 0
@@ -2139,6 +2061,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
 
     # Skip weekends if configured
     if follow_up_cfg.get("skip_weekends", True):
+        from datetime import datetime
         today = datetime.now().weekday()
         if today >= 5:  # Saturday=5, Sunday=6
             return 0
@@ -2146,13 +2069,22 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
     interval_hours = follow_up_cfg.get("interval_hours", 48)
 
     db = get_db()
+    try:
+        return _check_follow_ups_inner(db, config, replied_job_ids, stop_event, interval_hours)
+    finally:
+        db.close()
+
+
+def _check_follow_ups_inner(db, config: dict, replied_job_ids: set[str], stop_event, interval_hours: int) -> int:
+    from datetime import datetime, timedelta, timezone
+
     sent_jobs = get_jobs_by_status(db, "sent")
 
     if not sent_jobs:
-        db.close()
         return 0
 
-    cutoff = datetime.now() - timedelta(hours=interval_hours)
+    # updated_at 由 SQLite CURRENT_TIMESTAMP 写入（UTC），cutoff 也用 UTC，避免本地时区偏移
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=interval_hours)
     stale_jobs = []
     for job in sent_jobs:
         # Skip any job that already had an HR reply this cycle
@@ -2166,11 +2098,13 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
             job_time = datetime.fromisoformat(updated.replace("Z", "+00:00")) if "T" in updated else datetime.strptime(updated, "%Y-%m-%d %H:%M:%S")
         except (ValueError, TypeError):
             continue
+        # 时间戳缺时区时按 UTC 处理（与 CURRENT_TIMESTAMP 写入约定一致）
+        if job_time.tzinfo is None:
+            job_time = job_time.replace(tzinfo=timezone.utc)
         if job_time < cutoff:
             stale_jobs.append(job)
 
     if not stale_jobs:
-        db.close()
         return 0
 
     console.print(f"\n[cyan]发现 {len(stale_jobs)} 个超过{interval_hours}小时无回复的对话，尝试跟进...[/cyan]")
