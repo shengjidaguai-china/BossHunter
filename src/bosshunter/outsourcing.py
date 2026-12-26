@@ -259,6 +259,66 @@ def match_regex(text: str, patterns) -> list[str]:
     return hits
 
 
+# Negation prefixes for soft/structural mentions: "无需出差" / "无驻场补贴" /
+# "不提供出差补贴" state the *absence* of the clue, so the mention must not
+# count as suspected-outsourcing evidence. Deliberately conservative —
+# "拒绝出差" (travel required, refusers need not apply) and "不定期出差"
+# (negation not adjacent to the keyword) still count.
+_SOFT_NEGATION_PREFIX = (
+    r"(?:没有|不需要|不提供|不涉及|不包含|无需|无须|不用|不是|并非|不招"
+    r"|未设|不含|无|没|不|非|免|零)"
+)
+_SOFT_NEGATION_LINK = r"(?:任何|前往|进行|提供|设有|包含|涉及|到|去|赴)?"
+
+
+def _strip_negated_mentions(text: str, keywords) -> str:
+    """Remove explicitly negated mentions of ``keywords`` from ``text``.
+
+    Handles prefix negation (``无需到客户现场``), a shared-negation list
+    (``无需出差和外派``) and suffix forms (``出差/外派均无``,
+    ``出差补贴：无``). A bare trailing 无 is not stripped (``出差无补贴``
+    still means travel happens), and neither is a comma-separated clause
+    (``不出差，现场办公`` keeps the 现场 hit).
+    """
+    cleaned = []
+    seen: set[str] = set()
+    for kw in keywords or ():
+        word = (kw or "").strip()
+        if word and word.lower() not in seen:
+            seen.add(word.lower())
+            cleaned.append(word)
+    if not text or not cleaned:
+        return text
+    # Longest first so 客户现场 is stripped whole instead of leaving 客户
+    # behind for the inner 现场 soft keyword to match.
+    alternation = "|".join(
+        re.escape(word) for word in sorted(cleaned, key=len, reverse=True)
+    )
+    mention = rf"(?:{alternation})"
+    shared_list = rf"{mention}(?:\s*[/和及与]\s*{mention})*"
+    patterns = (
+        rf"{_SOFT_NEGATION_PREFIX}{_SOFT_NEGATION_LINK}{shared_list}",
+        rf"{shared_list}(?:均|都)(?:无|没有|不需要|不用)",
+        rf"{mention}\s*[：:]\s*(?:无|没有|否)",
+    )
+    stripped = str(text)
+    for pattern in patterns:
+        stripped = re.sub(pattern, " ", stripped, flags=re.IGNORECASE)
+    return stripped
+
+
+def _match_soft_keywords(text: str, keywords) -> list[str]:
+    """Soft-keyword hits, ignoring explicitly negated mentions.
+
+    Negated L3 phrases are stripped too: ``无客户现场`` must not leave a
+    bare 现场 soft hit behind.
+    """
+    if not text:
+        return []
+    strip_vocab = tuple(keywords or ()) + _L3_STRUCTURAL_JD
+    return match_keywords(_strip_negated_mentions(text, strip_vocab), keywords)
+
+
 def detect_outsourcing_signals(job: dict, deal_breakers: list[str] | None = None) -> dict:
     """Inspect a job record and return the outsourcing/deal_breaker signal bundle.
 
@@ -287,7 +347,7 @@ def detect_outsourcing_signals(job: dict, deal_breakers: list[str] | None = None
         for hit in match_keywords(value, OUTSOURCING_KEYWORDS_HARD):
             if hit not in hard_hits:
                 hard_hits.append(hit)
-        for hit in match_keywords(value, OUTSOURCING_KEYWORDS_SOFT):
+        for hit in _match_soft_keywords(value, OUTSOURCING_KEYWORDS_SOFT):
             if hit not in soft_hits:
                 soft_hits.append(hit)
         for hit in match_regex(value, OUTSOURCING_REGEX):
@@ -363,7 +423,9 @@ class Rules:
 def rules_version(rules: Rules) -> str:
     """Identify both the matcher revision and the effective configuration."""
     payload = json.dumps(asdict(rules), ensure_ascii=False, sort_keys=True)
-    return "outsourcing-v2:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    # Distinct from the hard-signal negation bump in #574 (outsourcing-v3)
+    # so stored rows recompute whichever of the two merges second.
+    return "outsourcing-v3-soft:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def load_rules(config: dict | None) -> Rules:
@@ -480,13 +542,16 @@ def _match_structural(job: dict) -> list[dict]:
     """
     hits: list[dict] = []
     jd = job.get("jd", "") or ""
-    for kw in _L3_STRUCTURAL_JD:
-        if kw in jd:
-            hits.append({"layer": "L3", "keyword": kw, "field": "jd"})
+    for kw in match_keywords(
+        _strip_negated_mentions(jd, _L3_STRUCTURAL_JD), _L3_STRUCTURAL_JD
+    ):
+        hits.append({"layer": "L3", "keyword": kw, "field": "jd"})
     title = job.get("title", "") or ""
-    for kw in _L3_EMPLOYMENT_TITLE:
-        if kw in title:
-            hits.append({"layer": "L3", "keyword": kw, "field": "title"})
+    for kw in match_keywords(
+        _strip_negated_mentions(title, _L3_EMPLOYMENT_TITLE),
+        _L3_EMPLOYMENT_TITLE,
+    ):
+        hits.append({"layer": "L3", "keyword": kw, "field": "title"})
     return hits
 
 
@@ -538,7 +603,7 @@ def compute_outsourcing_columns(job: dict, rules: Rules) -> dict:
         for hit in match_keywords(value, rules.keywords_hard):
             if not _has_match(layers, field, hit, ("L0", "L1")):
                 layers.append({"layer": "L1", "keyword": hit, "field": field})
-        for hit in match_keywords(value, rules.keywords_soft):
+        for hit in _match_soft_keywords(value, rules.keywords_soft):
             if not _has_match(layers, field, hit, ("L2",)):
                 layers.append({"layer": "L2", "keyword": hit, "field": field})
         for hit in match_regex(value, OUTSOURCING_REGEX):
