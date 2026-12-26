@@ -316,6 +316,31 @@ with patch('bosshunter.browser.ownership.get_runtime_url', return_value=sys.argv
         self.assertEqual(denied.returncode, 23, denied.stderr.decode())
         self.assertEqual(released.returncode, 0, released.stderr.decode())
 
+    def test_unlock_failure_does_not_leak_in_process_lock(self):
+        if os.name == "nt":
+            self.skipTest("fcntl unlock path is POSIX-only")
+        import fcntl
+
+        real_flock = fcntl.flock
+        calls = []
+
+        def flaky_flock(fd, operation):
+            calls.append(operation)
+            if operation == fcntl.LOCK_UN and calls.count(fcntl.LOCK_UN) == 1:
+                raise OSError("unlock failed")
+            return real_flock(fd, operation)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("bosshunter.browser.ownership.get_runtime_url", return_value=tmp), \
+             patch("fcntl.flock", side_effect=flaky_flock):
+            with self.assertRaises(OSError):
+                with browser_execution():
+                    pass
+            # The thread lock must have been released despite the unlock
+            # error; before the fix this raised BrowserBusyError forever.
+            with browser_execution():
+                pass
+
     def test_nested_owner_allowed_other_thread_denied_then_released(self):
         errors = []
         def contender():

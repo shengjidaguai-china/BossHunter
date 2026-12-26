@@ -56,14 +56,20 @@ def browser_execution():
         yield
     finally:
         _local.depth = 0
-        if stream is not None:
-            if acquired:
-                if os.name == "nt":
-                    import msvcrt
-                    stream.seek(0)
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
-            stream.close()
-        _thread_lock.release()
+        try:
+            if stream is not None:
+                try:
+                    if acquired:
+                        if os.name == "nt":
+                            import msvcrt
+                            stream.seek(0)
+                            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+                        else:
+                            import fcntl
+                            fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+                finally:
+                    stream.close()
+        finally:
+            # A failing unlock/close must not leak the in-process lock:
+            # that would report the browser busy for the rest of the process.
+            _thread_lock.release()
