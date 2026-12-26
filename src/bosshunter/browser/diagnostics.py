@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 from rich.console import Console
+from rich.markup import escape
 
 from bosshunter.browser import evaluate, find_boss_tab, find_zhilian_tab
 from bosshunter.browser.runtime import check_node_available, ensure_runtime, get_runtime_url, runtime_health, runtime_targets
@@ -141,15 +142,16 @@ def print_browser_diagnostics(config: dict[str, Any] | None = None, console: Con
 
     node = result["node"]
     if node.get("available"):
-        out.print(f"[green]✓[/green] Node.js 可用: {node.get('version') or 'unknown'}")
+        out.print(f"[green]✓[/green] Node.js 可用: {escape(str(node.get('version') or 'unknown'))}")
     else:
         out.print("[red]✗[/red] Node.js 不可用")
         out.print("  BossHunter 内置浏览器运行时需要 Node.js。请安装 Node.js 22+ 后重试。")
 
+    runtime_url = escape(str(result["runtime_url"]))
     if result["runtime"]:
-        out.print(f"[green]✓[/green] BossHunter CDP Runtime 已启动: {result['runtime_url']}")
+        out.print(f"[green]✓[/green] BossHunter CDP Runtime 已启动: {runtime_url}")
     else:
-        out.print(f"[red]✗[/red] BossHunter CDP Runtime 未就绪: {result['runtime_url']}")
+        out.print(f"[red]✗[/red] BossHunter CDP Runtime 未就绪: {runtime_url}")
         if any("non-BossHunter" in error for error in result["errors"]):
             out.print("  端口已被非 BossHunter 服务占用，请停止旧的 CDP Proxy 或在 config.yaml 中修改 browser.proxy_port。")
         elif any("could not be started" in error for error in result["errors"]):
