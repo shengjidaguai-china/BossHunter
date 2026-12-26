@@ -1,5 +1,6 @@
 """Throttle module - Gaussian delay + burst penalty for anti-detection."""
 
+import math
 import random
 import re
 import time
@@ -203,5 +204,19 @@ class ProgressiveBackoff:
 
 
 def should_take_day_off(probability: float = 0.05) -> bool:
-    """Random chance to skip a day entirely (anti-pattern detection)."""
-    return random.random() < probability
+    """Random chance to skip a day entirely (anti-pattern detection).
+
+    Reject malformed config instead of silently resting every day
+    (probability > 1 or inf) or never resting (negative or NaN).
+    Numeric strings are accepted, matching the collectors that already
+    pass the config value through float().
+    """
+    if isinstance(probability, bool):
+        raise ValueError("throttle.day_off_probability 必须是 0 到 1 之间的数字")
+    try:
+        value = float(probability)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("throttle.day_off_probability 必须是 0 到 1 之间的数字") from exc
+    if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+        raise ValueError("throttle.day_off_probability 必须是 0 到 1 之间的数字")
+    return random.random() < value
