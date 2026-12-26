@@ -86,6 +86,31 @@ def test_scoring_selection_rejects_non_array_job_ids():
 		validate_options(scope="selected", job_ids="job-one")
 
 
+def test_scoring_selection_rejects_malformed_force_rescore_and_limit():
+	import math
+
+	# bool("false") is True, so a string must not confirm a full rescore.
+	for value in ("false", "0", 1, [0], None):
+		with pytest.raises(ValueError, match="force_rescore 必须是布尔值"):
+			validate_options(scope="all_scored", force_rescore=value)
+	for value in (math.inf, -math.inf, math.nan, 1.9):
+		with pytest.raises(ValueError, match="评分数量必须是正整数或全部"):
+			validate_options(limit=value)
+	assert validate_options(limit=10.0)["limit"] == 10
+	assert validate_options(scope="all_scored", force_rescore=True)["force_rescore"] is True
+
+
+def test_scoring_preview_tolerates_nonfinite_max_attempts(tmp_path):
+	import math
+
+	db = get_db(tmp_path / "preview.db")
+	try:
+		preview = preview_scoring(db, max_attempts_per_job=math.inf)
+	finally:
+		db.close()
+	assert preview["max_attempts_per_job"] == 2
+
+
 def test_pause_checkpoint_keeps_current_and_unstarted_jobs_for_recovery(tmp_path):
 	db_path = tmp_path / "checkpoint.db"
 	db = get_db(db_path)
