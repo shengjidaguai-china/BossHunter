@@ -2,6 +2,7 @@
 
 import time
 import json
+import re
 
 from rich.console import Console
 
@@ -100,7 +101,7 @@ JS_EXTRACT_CHAT_LIST = r"""
             || statusClass.includes('status-delivery')
             || /(myself|self|mine|outgoing|send)/.test(lastMsgClass);
         const isHrMessage = /(friend|other|incoming|receive)/.test(lastMsgClass);
-        const isSystemMessage = /正在与Boss.+沟通|近30天过滤了.+BOSS发来的消息|你与该职位竞争者PK情况|新岗位速递|VIP数据总结|根据你的历史开聊\/收藏岗位|根据你的开聊\/收藏岗位.+为你推荐\d+个新岗位|识别到以下新发布岗位你可能感兴趣|我是你的求职助手|感谢您使用VIP权益|(?:您的|VIP)权益已到期|点击续费vip|牛人vip怎么样|附件简历请求已发送|附件简历已发送给对方|附件简历.{0,80}已发送给Boss/i.test(lastMessage);
+        const isSystemMessage = /正在与Boss.+沟通|近30天过滤了.+BOSS发来的消息|你与该职位竞争者PK情况|新岗位速递|VIP数据总结|根据你的历史开聊\/收藏岗位|根据你的开聊\/收藏岗位.+为你推荐\d+个新岗位|识别到以下新发布岗位你可能感兴趣|我是你的求职助手|感谢您使用VIP权益|(?:您的|VIP)权益已到期|点击续费vip|牛人vip怎么样|^附件简历请求已发送[。.!！]*$|^(?:您的)?附件简历(?:[^，。！？!?]{1,76}\.(?:pdf|docx?))?已发送给(?:Boss|对方)[。.!！]*$/i.test(lastMessage);
         const lastDirection = isOurMessage ? 'me' : (isHrMessage ? 'hr' : 'unknown');
         const hasReply = !!lastMsgEl && lastDirection !== 'me' && !isSystemMessage;
 
@@ -239,10 +240,6 @@ JS_EXTRACT_CONVERSATION = r"""
     }
 
     function senderOf(msg, text) {
-        if (/正在与Boss.+沟通|近30天过滤了.+BOSS发来的消息|你与该职位竞争者PK情况|新岗位速递|VIP数据总结|根据你的历史开聊\/收藏岗位|根据你的开聊\/收藏岗位.+为你推荐\d+个新岗位|识别到以下新发布岗位你可能感兴趣|我是你的求职助手|感谢您使用VIP权益|(?:您的|VIP)权益已到期|点击续费vip|牛人vip怎么样|附件简历请求已发送|附件简历已发送给对方|附件简历.{0,80}已发送给Boss/i.test(text)) {
-            return 'system';
-        }
-
         const classNames = [msg, ...msg.querySelectorAll('[class]')]
             .map(el => String(el.className || '').toLowerCase())
             .join(' ');
@@ -252,6 +249,10 @@ JS_EXTRACT_CONVERSATION = r"""
         if (/(^|\s|[-_])(item-friend|message-other|message-receive|from-other|incoming)(\s|$|[-_])/.test(classNames)) {
             return 'hr';
         }
+        if (/正在与Boss.+沟通|近30天过滤了.+BOSS发来的消息|你与该职位竞争者PK情况|新岗位速递|VIP数据总结|根据你的历史开聊\/收藏岗位|根据你的开聊\/收藏岗位.+为你推荐\d+个新岗位|识别到以下新发布岗位你可能感兴趣|我是你的求职助手|感谢您使用VIP权益|(?:您的|VIP)权益已到期|点击续费vip|牛人vip怎么样|^附件简历请求已发送[。.!！]*$|^(?:您的)?附件简历(?:[^，。！？!?]{1,76}\.(?:pdf|docx?))?已发送给(?:Boss|对方)[。.!！]*$/i.test(text)) {
+            return 'system';
+        }
+
         return 'unknown';
     }
 
@@ -395,6 +396,12 @@ def _inspect_monitor_page(target_id: str, config: dict) -> None:
         _raise_monitor_risk(kind, config)
 
 
+def _monitor_progress(config: dict, text: str) -> None:
+    log = config.get("_workbench_log")
+    if callable(log):
+        log(text)
+
+
 def _open_monitor_tab(url: str, config: dict, *, background: bool = True) -> str | None:
     """Open one monitor page with an effective interval after every prior open attempt."""
     if stop_requested(config):
@@ -402,6 +409,7 @@ def _open_monitor_tab(url: str, config: dict, *, background: bool = True) -> str
     throttle = config.get("_monitor_request_throttle")
     stop_event = get_stop_event(config)
     if throttle is not None and bool(getattr(throttle, "has_marked_request", False)):
+        _monitor_progress(config, "页面操作安全冷却中，请稍候；可点击停止任务，不会连续快速重试")
         if throttle.wait(stop_event):
             return None
     access_guard = config.get("_platform_access_guard")
@@ -410,6 +418,7 @@ def _open_monitor_tab(url: str, config: dict, *, background: bool = True) -> str
             access_guard.reserve("monitor_page")
         except PlatformSafetyStop as exc:
             raise MonitorRiskDetected(exc.reason) from exc
+    _monitor_progress(config, "正在打开已有聊天列表" if "/chat" in url else "正在打开岗位页面")
     target_id = new_tab(url, background=background)
     if throttle is not None and hasattr(throttle, "mark"):
         # Record attempts as well as successful opens so retries cannot become a burst.
@@ -483,6 +492,54 @@ def _looks_like_non_rejection_action_card(text: str) -> bool:
     return False
 
 
+def _attachment_resume_notice(text: str) -> str:
+    """Recognize complete BOSS notices, never a request as proof of delivery."""
+    normalized = "".join(str(text or "").split()).rstrip("。.!！")
+    if normalized == "附件简历请求已发送":
+        return "requested"
+    if ("请求" not in normalized
+            and re.fullmatch(r"(?:您的)?附件简历(?:[^，。！？!?]{1,76}\.(?:pdf|docx?))?已发送给(?:Boss|对方)", normalized, re.IGNORECASE)):
+        return "sent"
+    return ""
+
+
+def _resume_notice_was_checked(db, job_id: str, conversation: dict) -> bool:
+    """Skip an unchanged verified preview, but let unread messages reopen it."""
+    if conversation.get("has_unread"):
+        return False
+    row = db.execute(
+        "SELECT action, detail FROM history WHERE job_id = ? ORDER BY id DESC LIMIT 1",
+        (job_id,),
+    ).fetchone()
+    return (
+        _row_text(row, "action") == "resume_notice_checked"
+        and _chat_list_fingerprint_from_detail(_row_text(row, "detail"))
+        == _reply_fingerprint_from_hr_question(conversation.get("last_message", ""))
+    )
+
+
+def _record_resume_notice_check(job_id: str, conversation: dict | None) -> None:
+    """Remember a completed notice check without claiming a resume was sent."""
+    if not _attachment_resume_notice((conversation or {}).get("last_message", "")):
+        return
+    db = get_db()
+    try:
+        if not db.execute(
+            "SELECT 1 FROM jobs WHERE id = ? AND deleted_at IS NULL "
+            "AND status IN ('sent', 'replied', 'needs_resume', 'resume_sent', 'follow_up_sent')",
+            (job_id,),
+        ).fetchone():
+            return
+        preview = dict(conversation, has_unread=False)
+        if not _resume_notice_was_checked(db, job_id, preview):
+            add_history(db, job_id, "resume_notice_checked", json.dumps({
+                "schema": "resume_notice.checked.v1",
+                "chat_list_last_message": _reply_fingerprint_from_hr_question(preview["last_message"]),
+            }, ensure_ascii=False))
+    finally:
+        db.close()
+
+
 def _looks_like_resume_request_card(text: str) -> bool:
     """Detect BOSS rich-card requests for the user's attachment resume.
 
@@ -491,6 +548,8 @@ def _looks_like_resume_request_card(text: str) -> bool:
     with an action or request signal.
     """
     text = text or ""
+    if _attachment_resume_notice(text):
+        return False
     attachment_signals = ["附件简历", "您的附件简历", "我的附件简历"]
     intent_signals = ["是否同意", "同意", "想要一份", "请求", "获取", "发送", "发给"]
     rejection_context = ["不匹配", "不合适", "不太合适", "不符合", "不太符合", "很遗憾", "无法推进", "祝", "已招满", "岗位已关闭"]
@@ -593,13 +652,11 @@ def _looks_like_system_message(text: str) -> bool:
         "vip权益已到期",
         "点击续费vip",
         "牛人vip怎么样",
-        "附件简历请求已发送",
-        "附件简历已发送给对方",
     )
     return (
         any(marker in normalized for marker in system_markers)
         or any(marker in normalized_lower for marker in assistant_markers)
-        or ("附件简历" in normalized and "已发送给Boss" in normalized)
+        or bool(_attachment_resume_notice(text))
     )
 
 
@@ -623,12 +680,18 @@ def _reconcile_conversation_messages(messages: list[dict], job: dict) -> list[di
         message = dict(raw_message) if isinstance(raw_message, dict) else {}
         text = str(message.get("text") or "")
         sender = str(message.get("sender") or "unknown")
-        strong_resume_request = (
+        notice = _attachment_resume_notice(text)
+        strong_resume_request = not notice and (
             message.get("kind") == "resume_request_card"
             or _looks_like_resume_request_card(text)
         )
-        if _looks_like_system_message(text) and not strong_resume_request:
+        # A participant can quote a notice. Only a system row is a receipt.
+        if notice and sender in {"hr", "me", "unknown"}:
+            message["kind"] = "message"
+        elif notice or (_looks_like_system_message(text) and not strong_resume_request):
             sender = "system"
+            if notice:
+                message["kind"] = "message"
         elif _matches_own_greeting(text, greeting):
             sender = "me"
         elif strong_resume_request and sender in {"unknown", "system"}:
@@ -653,6 +716,8 @@ def _reconcile_outbound_chat_preview(
         return messages
     preview = _normalized_message_text(str((conversation or {}).get("last_message") or ""))
     for message in reversed(messages):
+        if _attachment_resume_notice(message.get("text", "")):
+            continue
         full_text = _normalized_message_text(str(message.get("text") or ""))
         if preview and (
             full_text == preview
@@ -918,6 +983,7 @@ def _open_conversation(job: dict, config: dict) -> str | None:
     # Strategy A: Via job URL (try up to 2 times)
     if job_url:
         for attempt in range(2):
+            _monitor_progress(config, f"定位原会话：岗位页面尝试 {attempt + 1}/2")
             target_id = _open_monitor_tab(job_url, config)
             if not target_id:
                 _record_page_failure_unless_stopped(config)
@@ -940,8 +1006,23 @@ def _open_conversation(job: dict, config: dict) -> str | None:
                 close_tab(target_id)
                 return None
 
-            # Click "继续沟通" or similar chat button
-            if click(target_id, ".btn-startchat") or click(target_id, "[ka*='chat']"):
+            # Recontact must open an existing thread, never initiate a new greeting.
+            if config.get("_monitor_existing_conversation_only"):
+                opened = evaluate(target_id, """(() => {
+                    const button = [...document.querySelectorAll('.btn-startchat, [ka*="chat"]')]
+                        .find(el => /继续沟通|继续聊/.test(el.innerText || el.textContent || ''));
+                    if (!button) return JSON.stringify({opened:false});
+                    button.click();
+                    return JSON.stringify({opened:true});
+                })()""")
+                try:
+                    opened = json.loads(opened) if isinstance(opened, str) else opened
+                    chat_opened = isinstance(opened, dict) and opened.get("opened") is True
+                except (ValueError, TypeError):
+                    chat_opened = False
+            else:
+                chat_opened = click(target_id, ".btn-startchat") or click(target_id, "[ka*='chat']")
+            if chat_opened:
                 if _wait_or_stop(config, 3) or not _wait_for_page_or_stop(target_id, config, timeout=10):
                     close_tab(target_id)
                     _record_page_failure_unless_stopped(config)
@@ -964,6 +1045,7 @@ def _open_conversation(job: dict, config: dict) -> str | None:
 
             close_tab(target_id)
             _record_page_failure_unless_stopped(config)
+            _monitor_progress(config, "原岗位未能打开已有会话，将按安全间隔重试或跳过；尚未发送")
             if attempt == 0:
                 if _wait_or_stop(config, 2):
                     return None
@@ -981,6 +1063,11 @@ def _open_conversation_from_chat_list(
 ) -> str | None:
     """Open conversation from chat list. Matches by name+company, then company-only fallback."""
     if stop_requested(config):
+        return None
+    hr_name = (job.get("hr_name") or "").strip()
+    company = (job.get("company") or "").strip()
+    if config.get("_monitor_require_exact_identity") and (not hr_name or not company):
+        _monitor_progress(config, "缺少 HR 身份，无法安全匹配聊天列表，已跳过回退；尚未发送")
         return None
     monitor_cfg = config.get("monitor", {})
     chat_url = monitor_cfg.get("chat_url", "https://www.zhipin.com/web/geek/chat")
@@ -1002,14 +1089,24 @@ def _open_conversation_from_chat_list(
         close_tab(target_id)
         return None
 
-    hr_name = (job.get("hr_name") or "").strip()
-    company = (job.get("company") or "").strip()
-
     # Build JS that tries: 1) exact hr_name+company match, 2) company-only match
     js_click_chat = f"""
     (async () => {{
-        const items = document.querySelectorAll('li[role=listitem]');
+        let items = [...document.querySelectorAll('li[role=listitem]')];
         let companyOnlyMatch = null;
+        const strictIdentity = {json.dumps(bool(config.get('_monitor_require_exact_identity')))};
+        if (strictIdentity) {{
+            const expectedHr = {json.dumps(hr_name, ensure_ascii=False)};
+            const expectedCompany = {json.dumps(company, ensure_ascii=False)};
+            if (!expectedHr || !expectedCompany) return JSON.stringify({{success:false, error:'missing_identity'}});
+            items = items.filter(item => {{
+                const name = (item.querySelector('.name-text')?.textContent || '').trim();
+                const spans = item.querySelector('.name-box')?.querySelectorAll('span') || [];
+                const comp = spans.length >= 2 ? (spans[1].textContent || '').trim() : '';
+                return name === expectedHr && comp === expectedCompany;
+            }});
+            if (items.length !== 1) return JSON.stringify({{success:false, error:'ambiguous_identity'}});
+        }}
 
         for (const item of items) {{
             const nameEl = item.querySelector('.name-text');
@@ -1046,7 +1143,7 @@ def _open_conversation_from_chat_list(
         }}
 
         // Fallback: company-only match (when hr_name is empty or not found)
-        if (companyOnlyMatch) {{
+        if (!strictIdentity && companyOnlyMatch) {{
             const fc = companyOnlyMatch.querySelector('.friend-content') || companyOnlyMatch;
             const rect = fc.getBoundingClientRect();
             const x = rect.x + rect.width / 2;
@@ -1292,6 +1389,25 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
             break
         matched_job = _match_conversation_to_job(conv, all_tracked_jobs)
         if matched_job:
+            # A system preview can hide the HR request. Verify the full thread;
+            # neither a list preview nor a request-sent notice proves delivery.
+            notice = _attachment_resume_notice(conv.get("last_message", ""))
+            if notice:
+                if notice == "sent" and matched_job.get("status") == "resume_sent" and not conv.get("has_unread"):
+                    continue
+                pending = _get_unresolved_pending_reply(db, matched_job["id"])
+                handled = _get_latest_handled_reply(db, matched_job["id"])
+                if (
+                    (pending and _chat_list_fingerprint_from_detail(_row_text(pending, "detail"))
+                     and _pending_matches_chat_list(_row_text(pending, "detail"), conv))
+                    or (handled and _handled_reply_matches_chat_list(_row_text(handled, "detail"), conv))
+                    or _resume_notice_was_checked(db, matched_job["id"], conv)
+                ):
+                    continue
+                results.append({"job": matched_job, "conversation": conv})
+                if len(results) >= max_conversations:
+                    break
+                continue
             is_outbound = (
                 conv.get("last_direction") == "me"
                 or bool(conv.get("is_our_message"))
@@ -1481,6 +1597,7 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
     """Handle a single conversation that has an HR reply.
 
     Returns action taken: 'stopped', 'recorded_user_reply', 'skipped_user_replied',
+    'recorded_resume_sent', 'skipped_unverified_resume_notice',
     'skipped_existing_resume', 'rejected', 'needs_resume', 'auto_replied',
     or 'failed'.
     """
@@ -1533,9 +1650,48 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
 
     _monitor_safety_guard(config).record_page_success()
 
+    # Only a full-thread receipt after the latest HR message confirms delivery.
+    # An older receipt must not hide a new request, rejection or question.
+    last_hr = max((i for i, m in enumerate(messages) if m.get("sender") == "hr"), default=-1)
+    last_receipt = max((i for i, m in enumerate(messages)
+                        if m.get("sender") == "system"
+                        and _attachment_resume_notice(m.get("text", "")) == "sent"), default=-1)
+    if last_receipt >= 0 and last_receipt > last_hr and not _detect_rejection(messages):
+        if stop_requested(config):
+            close_tab(target_id)
+            return "stopped"
+        db = get_db()
+        try:
+            changed = db.execute(
+                "UPDATE jobs SET status = 'resume_sent', updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND deleted_at IS NULL "
+                "AND status IN ('sent', 'replied', 'needs_resume', 'follow_up_sent')",
+                (job["id"],),
+            ).rowcount
+            if changed:
+                add_history(db, job["id"], "resume_sent", "已核对完整会话中的附件简历发送回执（未自动发送）")
+            db.commit()
+            current = db.execute(
+                "SELECT status FROM jobs WHERE id = ? AND deleted_at IS NULL",
+                (job["id"],),
+            ).fetchone()
+        finally:
+            db.close()
+        # A receipt does not replace the user's later reply. Use the current
+        # status so a stale 'sent' scan snapshot cannot revert resume_sent.
+        recorded_reply = _row_text(current, "status") == "resume_sent" and _record_external_user_reply(
+            {**job, "status": "resume_sent"}, messages, conversation,
+        )
+        close_tab(target_id)
+        if recorded_reply:
+            return "recorded_user_reply"
+        return "recorded_resume_sent" if changed else "skipped_existing_resume"
+
     # Check if I already replied after the last HR message
     if _check_if_i_already_replied(messages):
         recorded = _record_external_user_reply(job, messages, conversation)
+        if not recorded:
+            _record_resume_notice_check(job["id"], conversation)
         console.print(
             "[green]    ✓ 已同步 BOSS 中手动发送的回复[/green]"
             if recorded else "[dim]    我已回复，且本轮无需重复同步[/dim]"
@@ -1543,11 +1699,18 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
         close_tab(target_id)
         return "recorded_user_reply" if recorded else "skipped_user_replied"
 
+    if (_attachment_resume_notice((conversation or {}).get("last_message", ""))
+            and not _get_hr_messages_after_last_reply(messages)):
+        _record_resume_notice_check(job["id"], conversation)
+        close_tab(target_id)
+        return "skipped_unverified_resume_notice"
+
     db = get_db()
     existing_pending_reply = _has_existing_pending_reply(db, job["id"], messages)
     db.close()
     if existing_pending_reply:
         console.print("[dim]    相同HR消息已有待确认回复，跳过重复处理[/dim]")
+        _record_resume_notice_check(job["id"], conversation)
         close_tab(target_id)
         return "skipped_existing_pending"
 
@@ -1556,6 +1719,7 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
     db.close()
     if already_handled_reply:
         console.print("[dim]    相同HR消息已处理过，跳过重复回复[/dim]")
+        _record_resume_notice_check(job["id"], conversation)
         close_tab(target_id)
         return "skipped_handled_reply"
 
@@ -1582,6 +1746,7 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
         db.close()
         if already_generated_resume:
             console.print("[dim]    定制简历已生成过，跳过重复生成和重复记录[/dim]")
+            _record_resume_notice_check(job["id"], conversation)
             close_tab(target_id)
             return "skipped_existing_resume"
 
@@ -1659,12 +1824,14 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
                 messages,
                 f"附件简历卡片请求已识别，未自动发送在线简历，定制PDF待手动发送: {resume_path}",
                 "needs_resume.v1",
+                conversation=conversation,
             )
         else:
             history_detail = _build_reply_detail(
                 messages,
                 f"{portfolio_status}，定制PDF待手动发送: {resume_path}",
                 "needs_resume.v1",
+                conversation=conversation,
             )
 
         if stop_requested(config):
@@ -2152,6 +2319,8 @@ def monitor_and_send_resumes(config: dict) -> dict:
                 break
             if action in (
                 "recorded_user_reply",
+                "recorded_resume_sent",
+                "skipped_unverified_resume_notice",
                 "skipped_user_replied",
                 "skipped_existing_resume",
                 "skipped_existing_pending",
