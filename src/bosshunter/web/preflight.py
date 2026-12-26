@@ -27,6 +27,34 @@ from bosshunter.collection.orchestrator import normalize_collection_options
 VALID_MODES = {"full", "collect", "rescore", "monitor"}
 
 
+def _header_credential(value: object) -> str | None:
+	"""Return a header-safe credential, or None if it contains illegal characters.
+
+	首尾空白（env 凭证常见的尾随换行）直接 strip；内部空白、控制字符或
+	非 ASCII 字符（如误填中文占位符）会让 httpx 请求头规范化抛
+	UnicodeEncodeError 或误报连接失败，须在发请求前拦下。空值返回 ""。
+	"""
+	if value is None:
+		return ""
+	if not isinstance(value, str):
+		return None
+	cleaned = value.strip()
+	if any(ord(char) <= 32 or ord(char) >= 127 for char in cleaned):
+		return None
+	return cleaned
+
+
+def _invalid_credential_check(severity: str) -> dict[str, str]:
+	return _check(
+		"ai_credentials",
+		"AI API Key",
+		severity,
+		"API Key 包含非法字符",
+		"当前 API Key/Auth Token 含有空格、换行或非 ASCII 字符（如误填中文占位符），请重新粘贴完整凭证后保存。",
+		"config",
+	)
+
+
 def collect_preflight_checks(mode: str, config: dict, options: dict | None = None) -> list[dict[str, str]]:
 	"""Collect configuration, AI connectivity, and browser readiness checks."""
 	collection_options = None
@@ -144,7 +172,9 @@ def _check_ai_connection(config: dict, required: bool) -> list[dict[str, str]]:
 	severity = "error" if required else "warning"
 	provider = get_ai_provider(config)
 	service = get_ai_service(config)
-	credential = get_ai_api_key(config)
+	credential = _header_credential(get_ai_api_key(config))
+	if credential is None:
+		return [_invalid_credential_check(severity)]
 	key_source = get_ai_key_source(config)
 	base_url_value = get_ai_base_url(config)
 	base_url_source = get_ai_base_url_source(config)
@@ -193,13 +223,16 @@ def _check_ai_connection(config: dict, required: bool) -> list[dict[str, str]]:
 		models_url = f"{root}/models" if root.endswith('/v1') else f"{root}/v1/models"
 		# 凭证块整体优先：config 任一凭证字段非空就不读 env，与 credentials 解析保持一致。
 		if ai_cfg.get("api_key") or ai_cfg.get("auth_token"):
-			auth_token = ai_cfg.get("auth_token")
+			raw_auth_token = ai_cfg.get("auth_token")
 		else:
-			auth_token = os.environ.get("ANTHROPIC_AUTH_TOKEN")
+			raw_auth_token = os.environ.get("ANTHROPIC_AUTH_TOKEN")
+		auth_token = _header_credential(raw_auth_token)
+		if auth_token is None:
+			return [_invalid_credential_check(severity)]
 		headers = (
 			{"Authorization": f"Bearer {auth_token}"}
 			if auth_token
-			else {"x-api-key": str(credential)}
+			else {"x-api-key": credential}
 		)
 		headers["anthropic-version"] = "2023-06-01"
 
