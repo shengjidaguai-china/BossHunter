@@ -622,9 +622,17 @@ def _source_job_id(url: str, attrs: dict[str, str] | None = None) -> str:
 
 def _detail_url(url: str, source_job_id: str) -> str:
     """Return a direct detail URL, falling back to the card's platform ID."""
-    candidate_url = urljoin(DETAIL_BASE_URL, str(url or "").strip())
-    parsed = urlparse(candidate_url)
-    if parsed.netloc.lower().endswith("zhaopin.com") and DETAIL_PATH_PATTERN.search(parsed.path):
+    try:
+        candidate_url = urljoin(DETAIL_BASE_URL, str(url or "").strip())
+        parsed = urlparse(candidate_url)
+        host = (parsed.hostname or "").rstrip(".")
+    except ValueError:
+        candidate_url, parsed, host = "", urlparse(""), ""
+    if (
+        parsed.scheme == "https"
+        and (host == "zhaopin.com" or host.endswith(".zhaopin.com"))
+        and DETAIL_PATH_PATTERN.search(parsed.path)
+    ):
         return candidate_url
     source_job_id = str(source_job_id or "").strip()
     if source_job_id:
@@ -1094,9 +1102,11 @@ class ZhilianCollector:
         education = str(
             item.get("education") or item.get("degree") or ""
         ).strip()
-        url_str = str(item.get("url") or item.get("positionURL") or "").strip()
-        if not url_str:
-            url_str = _detail_url("", job_id)
+        # Route the API-provided URL through the same host validation as
+        # DOM cards: a foreign/non-https value falls back to the canonical
+        # detail URL built from the platform job id instead of being stored
+        # as a clickable link attributed to a Zhilian posting.
+        url_str = _detail_url(str(item.get("url") or item.get("positionURL") or ""), job_id)
         return JobCandidate(
             platform="zhilian",
             source_job_id=job_id,

@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from bosshunter.ai.prefilter import salary_filter_result
 from bosshunter.browser import close_tab, evaluate, get_page_targets, new_tab
@@ -193,6 +193,25 @@ JS_FETCH_API_PAGE = r"""
     }
 })()
 """
+
+
+def _validated_51job_url(raw: object) -> str:
+    """Keep only https URLs on a 51job host from the API payload.
+
+    ``jobHref`` is stored and later rendered as the job link; a foreign
+    or non-http(s) value (compromised/malformed payload) must not become
+    a clickable link attributed to a 51job posting. An empty URL keeps
+    the candidate usable without a misleading link.
+    """
+    url = str(raw or "").strip()
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").rstrip(".")
+    if parsed.scheme == "https" and (host == "51job.com" or host.endswith(".51job.com")):
+        return url
+    return ""
 
 
 def _wait_or_stop(stop_event, seconds: float) -> bool:
@@ -615,7 +634,7 @@ class Job51Collector:
             hr_title=(item.get("hrPosition") or "").strip(),
             company_size=(item.get("companySizeString") or "").strip(),
             company_industry=(item.get("industryType1Str") or "").strip(),
-            url=(item.get("jobHref") or "").strip(),
+            url=_validated_51job_url(item.get("jobHref")),
             source_keyword=keyword,
         )
 

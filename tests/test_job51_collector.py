@@ -1103,3 +1103,25 @@ class Job51ResumeTTLAndStitchGapTests(TestCase):
                 allow_internship=False, salary_min=15, salary_max=20,
             )
         self.assertIn(2, fetched_pages)
+
+
+class Job51CandidateUrlHostTests(TestCase):
+    def test_foreign_or_non_https_job_href_is_dropped(self):
+        base = {"jobId": "job-1", "jobName": "AI工程师", "fullCompanyName": "示例公司"}
+        for href in (
+            "https://evil.example/phish",
+            "https://jobs.51job.com.evil.example/job-1.html",
+            "https://evil51job.com/job-1.html",
+            "javascript:alert(1)",
+            "http://jobs.51job.com/job-1.html",
+        ):
+            with self.subTest(href=href):
+                cand = Job51Collector._item_to_candidate(
+                    {**base, "jobHref": href}, "上海", "020000", "AI",
+                )
+                self.assertEqual(cand.url, "")
+        cand = Job51Collector._item_to_candidate(
+            {**base, "jobHref": "https://jobs.51job.com/shanghai/job-1.html"},
+            "上海", "020000", "AI",
+        )
+        self.assertEqual(cand.url, "https://jobs.51job.com/shanghai/job-1.html")
