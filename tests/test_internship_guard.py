@@ -894,3 +894,40 @@ console.log("internship card tags DOM: ok");
     result = subprocess.run([node, "-e", code], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.strip() == "internship card tags DOM: ok"
+
+
+@pytest.mark.parametrize("title", [
+    "Internal Tools Engineer",
+    "International Sales Manager",
+    "Internet Product Manager",
+    "Internal Audit Specialist",
+])
+def test_english_intern_substring_is_not_an_internship(title):
+    """Internal/International/Internet contain 'intern' but are full-time roles."""
+    from bosshunter.ai.prefilter import _contains_internship_signal
+    from bosshunter.collection.platforms.job51 import _is_internship as job51_is_internship
+    from bosshunter.collection.platforms.liepin import _is_internship as liepin_is_internship
+    from bosshunter.collection.platforms.zhilian import _is_internship as zhilian_is_internship
+    from bosshunter.employment import has_internship_title_signal
+
+    assert has_internship_title_signal(title) is False
+    assert _contains_internship_signal({"title": title}) is False
+    assert liepin_is_internship(title) is False
+    assert zhilian_is_internship(title) is False
+    assert job51_is_internship(title, "") is False
+    job = {"title": title, "company": "Acme", "salary": "20-30K", "jd": ""}
+    assert quick_score(job, {"profile": {"allow_internship": False}})[0] > 0
+
+
+@pytest.mark.parametrize("title", [
+    "Software Intern",
+    "Internship Program 2027",
+    "2027 Intern（后端）",
+    "Interns Wanted",
+    "AI实习工程师",
+    "管培生",
+])
+def test_real_internship_titles_still_match(title):
+    from bosshunter.employment import has_internship_title_signal
+
+    assert has_internship_title_signal(title) is True
