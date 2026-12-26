@@ -7,7 +7,7 @@ from pathlib import Path
 from threading import Event
 from typing import Any
 
-from bosshunter.browser.client import RuntimeClient
+from bosshunter.browser.client import RuntimeClient, _sanitize_timeout
 from bosshunter.browser.runtime import ensure_runtime, get_runtime_url, set_browser_config
 
 CDP_PROXY_URL = get_runtime_url()
@@ -155,7 +155,7 @@ def get_page_info(target_id: str) -> dict | None:
 
 def wait_for_load(target_id: str, timeout: float = 10.0, *, stop_event: Event | None = None) -> bool:
     """Wait for page ready state to become complete."""
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + _sanitize_timeout(timeout, 10.0)
     while time.monotonic() < deadline:
         if stop_event is not None and stop_event.is_set():
             return False

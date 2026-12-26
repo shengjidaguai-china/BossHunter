@@ -2,12 +2,35 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from bosshunter.browser.runtime import get_runtime_url
+
+
+def _sanitize_timeout(value: object, default: float) -> float:
+    """Return a finite positive timeout, falling back to ``default``.
+
+    ``evaluate``/``wait_for_load`` expose ``timeout`` to callers across the
+    codebase; a malformed value (a quoted number, ``.inf``/``.nan``,
+    ``None``, a container, a huge int) otherwise reaches
+    httpx / ``time.monotonic`` arithmetic and raises TypeError/ValueError/
+    OverflowError outside the client's HTTPError degradation, or (``None`` /
+    ``inf``) waits forever. Numeric strings keep their value; finite values
+    are capped so a typo cannot hang a batch indefinitely.
+    """
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(parsed) or parsed <= 0:
+        return default
+    return min(parsed, 600.0)
 
 
 class RuntimeClient:
@@ -49,7 +72,7 @@ class RuntimeClient:
                 f"{self.base_url}/eval",
                 params={"target": target_id},
                 content=expression,
-                timeout=timeout,
+                timeout=_sanitize_timeout(timeout, 30.0),
                 trust_env=False,
             )
             if response.status_code == 200:
