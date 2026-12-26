@@ -848,6 +848,25 @@ def _recontact_conversation_state(target_id: str, job: dict) -> str:
 
 
 def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tuple[dict, str | None]:
+    tab_holder: dict[str, str] = {}
+    try:
+        return _send_greeting_once_impl(job, greeting, throttle_config, tab_holder)
+    except BaseException:
+        # Normal return paths close the tab themselves or hand its id to the
+        # caller; only an unexpected exception leaves it orphaned. Close the
+        # current tab (which may be the adopted chat tab) and re-raise.
+        target_id = tab_holder.get("target_id")
+        if target_id:
+            try:
+                close_tab(target_id)
+            except Exception:
+                pass
+        raise
+
+
+def _send_greeting_once_impl(
+    job: dict, greeting: str, throttle_config: dict, tab_holder: dict[str, str]
+) -> tuple[dict, str | None]:
     stop_event = throttle_config.get("_workbench_stop_event")
     existing_only = bool(throttle_config.get("_recontact_existing_only"))
     window_checker = throttle_config.get("_send_window_checker")
@@ -877,6 +896,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
     target_id = new_tab(job["url"], background=True)
     if not target_id:
         return {"success": False, "error": "open_page_failed", "history_detail": "无法打开页面", "skip_backoff": True}, None
+    tab_holder["target_id"] = target_id
 
     _sender_progress(throttle_config, "岗位详情已打开，检查是否仍在招聘") if existing_only else None
 
@@ -963,6 +983,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
     )
     if chat_ready.get("success"):
         target_id = _adopt_chat_target(target_id, chat_ready)
+        tab_holder["target_id"] = target_id
     if chat_ready.get("error") == "stopped":
         return chat_ready, None
     if not chat_ready.get("success") and not existing_only and contact_action not in {
@@ -996,6 +1017,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
             )
             if chat_ready.get("success"):
                 target_id = _adopt_chat_target(target_id, chat_ready)
+                tab_holder["target_id"] = target_id
             if chat_ready.get("error") == "stopped":
                 return chat_ready, None
 
