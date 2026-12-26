@@ -3533,6 +3533,9 @@ def api_jobs_soft_delete():
 	db = _get_web_db()
 	try:
 		body, job_ids = _job_action_payload()
+		reason = body.get("reason")
+		if reason is not None and not isinstance(reason, str):
+			return _json_response({"error": "删除原因必须是文本"}, 400)
 		with job_mutation_lock:
 			conflict = _active_task_mutation_error()
 			if conflict is not None:
@@ -3542,7 +3545,7 @@ def api_jobs_soft_delete():
 				db,
 				job_ids,
 				confirmed=body.get("confirmed") is True,
-				reason=str(body.get("reason") or "用户移入回收站"),
+				reason=reason or "用户移入回收站",
 			)
 		return _json_response(result)
 	except (ValueError, JobDeletionConflictError) as exc:

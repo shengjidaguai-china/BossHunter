@@ -4320,6 +4320,81 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertEqual(history_actions[1]["action"], "reply_dismissed")
         self.assertIn("Web Dashboard 放弃回复建议", history_actions[1]["detail"])
 
+    def test_web_api_soft_delete_rejects_non_string_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("soft-delete-reason"))
+                insert_job(db, _job("soft-delete-default"))
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            for reason in ({"text": "不合适"}, ["不合适"], 123, True):
+                with self.subTest(reason=reason):
+                    status, _, body = self._request(
+                        "/api/jobs/soft-delete",
+                        method="POST",
+                        json_body={
+                            "job_ids": ["soft-delete-reason"],
+                            "confirmed": True,
+                            "reason": reason,
+                        },
+                    )
+                    self.assertTrue(status.startswith("400"), body)
+                    self.assertIn("删除原因必须是文本", json.loads(body)["error"])
+
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                row = db.execute(
+                    "SELECT deleted_at, deleted_reason FROM jobs WHERE id = ?",
+                    ("soft-delete-reason",),
+                ).fetchone()
+            finally:
+                db.close()
+            self.assertIsNone(row["deleted_at"])
+            self.assertFalse(row["deleted_reason"])
+
+            status, _, body = self._request(
+                "/api/jobs/soft-delete",
+                method="POST",
+                json_body={
+                    "job_ids": ["soft-delete-reason"],
+                    "confirmed": True,
+                    "reason": "薪资不匹配",
+                },
+            )
+            self.assertTrue(status.startswith("200"), body)
+            status, _, body = self._request(
+                "/api/jobs/soft-delete",
+                method="POST",
+                json_body={
+                    "job_ids": ["soft-delete-default"],
+                    "confirmed": True,
+                    "reason": None,
+                },
+            )
+            self.assertTrue(status.startswith("200"), body)
+
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                reasons = {
+                    row["id"]: row["deleted_reason"]
+                    for row in db.execute(
+                        "SELECT id, deleted_reason FROM jobs WHERE deleted_at IS NOT NULL"
+                    ).fetchall()
+                }
+            finally:
+                db.close()
+            self.assertEqual(
+                reasons,
+                {
+                    "soft-delete-reason": "薪资不匹配",
+                    "soft-delete-default": "用户移入回收站",
+                },
+            )
+
     def test_web_api_history_reply_records_resolution_history(self):
         # Arrange
         with tempfile.TemporaryDirectory() as tmp:
