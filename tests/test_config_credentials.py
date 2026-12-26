@@ -113,6 +113,133 @@ class ConfigCredentialsTests(unittest.TestCase):
             self.assertNotIn(api_key, config_path.read_text(encoding="utf-8"))
             self.assertTrue(private_path.exists())
 
+    def test_credentials_path_does_not_collide_across_config_names(self):
+        base = Path("runtime")
+        canonical = credentials_path_for(base / "config.yaml")
+        self.assertEqual(canonical, base / ".config.credentials.yaml")
+        others = {
+            credentials_path_for(base / name)
+            for name in ("config.yml", ".config.yaml", "config", "config.YAML")
+        }
+        self.assertNotIn(canonical, others)
+        self.assertEqual(len(others), 4)
+
+    def test_migrate_claims_legacy_shared_credentials_for_yml_only_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.yml"
+            legacy_path = Path(tmp) / ".config.credentials.yaml"
+            private_path = credentials_path_for(config_path)
+            config_path.write_text(
+                yaml.safe_dump({"ai": {"service": "anthropic"}}, sort_keys=False),
+                encoding="utf-8",
+            )
+            legacy_path.write_text(
+                yaml.safe_dump(
+                    {
+                        "ai": {
+                            "api_key": "legacy-yml-api-key",
+                            "auth_token": "legacy-yml-auth-token",
+                            "local_cli_grant": "legacy-yml-local-cli-grant",
+                        }
+                    },
+                    sort_keys=False,
+                ),
+                encoding="utf-8",
+            )
+
+            self.assertTrue(migrate_legacy_credentials(config_path))
+            self.assertFalse(migrate_legacy_credentials(config_path))
+
+            self.assertFalse(legacy_path.exists())
+            self.assertTrue(private_path.exists())
+            loaded = load_config(config_path)["ai"]
+            self.assertEqual(loaded["api_key"], "legacy-yml-api-key")
+            self.assertEqual(loaded["auth_token"], "legacy-yml-auth-token")
+            self.assertEqual(loaded["local_cli_grant"], "legacy-yml-local-cli-grant")
+
+            # A per-name credentials file is never overwritten by a later
+            # shared file reappearing next to it.
+            legacy_path.write_text(
+                yaml.safe_dump({"ai": {"api_key": "other-config-api-key"}}, sort_keys=False),
+                encoding="utf-8",
+            )
+            self.assertFalse(migrate_legacy_credentials(config_path))
+            self.assertTrue(legacy_path.exists())
+            self.assertEqual(load_config(config_path)["ai"]["api_key"], "legacy-yml-api-key")
+
+    def test_migrate_does_not_claim_shared_credentials_when_canonical_config_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            canonical_path = Path(tmp) / "config.yaml"
+            yml_path = Path(tmp) / "config.yml"
+            legacy_path = Path(tmp) / ".config.credentials.yaml"
+            for path in (canonical_path, yml_path):
+                path.write_text(
+                    yaml.safe_dump({"ai": {"service": "anthropic"}}, sort_keys=False),
+                    encoding="utf-8",
+                )
+            legacy_path.write_text(
+                yaml.safe_dump({"ai": {"api_key": "canonical-api-key"}}, sort_keys=False),
+                encoding="utf-8",
+            )
+
+            self.assertFalse(migrate_legacy_credentials(yml_path))
+
+            # The shared file belongs to config.yaml and stays untouched.
+            self.assertTrue(legacy_path.exists())
+            self.assertFalse(credentials_path_for(yml_path).exists())
+            self.assertEqual(load_config(canonical_path)["ai"]["api_key"], "canonical-api-key")
+            self.assertNotIn("api_key", load_config(yml_path)["ai"])
+
+    def test_credentials_path_collisions_from_dotted_and_extensionless_names(self):
+        base = Path("runtime")
+        # Canonical names keep their existing credentials path.
+        self.assertEqual(
+            credentials_path_for(base / "a.b.yaml"), base / ".a.b.credentials.yaml"
+        )
+        self.assertEqual(
+            credentials_path_for(base / "config..yaml"), base / ".config..credentials.yaml"
+        )
+        # These pairs used to map onto the canonical paths above.
+        self.assertNotEqual(
+            credentials_path_for(base / "a.b"), credentials_path_for(base / "a.b.yaml")
+        )
+        self.assertNotEqual(
+            credentials_path_for(base / "config"), credentials_path_for(base / "config..yaml")
+        )
+        names = (
+            "config.yaml",
+            "config.yml",
+            ".config.yaml",
+            "config",
+            "config..yaml",
+            "config.YAML",
+            "config.",
+            "a.yaml",
+            "a.b.yaml",
+            "a.b",
+            ".a.yaml",
+            "a.yml",
+            ".yaml",
+            "..yaml",
+        )
+        paths = {credentials_path_for(base / name) for name in names}
+        self.assertEqual(len(paths), len(names))
+
+    def test_saving_one_config_keeps_other_configs_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            yaml_path = Path(tmp) / "config.yaml"
+            yml_path = Path(tmp) / "config.yml"
+            save_config({"ai": {"api_key": "yaml-config-key"}}, yaml_path)
+            save_config({"ai": {"api_key": "yml-config-key"}}, yml_path)
+
+            self.assertEqual(load_config(yaml_path)["ai"]["api_key"], "yaml-config-key")
+            self.assertEqual(load_config(yml_path)["ai"]["api_key"], "yml-config-key")
+
+            # Clearing credentials for one config must not delete the other's.
+            save_config({"ai": {"service": "anthropic"}}, yml_path)
+            self.assertEqual(load_config(yaml_path)["ai"]["api_key"], "yaml-config-key")
+            self.assertNotIn("api_key", load_config(yml_path)["ai"])
+
 
 if __name__ == "__main__":
     unittest.main()

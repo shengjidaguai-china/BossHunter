@@ -273,8 +273,17 @@ DEFAULTS: dict[str, Any] = {
 def credentials_path_for(config_path: Path | None = None) -> Path:
     """Return the local credentials file paired with a config file."""
     config_path = Path(config_path or "config.yaml")
-    stem = config_path.stem.lstrip(".") or "config"
-    return config_path.with_name(f".{stem}.credentials.yaml")
+    if config_path.suffix == ".yaml" and not config_path.name.startswith("."):
+        # Canonical name kept for compatibility with existing installs.
+        return config_path.with_name(f".{config_path.stem}.credentials.yaml")
+    # Other names (config.yml, .config.yaml, extensionless) must not share
+    # the canonical file: saving one config would overwrite or delete the
+    # credentials paired with the other. Encode the full original name
+    # behind a leading "..": a canonical name's stem never starts with ".",
+    # so canonical paths (".<stem>.credentials.yaml") can never start with
+    # "..", and the full name keeps non-canonical paths distinct from each
+    # other (e.g. "a.b" vs "a.b.yaml", "config" vs "config..yaml").
+    return config_path.with_name(f"..{config_path.name}.credentials.yaml")
 
 
 def load_config(config_path: Path | None = None) -> dict[str, Any]:
@@ -356,18 +365,43 @@ def validate_config_send_windows(config: dict[str, Any]) -> None:
     validate_send_windows(throttle.get("send_windows", DEFAULTS["throttle"]["send_windows"]))
 
 
+def _claim_legacy_shared_credentials(config_path: Path) -> bool:
+    """Claim the pre-split shared credentials file for a non-canonical config.
+
+    Before credentials paths were split per config name, every config used
+    ".<stem>.credentials.yaml", so a config.yml-only install kept its
+    credentials in ".config.credentials.yaml". Move that file to the new
+    per-name path so load_config keeps finding it -- unless the canonical
+    "<stem>.yaml" config also exists, in which case the shared file belongs
+    to the canonical config and must be left alone. An existing per-name
+    credentials file is never overwritten.
+    """
+    private_path = credentials_path_for(config_path)
+    legacy_path = config_path.with_name(f".{config_path.stem}.credentials.yaml")
+    if private_path == legacy_path or private_path.exists() or not legacy_path.is_file():
+        return False
+    if not config_path.is_file():
+        return False
+    stem = config_path.stem
+    if stem and not stem.startswith(".") and config_path.with_name(f"{stem}.yaml").exists():
+        return False
+    os.replace(legacy_path, private_path)
+    return True
+
+
 def migrate_legacy_credentials(config_path: Path | None = None) -> bool:
     """Move credentials out of an existing config.yaml on the next startup."""
     config_path = Path(config_path or "config.yaml")
     public_config = _load_yaml_mapping(config_path)
     _normalize_internship_salary_filter(public_config)
+    claimed = _claim_legacy_shared_credentials(config_path)
     ai_cfg = public_config.get("ai")
     if not isinstance(ai_cfg, dict):
-        return False
+        return claimed
 
     legacy_values = {field: ai_cfg.pop(field) for field in AI_CREDENTIAL_FIELDS if field in ai_cfg}
     if not legacy_values:
-        return False
+        return claimed
 
     private_path = credentials_path_for(config_path)
     private_config = _load_yaml_mapping(private_path)
