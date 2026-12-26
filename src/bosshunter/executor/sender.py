@@ -166,9 +166,12 @@ def _parse_js_result(result) -> dict:
     if isinstance(result, dict):
         return result
     try:
-        return json.loads(result)
+        parsed = json.loads(result)
     except (json.JSONDecodeError, TypeError):
         return {"success": False, "error": "parse_error"}
+    # Every caller does result.get(...); a JSON array/string/number/bool/null
+    # from the page or runtime must degrade like unparseable text.
+    return parsed if isinstance(parsed, dict) else {"success": False, "error": "parse_error"}
 
 
 def _stop_requested(stop_event) -> bool:

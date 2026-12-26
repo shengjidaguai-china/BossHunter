@@ -23,6 +23,7 @@ from bosshunter.executor.sender import _click_existing_chat_button
 from bosshunter.executor.sender import _confirm_preset_greeting
 from bosshunter.executor.sender import _handle_greet_popup
 from bosshunter.executor.sender import _message_delivery_state
+from bosshunter.executor.sender import _parse_js_result
 from bosshunter.executor.sender import _verify_greeting_in_chat_list
 from bosshunter.executor.sender import send_greetings
 from bosshunter.executor.sender import _send_greeting_once
@@ -956,6 +957,31 @@ class JobSelectionTests(unittest.TestCase):
         self.assertEqual(sent, 1)
         self.assertEqual(status, "sent")
         self.assertEqual(outside_window_events, 0)
+
+
+
+class ParseJsResultTests(unittest.TestCase):
+    def test_non_object_json_is_parse_error_not_caller_crash(self):
+        # Callers do result.get(...); a JSON array/string/number/bool/null
+        # from the page or runtime must degrade like unparseable text.
+        for raw in ('[1, 2]', '"ok"', "42", "true", "null"):
+            with self.subTest(raw=raw):
+                self.assertEqual(
+                    _parse_js_result(raw),
+                    {"success": False, "error": "parse_error"},
+                )
+
+    def test_object_and_existing_fallbacks_unchanged(self):
+        self.assertEqual(_parse_js_result('{"success": true}'), {"success": True})
+        self.assertEqual(_parse_js_result({"success": True}), {"success": True})
+        self.assertEqual(
+            _parse_js_result("not-json"),
+            {"success": False, "error": "parse_error"},
+        )
+        self.assertEqual(
+            _parse_js_result(None),
+            {"success": False, "error": "no_response"},
+        )
 
 
 if __name__ == "__main__":
