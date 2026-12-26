@@ -126,6 +126,7 @@ export function ResumeUploadSection({ currentResumePath = '', updateConfig }: Re
   const handleResumeDragLeave = (e: DragEvent<HTMLElement>) => {
     e.preventDefault()
     e.stopPropagation()
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return
     setResumeDragActive(false)
   }
 
