@@ -76,7 +76,7 @@ def test_manual_sent_supports_liepin_jobs():
 
 @pytest.mark.parametrize(
     "platform",
-    sorted((PLATFORM_LABELS.keys() | {"unknown"}) - {"zhilian", "51job", "liepin", "yupao"}),
+    sorted((PLATFORM_LABELS.keys() | {"unknown"}) - {"zhilian", "51job", "liepin", "yupao", "shixiseng"}),
 )
 def test_manual_sent_rejects_unapproved_platforms_atomically(platform):
     with tempfile.TemporaryDirectory() as temporary:

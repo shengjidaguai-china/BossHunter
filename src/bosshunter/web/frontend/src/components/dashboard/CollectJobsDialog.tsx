@@ -47,6 +47,7 @@ const initialDrafts: Record<PlatformId, PlatformDraft> = {
   '51job': { enabled: false, keywords: '', cities: '上海', cityCodes: '上海=020000', maxPages: '1', sort: 'default' },
   liepin: { enabled: false, keywords: '', cities: '', cityCodes: '', maxPages: '1', sort: 'default' },
   yupao: { enabled: false, keywords: '', cities: '', cityCodes: '', maxPages: '1', sort: 'default' },
+  shixiseng: { enabled: false, keywords: '', cities: '', cityCodes: '', maxPages: '1', sort: 'default' },
 }
 
 function splitValues(value: string) {
@@ -159,6 +160,8 @@ export function CollectJobsDialog({ open, mode = 'collect', activeTask, onClose,
         if (!cancelled) setError('读取采集默认配置失败，可直接填写后启动。')
       })
     for (const platform of EXTERNAL_PLATFORMS) {
+      // 实习僧直接使用城市名，没有平台城市编码目录。
+      if (platform === 'shixiseng') continue
       fetch(`/api/cities?platform=${platform}`, { cache: 'no-store' })
         .then(response => response.json())
         .then(data => {
@@ -227,7 +230,7 @@ export function CollectJobsDialog({ open, mode = 'collect', activeTask, onClose,
       const cityCodes = platform !== 'boss'
         ? Object.fromEntries(cities.map(city => [city, findPlatformCity(city, platformCities)?.code || configuredCodes[city] || '']).filter(([, code]) => code))
         : configuredCodes
-      if (platform !== 'boss' && cities.some(city => !cityCodes[city])) {
+      if (platform !== 'boss' && platform !== 'shixiseng' && cities.some(city => !cityCodes[city])) {
         const missing = cities.filter(city => !cityCodes[city]).join('、')
         setError(`${PLATFORM_SHORT_LABELS[platform]} 内置城市目录暂未收录：${missing}。请选择已验证城市。`)
         return
@@ -324,8 +327,8 @@ export function CollectJobsDialog({ open, mode = 'collect', activeTask, onClose,
                 </div>
                 {draft.enabled && <div className="mt-4 space-y-3">
                   <label className="block text-xs font-bold text-muted">关键词（逗号或换行分隔）<Input value={draft.keywords} onChange={event => updateDraft(platform, 'keywords', event.target.value)} placeholder="AI 产品经理, 产品运营" /></label>
-                  <label className="block text-xs font-bold text-muted">城市（逗号或换行分隔）<Input list={`${platform}-city-options`} value={draft.cities} onChange={event => updateDraft(platform, 'cities', event.target.value)} placeholder={platform === '51job' ? '上海' : platform === 'boss' ? '北京 或 全国' : '北京'} /></label>
-                  {platform !== 'boss' ? <>
+                  <label className="block text-xs font-bold text-muted">城市（逗号或换行分隔）<Input list={platform === 'shixiseng' ? undefined : `${platform}-city-options`} value={draft.cities} onChange={event => updateDraft(platform, 'cities', event.target.value)} placeholder={platform === '51job' ? '上海' : platform === 'boss' ? '北京 或 全国' : '北京'} /></label>
+                  {platform === 'shixiseng' ? <p className="text-xs text-muted">直接填写城市名或全国，并保持已登录的实习僧标签页打开。</p> : platform !== 'boss' ? <>
                     <datalist id={`${platform}-city-options`}>{platformCities.map(city => <option key={city.code} value={city.name} />)}</datalist>
                     <div className="rounded-xl border border-card-border bg-card px-3 py-2 text-xs text-muted">
                       <div className="font-bold text-foreground">地区识别</div>

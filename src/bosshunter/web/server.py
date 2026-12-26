@@ -2327,12 +2327,14 @@ def api_workbench_generate_greetings():
 			try:
 				placeholders = ",".join("?" for _ in job_ids)
 				rows = db.execute(
-					f"SELECT id, status, greeting_reviewed_at FROM jobs WHERE deleted_at IS NULL AND id IN ({placeholders})",
+					f"SELECT id, status, greeting_reviewed_at, source_platform FROM jobs WHERE deleted_at IS NULL AND id IN ({placeholders})",
 					job_ids,
 				).fetchall()
 			finally:
 				db.close()
 			by_id = {str(row["id"]): str(row["status"] or "") for row in rows}
+			if any(row["source_platform"] == "shixiseng" for row in rows):
+				return _json_response({"error": "实习僧岗位请通过原始链接手动投递。"}, 409)
 			invalid_ids = [
 				job_id
 				for job_id in job_ids
@@ -3106,7 +3108,7 @@ def api_agent_onboarding():
 		if not (_agent_has_saved_string_list(saved_search, "cities") or _agent_has_saved_string_list(saved_profile, "target_cities")):
 			missing.append({"key": "cities", "prompt": "你希望在哪些城市求职？"})
 		if not preferences["platform_order"]:
-			missing.append({"key": "platform_order", "prompt": "默认使用 BOSS 直聘，是否还要加入智联、51job、猎聘或鱼泡直聘？"})
+			missing.append({"key": "platform_order", "prompt": "默认使用 BOSS 直聘，是否还要加入智联、51job、猎聘、鱼泡直聘或实习僧？"})
 
 		return _json_response({
 			"api_version": AGENT_API_VERSION,

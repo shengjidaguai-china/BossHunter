@@ -158,6 +158,8 @@ export default function ConfigPage() {
       .catch(() => setCityMessage('本地城市列表读取失败'))
     let cancelled = false
     for (const platform of EXTERNAL_PLATFORMS) {
+      // 实习僧直接使用城市名，没有平台城市编码目录。
+      if (platform === 'shixiseng') continue
       fetch(`/api/cities?platform=${platform}`, { cache: 'no-store' })
         .then(response => response.json())
         .then(data => {
@@ -463,7 +465,7 @@ export default function ConfigPage() {
         <SectionCard title="搜索设置" sectionKey="search" expanded={expandedSections} toggle={toggleSection}>
           <div className="space-y-4">
             <p className="rounded-xl border border-card-border bg-surface px-3 py-2 text-xs leading-5 text-muted">
-              外部渠道的岗位可以采集、评分和生成招呼语。在原平台投递后，可回到岗位池标记“已发送”。
+              外部渠道的岗位可以采集和评分，除实习僧外还可生成招呼语。实习僧需保持已登录的标签页打开。在原平台投递后，可回到岗位池标记“已发送”。
             </p>
             {PLATFORM_IDS.map(platform => {
               const search = platformSearch(platform)
@@ -497,7 +499,9 @@ export default function ConfigPage() {
                         onRefresh={handleCityRefresh}
                         refreshing={cityRefreshing}
                         message={cityMessage}
-                      /> : <>
+                      /> : platform === 'shixiseng' ? (
+                        <TagsInput value={cities} onChange={value => updatePlatformCities(platform, value)} placeholder="如：上海、全国" />
+                      ) : <>
                         <Input list={`config-${platform}-city-options`} value={cityInput} onChange={event => updatePlatformCities(platform, event.target.value.split(/[,，]/).map(value => value.trim()).filter(Boolean))} placeholder={platform === '51job' ? '如：上海' : '如：深圳'} />
                         <datalist id={`config-${platform}-city-options`}>{platformCityOptions.map(city => <option key={city.code} value={city.name} />)}</datalist>
                         <p className="mt-1 text-xs text-muted">{PLATFORM_SHORT_LABELS[platform]}可选 {platformCityOptions.length} 个地区。</p>
@@ -609,6 +613,7 @@ export default function ConfigPage() {
                   <option value="51job">前程无忧</option>
                   <option value="liepin">猎聘</option>
                   <option value="yupao">鱼泡直聘</option>
+                  <option value="shixiseng">实习僧</option>
                   {Array.isArray(config.collection?.default_order) && config.collection.default_order.length > 1 && !['boss,zhilian', 'zhilian,boss', 'boss,zhilian,51job', 'boss,zhilian,51job,liepin'].includes(config.collection.default_order.join(',')) && (
                     <option value={config.collection.default_order.join(',')}>{config.collection.default_order.map((id: string) => PLATFORM_SHORT_LABELS[id]).join(' → ')}</option>
                   )}

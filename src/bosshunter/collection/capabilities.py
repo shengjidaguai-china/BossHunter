@@ -9,6 +9,7 @@ PLATFORM_CAPABILITIES: dict[str, frozenset[str]] = {
     "51job": frozenset({"collect", "score", "greet"}),
     "yupao": frozenset({"collect", "score", "greet"}),
     "liepin": frozenset({"collect", "score", "greet"}),
+    "shixiseng": frozenset({"collect", "score"}),
 }
 
 
@@ -18,5 +19,5 @@ def platform_supports(platform: str, capability: str) -> bool:
 
 PLATFORM_LABELS = {
     "boss": "BOSS 直聘", "zhilian": "智联招聘", "51job": "前程无忧",
-    "liepin": "猎聘", "yupao": "鱼泡直聘",
+    "liepin": "猎聘", "yupao": "鱼泡直聘", "shixiseng": "实习僧",
 }

@@ -31,7 +31,7 @@ DELETION_PROTECTED_HISTORY_ACTIONS = {
 }
 EXTERNAL_PLATFORM_LABELS = {code: label for code, label in PLATFORM_LABELS.items() if code != "boss"}
 # A display label alone must never grant permission to change delivery status.
-EXTERNAL_MANUAL_SEND_PLATFORMS = frozenset({"zhilian", "51job", "liepin", "yupao"})
+EXTERNAL_MANUAL_SEND_PLATFORMS = frozenset({"zhilian", "51job", "liepin", "yupao", "shixiseng"})
 
 
 def _default_outsourcing_rules() -> Rules:
@@ -577,6 +577,40 @@ def insert_job(
 ) -> bool:
     """Backward-compatible insert entry point; returns whether it was new."""
     return insert_job_if_new(conn, job, rules=rules)
+
+
+def shixiseng_detail_updates(conn: sqlite3.Connection, job: dict[str, Any]) -> tuple[sqlite3.Row | None, dict[str, Any]]:
+    """Find newly known details for an active job, including older list-only records."""
+    if job.get("source_platform") != "shixiseng" or not job.get("source_job_id"):
+        return None, {}
+    row = conn.execute(
+        "SELECT * FROM jobs WHERE source_platform = 'shixiseng' AND source_job_id = ? AND deleted_at IS NULL",
+        (job["source_job_id"],),
+    ).fetchone()
+    if row is None:
+        return None, {}
+    placeholders = {"title": "职位名称待核对", "company": "公司未知", "recruitment_type": "unknown"}
+    updates = {}
+    for field in ("title", "company", "city", "salary", "education", "jd", "recruitment_type"):
+        unknown = {"", placeholders.get(field, "")}
+        value = job.get(field)
+        if str(row[field] or "").strip() in unknown and str(value or "").strip() not in unknown:
+            updates[field] = value
+    return row, updates
+
+
+def fill_shixiseng_job_details(conn: sqlite3.Connection, job: dict[str, Any], *, rules: Rules) -> bool:
+    """Fill missing fields while the caller owns a write transaction."""
+    row, updates = shixiseng_detail_updates(conn, job)
+    if row is None or not updates:
+        return False
+    updates.update(compute_outsourcing_columns({**dict(row), **updates}, rules))
+    assignments = ", ".join(f"{field} = ?" for field in updates)
+    cursor = conn.execute(
+        f"UPDATE jobs SET {assignments}, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL",
+        (*updates.values(), row["id"]),
+    )
+    return cursor.rowcount == 1
 
 
 def update_job_score(conn: sqlite3.Connection, job_id: str, score: int, reason: str) -> None:

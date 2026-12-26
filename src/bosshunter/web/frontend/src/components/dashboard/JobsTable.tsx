@@ -159,7 +159,10 @@ export function JobsTable({ jobs, page, pageSize, total, onPageChange, selectedI
                       </td>
                       <td className="max-w-[220px] truncate px-4 py-3 font-bold text-foreground">{job.title}</td>
                       <td className="px-4 py-3 text-muted">{job.city || '未识别'}</td>
-                      <td className="px-4 py-3 text-muted">{job.salary || '-'}</td>
+                      <td className="px-4 py-3 text-muted">
+                        {job.salary || (job.source_platform === 'shixiseng' ? '未知' : '-')}
+                        {job.source_platform === 'shixiseng' && /[/／]\s*(?:天|日|周|小时|时)$/.test(job.salary || '') && <span className="block text-xs">非月薪</span>}
+                      </td>
                       <td className="px-4 py-3 text-xs">
                         <div className="font-bold text-foreground">{job.education || '学历未识别'}</div>
                         <div className="mt-1 text-muted">职位类型：{job.employment_type === 'internship' ? '实习' : job.employment_type === 'full_time' ? '全职' : job.employment_type === 'part_time' ? '兼职' : '待核实'}</div>
@@ -257,7 +260,7 @@ export function JobsTable({ jobs, page, pageSize, total, onPageChange, selectedI
                           <div className="grid grid-cols-1 gap-4 text-sm lg:grid-cols-3">
                             <div className="rounded-2xl border border-card-border bg-card p-4">
                               <p className="mb-2 text-xs font-black text-primary">JD摘要</p>
-                              <p className="line-clamp-6 leading-6 text-muted">{job.jd || '无'}</p>
+                              <p className="line-clamp-6 leading-6 text-muted">{job.jd || (job.source_platform === 'shixiseng' ? '未知' : '无')}</p>
                             </div>
                             <div className="rounded-2xl border border-card-border bg-card p-4">
                               <p className="mb-2 text-xs font-black text-primary">招呼语</p>
