@@ -214,7 +214,19 @@ def _build_history_panel(history: list[dict]) -> Panel:
 
     lines = []
     for row in history:
-        ts = row["created_at"][11:16] if row["created_at"] and len(row["created_at"]) > 16 else "??:??"
+        # created_at is a TIMESTAMP column: manually edited/imported rows can
+        # hold integer/float epochs or blobs, which have no len()/slice text.
+        created_at = row["created_at"]
+        candidate = created_at[11:16] if isinstance(created_at, str) and len(created_at) > 16 else ""
+        ts = (
+            candidate
+            if len(candidate) == 5
+            and candidate[2] == ":"
+            and candidate[:2].isascii() and candidate[:2].isdigit()
+            and candidate[3:].isascii() and candidate[3:].isdigit()
+            and int(candidate[:2]) <= 23 and int(candidate[3:]) <= 59
+            else "??:??"
+        )
         action = ACTION_LABELS.get(row["action"], row["action"])
         company = (row["company"] or "")[:8]
         title = (row["title"] or "")[:12]
