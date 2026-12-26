@@ -249,9 +249,11 @@ def resume(ctx: click.Context, job_id: str | None) -> None:
 
     config = ctx.obj["config"]
     if job_id:
-        generate_tailored_resume(job_id, config)
+        if generate_tailored_resume(job_id, config) is None:
+            raise SystemExit(1)
     else:
         console.print("[yellow]请指定 --job-id[/yellow]")
+        raise SystemExit(1)
 
 
 @cli.command()
