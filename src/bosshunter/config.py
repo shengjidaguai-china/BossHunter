@@ -456,9 +456,36 @@ def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
         if isinstance(defaults, dict) and not isinstance(config.get(section), dict):
             config[section] = _deep_copy_dict(defaults)
 
+    _normalize_list_settings(config, DEFAULTS)
     _normalize_internship_salary_filter(config)
     _normalize_legacy_send_windows(config)
     return remove_retired_collection_settings(config)
+
+
+def _normalize_list_settings(config: dict[str, Any], defaults: dict[str, Any]) -> None:
+    """Wrap scalar values for list settings instead of iterating them.
+
+    Hand-written YAML often writes ``target_cities: 北京``,
+    ``default_order: zhilian``, ``chrome_ports: '9222'`` or a single
+    ``send_windows`` string. Left as scalars, downstream iteration walks the
+    string character by character (cities 北/京, ports 9,2,2,2), an int
+    port crashes the join, and a scalar send window fails config loading
+    outright. A bare scalar is the single intended entry, matching how
+    scalar deal-breaker config is already treated; anything else malformed
+    (null, mapping, bool) falls back to the default list.
+    """
+    for key, default in defaults.items():
+        if key not in config:
+            continue
+        value = config[key]
+        if isinstance(default, dict):
+            if isinstance(value, dict):
+                _normalize_list_settings(value, default)
+        elif isinstance(default, list) and not isinstance(value, list):
+            if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                config[key] = [value]
+            else:
+                config[key] = default[:]
 
 
 def _normalize_legacy_send_windows(config: dict[str, Any]) -> None:
