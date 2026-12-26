@@ -36,11 +36,18 @@ export function MultiSelect({ value, options, placeholder, onChange, className, 
         detailsRef.current.open = false
       }
     }
+    const closeOnOutsideFocus = (event: FocusEvent) => {
+      if (detailsRef.current?.open && event.target instanceof Node && !detailsRef.current.contains(event.target)) {
+        detailsRef.current.open = false
+      }
+    }
     document.addEventListener('keydown', closeOnEscape)
     document.addEventListener('pointerdown', closeOnOutsideClick)
+    document.addEventListener('focusin', closeOnOutsideFocus)
     return () => {
       document.removeEventListener('keydown', closeOnEscape)
       document.removeEventListener('pointerdown', closeOnOutsideClick)
+      document.removeEventListener('focusin', closeOnOutsideFocus)
     }
   }, [])
 

@@ -58,4 +58,16 @@ describe('MultiSelect', () => {
 
     expect(screen.getByRole('group', { name: '全部状态选项' })).toBeTruthy()
   })
+
+  it('closes an open filter when keyboard focus moves outside', () => {
+    render(<><MultiSelect value={[]} options={options} placeholder="全部状态" onChange={vi.fn()} /><button>下一控件</button></>)
+    const trigger = screen.getByText('全部状态').closest('summary')!
+    const details = trigger.closest('details')!
+
+    fireEvent.click(trigger)
+    expect(details.open).toBe(true)
+
+    screen.getByRole('button', { name: '下一控件' }).focus()
+    expect(details.open).toBe(false)
+  })
 })
