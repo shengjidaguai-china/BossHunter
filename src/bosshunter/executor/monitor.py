@@ -1266,12 +1266,47 @@ def _deliver_resume_to_chat(target_id: str) -> bool:
     return True  # Optimistic - resume dialog appeared and we clicked send
 
 
+def _cleanup_monitor_check_on_error(holder: dict) -> None:
+    """Best-effort tab/db cleanup after a monitor check raised.
+
+    Cleanup failures are suppressed so they never mask the original error.
+    The chat-list tab is discarded (forgetting any reusable-tab state);
+    a conversation tab goes through close_tab, which keeps the shared
+    monitor tab alive.
+    """
+    target_id = holder.get("target_id")
+    if target_id:
+        try:
+            if holder.get("discard_target"):
+                _discard_monitor_chat_target(holder["config"], target_id)
+            else:
+                close_tab(target_id)
+        except Exception:
+            pass
+    db = holder.get("db")
+    if db is not None:
+        try:
+            db.close()
+        except Exception:
+            pass
+
+
 def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) -> list[dict]:
+    holder: dict = {"config": config, "discard_target": True}
+    try:
+        return _check_boss_replies_impl(config, tracked_jobs, holder)
+    except BaseException:
+        _cleanup_monitor_check_on_error(holder)
+        raise
+
+
+def _check_boss_replies_impl(config: dict, tracked_jobs: list[dict] | None, holder: dict) -> list[dict]:
     """Open BOSS chat page and detect conversations with HR replies.
 
     Returns list of conversations with replies (including matched job info).
     """
     db = get_db()
+    holder["db"] = db
     if stop_requested(config):
         db.close()
         return []
@@ -1300,6 +1335,8 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
 
     # Open chat page
     target_id, reused_chat_target = _get_monitor_chat_target(chat_url, config)
+    if target_id:
+        holder["target_id"] = target_id
     if not target_id:
         console.print("[red]无法打开聊天页面[/red]")
         db.close()
@@ -1311,6 +1348,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
         or not _wait_for_page_or_stop(target_id, config, timeout=10)
     ):
         _discard_monitor_chat_target(config, target_id)
+        holder["target_id"] = None
         db.close()
         if not stop_requested(config):
             _monitor_safety_guard(config).record_page_failure()
@@ -1319,10 +1357,12 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
         _inspect_monitor_page(target_id, config)
     except MonitorRiskDetected:
         _discard_monitor_chat_target(config, target_id)
+        holder["target_id"] = None
         db.close()
         raise
     if not reused_chat_target and _wait_or_stop(config, 2):
         _discard_monitor_chat_target(config, target_id)
+        holder["target_id"] = None
         db.close()
         return []
 
@@ -1330,6 +1370,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
     raw = evaluate(target_id, JS_EXTRACT_CHAT_LIST)
     if not config.get("_monitor_reuse_chat_tab"):
         close_tab(target_id)
+        holder["target_id"] = None
     if stop_requested(config):
         db.close()
         return []
@@ -1338,6 +1379,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
         console.print("[yellow]未能获取聊天列表[/yellow]")
         if config.get("_monitor_reuse_chat_tab"):
             _discard_monitor_chat_target(config, target_id)
+        holder["target_id"] = None
         db.close()
         _monitor_safety_guard(config).record_page_failure()
         return []
@@ -1348,6 +1390,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
         console.print("[yellow]聊天列表解析失败[/yellow]")
         if config.get("_monitor_reuse_chat_tab"):
             _discard_monitor_chat_target(config, target_id)
+        holder["target_id"] = None
         db.close()
         _monitor_safety_guard(config).record_page_failure()
         return []
@@ -1356,6 +1399,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
         console.print("[yellow]聊天列表格式异常[/yellow]")
         if config.get("_monitor_reuse_chat_tab"):
             _discard_monitor_chat_target(config, target_id)
+        holder["target_id"] = None
         db.close()
         _monitor_safety_guard(config).record_page_failure()
         return []
@@ -2122,6 +2166,15 @@ def _has_dismissed_pending_reply(db, job_id: str, messages: list[dict] | None = 
 
 
 def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None) -> int:
+    holder: dict = {"config": config}
+    try:
+        return _check_follow_ups_impl(config, throttle, replied_job_ids, holder)
+    except BaseException:
+        _cleanup_monitor_check_on_error(holder)
+        raise
+
+
+def _check_follow_ups_impl(config: dict, throttle, replied_job_ids: set | None, holder: dict) -> int:
     """Send a follow-up message to jobs that have been in 'sent' status for configured hours with no HR reply.
 
     replied_job_ids: set of job IDs that already had HR replies this cycle — always skip these.
@@ -2146,6 +2199,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
     interval_hours = follow_up_cfg.get("interval_hours", 48)
 
     db = get_db()
+    holder["db"] = db
     sent_jobs = get_jobs_by_status(db, "sent")
 
     if not sent_jobs:
@@ -2193,6 +2247,8 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
             break
 
         target_id = _open_conversation(job, config)
+        if target_id:
+            holder["target_id"] = target_id
         if not target_id:
             if stop_event and stop_event.is_set():
                 break
@@ -2200,10 +2256,12 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
 
         if _wait_or_stop(config, 2):
             close_tab(target_id)
+            holder["target_id"] = None
             break
 
         if stop_event and stop_event.is_set():
             close_tab(target_id)
+            holder["target_id"] = None
             break
         if _send_message_in_chat(target_id, follow_up_msg, config):
             console.print(f"[green]  ✓ 跟进: {job['company']} - {job['title']}[/green]")
@@ -2214,6 +2272,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
             console.print(f"[yellow]  ! 跟进失败: {job['company']}[/yellow]")
 
         close_tab(target_id)
+        holder["target_id"] = None
 
     db.close()
     return count
