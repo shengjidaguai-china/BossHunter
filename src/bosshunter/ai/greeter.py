@@ -155,7 +155,7 @@ def _call_claude(
     token_limit = max_tokens if max_tokens is not None else ai_cfg.get(default_key, default_tokens)
     try:
         token_limit = max(128, min(int(token_limit or default_tokens), 65536))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         token_limit = default_tokens
     return run_cancellable(
         lambda: call_anthropic_text(
@@ -572,7 +572,7 @@ def _generate_with_token_retry(
         ai_cfg = config.get("ai", {}) if isinstance(config.get("ai"), dict) else {}
         try:
             max_attempts = max(1, min(int(ai_cfg.get("greeting_max_attempts", 2) or 2), 3))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             max_attempts = 2
         for attempt in range(2, max_attempts + 1):
             retry_critique = _retry_critique()
@@ -598,7 +598,7 @@ def _generate_with_token_retry(
             ai_cfg = config.get("ai", {}) if isinstance(config.get("ai"), dict) else {}
             try:
                 configured_tokens = int(ai_cfg.get("greeting_max_tokens", 8192) or 8192)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 configured_tokens = 8192
             retry_max_tokens = min(
                 max(configured_tokens * 2, 600),
