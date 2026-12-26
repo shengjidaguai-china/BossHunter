@@ -177,7 +177,7 @@ bosshunter monitor --once
 1. 打开 某直聘聊天页
 2. 检测哪些 HR 回复了
 3. 自动为回复的岗位生成定制简历
-4. 通过聊天窗口发送简历
+4. 标记为 `needs_resume`，提示用户审核后手动发送简历
 
 ## 状态流转
 
@@ -193,6 +193,7 @@ pending → scored → filtered (AI 过滤)
 - `approved`: 用户已确认，待发送
 - `sent`: 招呼语已发送
 - `replied`: HR 已回复
+- `needs_resume`: 定制简历已生成，待手动发送
 - `resume_sent`: 简历已发送
 - `follow_up_sent`: 跟进消息已发送
 
