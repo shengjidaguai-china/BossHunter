@@ -1,5 +1,6 @@
 """Configuration loader for BossHunter."""
 
+import math
 import os
 import re
 import tempfile
@@ -457,8 +458,62 @@ def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
             config[section] = _deep_copy_dict(defaults)
 
     _normalize_internship_salary_filter(config)
+    _normalize_list_elements(config)
     _normalize_legacy_send_windows(config)
     return remove_retired_collection_settings(config)
+
+
+def _normalize_list_elements(config: dict[str, Any]) -> None:
+    """Drop non-scalar elements from list settings instead of leaking reprs.
+
+    Hand-edited YAML such as ``target_cities: [123, {name: 成都}]`` used to
+    pass through loading untouched; downstream ``str()`` coercion then
+    searched for ``"{'name': '成都'}"`` / ``"True"`` / ``"None"`` as a city
+    or keyword. String lists keep strings (stripped) and numbers (as text);
+    bool/None/mapping/nested-list elements are dropped. The integer
+    ``chrome_ports`` list keeps only valid ports and falls back to the
+    default when nothing usable remains. ``throttle.send_windows`` is left
+    alone: its strict validation must keep rejecting malformed windows
+    rather than silently removing a sending restriction.
+    """
+
+    def clean(value: Any, defaults: Any, path: tuple[str, ...]) -> Any:
+        if isinstance(defaults, dict):
+            if isinstance(value, dict):
+                for key, child_defaults in defaults.items():
+                    if key in value:
+                        value[key] = clean(value[key], child_defaults, (*path, key))
+            return value
+        if not isinstance(defaults, list) or not isinstance(value, list):
+            return value
+        if path == ("throttle", "send_windows"):
+            return value
+        if defaults and all(type(item) is int for item in defaults):
+            ports: list[int] = []
+            for item in value:
+                port: int | None = None
+                if type(item) is int:
+                    port = item
+                elif isinstance(item, float) and math.isfinite(item) and item.is_integer():
+                    port = int(item)
+                elif isinstance(item, str) and item.strip().isdecimal():
+                    port = int(item.strip())
+                if port is not None and 1 <= port <= 65535:
+                    ports.append(port)
+            return ports or list(defaults)
+        cleaned: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                text = item.strip()
+            elif type(item) is int or (isinstance(item, float) and math.isfinite(item)):
+                text = str(item)
+            else:
+                continue
+            if text:
+                cleaned.append(text)
+        return cleaned
+
+    clean(config, DEFAULTS, ())
 
 
 def _normalize_legacy_send_windows(config: dict[str, Any]) -> None:
