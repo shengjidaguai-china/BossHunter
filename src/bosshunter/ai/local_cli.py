@@ -115,13 +115,21 @@ def _command(config: dict) -> list[str]:
         raise AIRequestError("local_tool", "请使用安装在系统 PATH 中的 AI 工具，不从当前项目目录启动")
     # Never execute npm .cmd/.bat wrappers through a shell on Windows.
     if path.suffix.lower() in {".cmd", ".bat", ".ps1"}:
-        script = path.parent / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
-        node = shutil.which("node")
-        if tool != "codex" or not node or not script.is_file():
-            raise AIRequestError("local_tool", "当前安装方式无法安全调用，请安装原生 CLI 或标准 Codex npm 包")
-        if Path(node).resolve().parent == Path.cwd().resolve():
-            raise AIRequestError("local_tool", "请使用系统安装的 Node.js")
-        return [str(Path(node).resolve()), str(script.resolve())]
+        if tool == "codex":
+            script = path.parent / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+            node = shutil.which("node")
+            if not node or not script.is_file():
+                raise AIRequestError("local_tool", "当前安装方式无法安全调用，请安装原生 CLI 或标准 Codex npm 包")
+            if Path(node).resolve().parent == Path.cwd().resolve():
+                raise AIRequestError("local_tool", "请使用系统安装的 Node.js")
+            return [str(Path(node).resolve()), str(script.resolve())]
+        if tool == "claude":
+            # npm ships a native binary; run it directly instead of the .cmd
+            # shim, which would require a shell (batch-injection surface).
+            exe = path.parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+            if exe.is_file():
+                return [str(exe.resolve())]
+        raise AIRequestError("local_tool", "当前安装方式无法安全调用，请安装原生 CLI 或标准 npm 包")
     return [str(path)]
 
 
