@@ -1287,3 +1287,43 @@ class ZhilianSplitPaneAndTTLRegressionTests(TestCase):
                 mark_done.assert_not_called()
             finally:
                 conn.close()
+
+
+class ZhilianSaveFailureCheckpointTests(TestCase):
+    def test_api_save_failure_does_not_mark_combo_or_page(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import Mock
+        from bosshunter.db import get_collected_combos, get_db, get_page_progress
+
+        hooks = CollectorHooks(
+            stop_event=None,
+            on_list_candidate=lambda _c: True,
+            on_candidate=lambda _c: True,
+            on_parse_failed=lambda _r: None,
+            on_event=lambda **_kw: None,
+            can_checkpoint=lambda: False,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = get_db(Path(tmp) / "t.db")
+            collector = ZhilianCollector(safety_conn=conn, sleep=lambda _s: None)
+            limiter = Mock()
+            limiter.wait_before_request.return_value = True
+            request = PlatformCollectionRequest(
+                "zhilian", ["AI"], ["北京"], {"北京": "530"}, max_pages=1,
+            )
+            with patch.object(
+                collector, "_fetch_page",
+                return_value={"ok": True, "jobs": [_api_item()], "total": 1},
+            ):
+                with self.assertRaises(CollectionError) as raised:
+                    collector._collect_keyword_api(
+                        request, hooks, "host", limiter, city="北京", city_id="530",
+                        kw="AI", kw_encoded="AI", start_page=1, max_pages=1,
+                        deal_breakers=[], jd_deal_breakers=[], blocked_companies=[],
+                        allow_internship=False,
+                    )
+            self.assertEqual(raised.exception.code, "save_failed")
+            self.assertEqual(get_collected_combos(conn, "zhilian"), set())
+            self.assertEqual(get_page_progress(conn, "zhilian", "北京", "AI"), 0)
+            conn.close()

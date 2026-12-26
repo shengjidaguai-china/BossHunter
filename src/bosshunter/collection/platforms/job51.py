@@ -35,7 +35,7 @@ from urllib.parse import quote
 
 from bosshunter.ai.prefilter import salary_filter_result
 from bosshunter.browser import close_tab, evaluate, get_page_targets, new_tab
-from bosshunter.collection.base import CollectionBlockedError, CollectorHooks
+from bosshunter.collection.base import CollectionBlockedError, CollectionError, CollectorHooks
 from bosshunter.collection.models import JobCandidate, PlatformCollectionRequest, PlatformCollectionResult
 from bosshunter.db import (
     delete_page_progress,
@@ -1013,6 +1013,12 @@ class Job51Collector:
                 if not hooks.on_candidate(cand):
                     raise CollectionBlockedError("callback_stopped", "采集回调已停止")
 
+            # 保存失败时不能推进断点：否则未入库岗位会被词级/页级断点
+            # 在 TTL 内整词跳过（与猎聘/BOSS 的 can_checkpoint 口径一致）。
+            if not hooks.can_checkpoint():
+                raise CollectionError(
+                    "save_failed", "51job 岗位保存失败，保留上一完整页断点，下次重试"
+                )
             # 页级断点：每采完一页立即记录页码
             if self.safety_conn is not None:
                 upsert_page_progress(self.safety_conn, "51job", city, kw, page)

@@ -1248,6 +1248,10 @@ class ZhilianCollector:
                 if not hooks.on_candidate(cand):
                     return False
 
+            if not hooks.can_checkpoint():
+                raise CollectionError(
+                    "save_failed", "智联岗位保存失败，保留上一完整页断点，下次重试"
+                )
             if self.safety_conn is not None:
                 upsert_page_progress(self.safety_conn, "zhilian", city, kw, page)
 
@@ -1529,6 +1533,11 @@ class ZhilianCollector:
                                 continue
                             if not hooks.on_candidate(final):
                                 return PlatformCollectionResult(self.platform, "completed", "callback_stopped", "采集回调已停止")
+                        if not hooks.can_checkpoint():
+                            return PlatformCollectionResult(
+                                self.platform, "failed", "save_failed",
+                                "智联岗位保存失败，保留上一完整页断点，下次重试",
+                            )
                         # 页级断点：每采完一页立即记录页码
                         if self.safety_conn is not None:
                             upsert_page_progress(self.safety_conn, "zhilian", city, keyword, page)

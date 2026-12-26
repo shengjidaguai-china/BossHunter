@@ -1103,3 +1103,51 @@ class Job51ResumeTTLAndStitchGapTests(TestCase):
                 allow_internship=False, salary_min=15, salary_max=20,
             )
         self.assertIn(2, fetched_pages)
+
+
+class Job51SaveFailureCheckpointTests(TestCase):
+    def test_save_failure_does_not_mark_combo_or_page(self):
+        import tempfile
+        from pathlib import Path
+        from bosshunter.collection.base import CollectionError
+        from bosshunter.db import get_collected_combos, get_db, get_page_progress
+
+        hooks = CollectorHooks(
+            stop_event=None,
+            on_list_candidate=lambda _c: True,
+            on_candidate=lambda _c: True,
+            on_parse_failed=lambda _r: None,
+            on_event=lambda **_kw: None,
+            can_checkpoint=lambda: False,
+        )
+        item = {
+            "jobId": "job-1", "jobName": "AI工程师", "fullCompanyName": "示例公司",
+            "provideSalaryString": "15-25K", "jobDescribe": "负责 AI 系统开发",
+            "jobHref": "https://jobs.51job.com/shanghai/job-1.html",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = get_db(Path(tmp) / "t.db")
+            collector = Job51Collector(safety_conn=conn, sleep=Mock(), uniform=lambda a, b: a)
+            limiter = Mock()
+            limiter.wait_before_request.return_value = True
+            request = PlatformCollectionRequest(
+                "51job", ["AI"], ["上海"], {"上海": "020000"}, max_pages=1,
+            )
+            with (
+                patch.object(
+                    collector, "_fetch_page",
+                    return_value={"ok": True, "jobs": [item], "total": 1},
+                ),
+                patch("bosshunter.collection.platforms.job51._wait_or_stop", return_value=False),
+            ):
+                with self.assertRaises(CollectionError) as raised:
+                    collector._collect_keyword(
+                        request, hooks, "host", limiter, city="上海", area="020000",
+                        kw="AI", max_pages=1, deal_breakers=[], jd_deal_breakers=[],
+                        blocked_companies=[], allow_internship=False,
+                        salary_min=0.0, salary_max=0.0,
+                    )
+            self.assertEqual(raised.exception.code, "save_failed")
+            self.assertEqual(get_collected_combos(conn, "51job"), set())
+            self.assertEqual(get_page_progress(conn, "51job", "上海", "AI"), 0)
+            conn.close()
