@@ -104,8 +104,12 @@ def read_and_repair_resume_text(path: Path) -> str:
 	clean = sanitize_resume_text(raw)
 	if clean != raw:
 		try:
-			path.write_text(clean, encoding="utf-8")
-		except OSError:
+			# Repair only the exact bytes just read. If an upload replaced
+			# the resume meanwhile, writing the cleaned old text would
+			# silently clobber the newer resume.
+			if path.read_text(encoding="utf-8") == raw:
+				path.write_text(clean, encoding="utf-8")
+		except (OSError, UnicodeDecodeError):
 			pass
 	return clean
 
