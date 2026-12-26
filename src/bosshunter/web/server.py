@@ -10,7 +10,7 @@ from bosshunter.employment import classify_employment, internship_rejection
 import json
 from contextlib import ExitStack
 from ipaddress import ip_address
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 import math
 import mimetypes
 import random
@@ -318,14 +318,80 @@ def _redact_config_for_response(config):
 	return redacted
 
 
+# Key-name segments that mark a value as a credential wherever it appears
+# (unknown/nested keys included). Token *count* settings such as
+# scoring_max_tokens or token_limit_field must survive, so a bare "token"
+# segment only counts when it is the whole key or its final segment.
+_DOWNLOAD_SECRET_SEGMENTS = {"password", "passwd", "secret", "cookie", "cookies", "credential", "credentials"}
+_DOWNLOAD_SECRET_KEYS = {
+	"api_key", "apikey", "access_key", "private_key", "authorization",
+	"local_cli_grant", "local_cli_authorized", "session_id",
+}
+
+
+def _is_download_secret_key(key) -> bool:
+	name = str(key)
+	# Normalize camelCase (apiKey -> api_key) before segment matching.
+	normalized = "".join(
+		f"_{char.lower()}" if char.isupper() else char for char in name
+	).strip("_").lower().replace("-", "_")
+	segments = [segment for segment in normalized.split("_") if segment]
+	if normalized in _DOWNLOAD_SECRET_KEYS or "api_key" in normalized or normalized.endswith("_masked"):
+		return True
+	if any(segment in _DOWNLOAD_SECRET_SEGMENTS for segment in segments):
+		return True
+	return bool(segments) and segments[-1] == "token"
+
+
+def _strip_url_credentials(value: str) -> str:
+	"""Drop userinfo/query/fragment (where URL-embedded keys hide)."""
+	try:
+		parts = urlsplit(value)
+		if not parts.scheme or not parts.netloc:
+			return value
+		host = parts.hostname or ""
+		if ":" in host and not host.startswith("["):
+			host = f"[{host}]"
+		netloc = f"{host}:{parts.port}" if parts.port else host
+		return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+	except ValueError:
+		return ""
+
+
+def _relativize_download_path(value: str) -> str:
+	"""Keep only the final component of an absolute path (drops usernames)."""
+	raw = value.strip()
+	is_absolute = raw.startswith(("/", "~")) or (len(raw) > 2 and raw[1] == ":" and raw[2] in "\\/")
+	if not is_absolute:
+		return value
+	return raw.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
+def _redact_config_for_download(value):
+	"""Recursively strip credentials/personal paths from a config copy."""
+	if isinstance(value, dict):
+		cleaned = {}
+		for key, item in value.items():
+			if _is_download_secret_key(key):
+				continue
+			name = str(key).lower()
+			if name == "fixed_greeting":
+				cleaned[key] = ""
+			elif isinstance(item, str) and (name == "base_url" or name.endswith("_url") or name == "endpoint"):
+				cleaned[key] = _strip_url_credentials(item)
+			elif isinstance(item, str) and name in {"resume_path", "resume_output_dir"}:
+				cleaned[key] = _relativize_download_path(item)
+			else:
+				cleaned[key] = _redact_config_for_download(item)
+		return cleaned
+	if isinstance(value, list):
+		return [_redact_config_for_download(item) for item in value]
+	return value
+
+
 def _config_download_payload(config: dict) -> str:
 	"""Serialize a shareable config backup without credentials."""
-	redacted = _redact_config_for_response(config)
-	ai_cfg = redacted.get("ai")
-	if isinstance(ai_cfg, dict):
-		ai_cfg.pop("local_cli_authorized", None)
-		ai_cfg.pop("api_key_masked", None)
-		ai_cfg.pop("auth_token_masked", None)
+	redacted = _redact_config_for_download(_redact_config_for_response(config))
 	return yaml.dump(redacted, allow_unicode=True, default_flow_style=False, sort_keys=False)
 
 

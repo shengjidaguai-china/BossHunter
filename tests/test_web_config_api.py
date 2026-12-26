@@ -298,6 +298,51 @@ class WebConfigApiTests(unittest.TestCase):
 		self.assertNotIn("auth_token_masked", cleaned["ai"])
 		self.assertNotIn("has_auth_token", cleaned["ai"])
 
+	def test_config_download_payload_redacts_nested_and_unknown_secrets(self):
+		payload = server._config_download_payload({
+			"profile": {
+				"resume_path": "/home/alice/resumes/my-resume.md",
+				"resume_output_dir": "C:\\Users\\alice\\resumes",
+				"fixed_greeting": "你好，我是小明，微信 alice123",
+				"target_cities": ["北京"],
+			},
+			"ai": {
+				"base_url": "https://user:pass@example.com/v1?api_key=sk-hidden#frag",
+				"model": "claude",
+				"auth_mode": "api_key",
+				"token_limit_field": "max_tokens",
+				"scoring_max_tokens": 8192,
+				"nested": {"refresh_token": "refresh-hidden", "client_secret": "secret-hidden"},
+			},
+			"unknown_section": [{"password": "pw-hidden", "cookie": "cookie-hidden", "keep": 1}],
+		})
+
+		for leaked in ("alice", "sk-hidden", "user:pass", "refresh-hidden", "secret-hidden", "pw-hidden", "cookie-hidden", "alice123"):
+			self.assertNotIn(leaked, payload)
+		parsed = yaml.safe_load(payload)
+		self.assertEqual(parsed["profile"]["resume_path"], "my-resume.md")
+		self.assertEqual(parsed["profile"]["resume_output_dir"], "resumes")
+		self.assertEqual(parsed["profile"]["fixed_greeting"], "")
+		self.assertEqual(parsed["profile"]["target_cities"], ["北京"])
+		self.assertEqual(parsed["ai"]["base_url"], "https://example.com/v1")
+		self.assertEqual(parsed["ai"]["auth_mode"], "api_key")
+		self.assertEqual(parsed["ai"]["token_limit_field"], "max_tokens")
+		self.assertEqual(parsed["ai"]["scoring_max_tokens"], 8192)
+		self.assertEqual(parsed["unknown_section"], [{"keep": 1}])
+
+	def test_config_download_payload_keeps_relative_paths_and_plain_urls(self):
+		payload = server._config_download_payload({
+			"profile": {"resume_path": "./resume.md", "resume_output_dir": "./data/resumes"},
+			"ai": {"base_url": "https://api.deepseek.com"},
+			"monitor": {"chat_url": "https://www.zhipin.com/web/geek/chat"},
+		})
+
+		parsed = yaml.safe_load(payload)
+		self.assertEqual(parsed["profile"]["resume_path"], "./resume.md")
+		self.assertEqual(parsed["profile"]["resume_output_dir"], "./data/resumes")
+		self.assertEqual(parsed["ai"]["base_url"], "https://api.deepseek.com")
+		self.assertEqual(parsed["monitor"]["chat_url"], "https://www.zhipin.com/web/geek/chat")
+
 
 if __name__ == "__main__":
 	unittest.main()
