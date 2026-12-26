@@ -21,6 +21,7 @@ from bosshunter.db import (
     GREETING_ALLOWED_STATUSES,
     mark_existing_greeting_ready,
 )
+from bosshunter.resume_guard import read_allowed_resume_text
 
 console = Console()
 
@@ -96,9 +97,7 @@ REVIEW_PROMPT = """请评估以下{platform}招呼语的质量。
 def _get_resume_text(config: dict) -> str:
     """Read the full resume for local-only validation."""
     resume_path = Path(config.get("profile", {}).get("resume_path", "./resume.md"))
-    if not resume_path.exists():
-        return ""
-    return resume_path.read_text(encoding="utf-8")
+    return read_allowed_resume_text(resume_path) or ""
 
 
 def _get_resume_summary(config: dict) -> str:

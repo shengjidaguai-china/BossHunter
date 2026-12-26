@@ -14,6 +14,7 @@ from bosshunter.ai.credentials import call_anthropic_text
 from bosshunter.browser import close_tab, evaluate, new_tab, print_pdf, screenshot, wait_for_load
 from bosshunter.cancellation import OperationCancelled, run_cancellable, stop_requested
 from bosshunter.db import get_db
+from bosshunter.resume_guard import read_allowed_resume_text
 
 console = Console()
 
@@ -1069,9 +1070,9 @@ def save_resume_draft(
         job = dict(row)
         candidate = _remove_recruiter_company_references(candidate, job)
         base_path = Path(str(config.get("profile", {}).get("resume_path") or ""))
-        if not base_path.exists():
-            raise ValueError("基础简历文件不存在")
-        base_resume = base_path.read_text(encoding="utf-8")
+        base_resume = read_allowed_resume_text(base_path)
+        if base_resume is None:
+            raise ValueError("基础简历文件不存在或格式不受支持（仅 .md/.markdown，10MB 以内）")
         blocking_issues = _find_blocking_integrity_issues(candidate, base_resume)
         if blocking_issues:
             raise ValueError("；".join(blocking_issues))
@@ -1125,13 +1126,12 @@ def generate_tailored_resume(job_id: str, config: dict) -> Path | None:
 
     # Load base resume
     resume_path = Path(config.get("profile", {}).get("resume_path", "./resume.md"))
-    if not resume_path.exists():
-        return fail(f"基础简历文件不存在：{resume_path}")
-
     try:
-        resume_text = resume_path.read_text(encoding="utf-8")
-    except OSError as exc:
+        resume_text = read_allowed_resume_text(resume_path)
+    except (OSError, UnicodeDecodeError) as exc:
         return fail(f"无法读取基础简历：{exc}")
+    if resume_text is None:
+        return fail(f"基础简历文件不存在或格式不受支持（仅 .md/.markdown，10MB 以内）：{resume_path}")
     resume_max_pages = _resume_max_pages_from_config(config)
     resume_max_chars = _resume_max_chars_from_config(config, resume_max_pages)
 
