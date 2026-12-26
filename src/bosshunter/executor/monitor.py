@@ -2128,7 +2128,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
     Respects config: follow_up.enabled, follow_up.interval_hours, follow_up.max_times, follow_up.skip_weekends.
     Returns count of follow-ups sent.
     """
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     stop_event = get_stop_event(config)
     if stop_event and stop_event.is_set():
@@ -2152,7 +2152,10 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
         db.close()
         return 0
 
-    cutoff = datetime.now() - timedelta(hours=interval_hours)
+    # jobs.updated_at is written by SQLite CURRENT_TIMESTAMP (UTC naive).
+    # Use a UTC-naive cutoff so non-UTC local timezones do not trigger
+    # follow-ups earlier than the configured interval.
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=interval_hours)
     stale_jobs = []
     for job in sent_jobs:
         # Skip any job that already had an HR reply this cycle
@@ -2166,6 +2169,8 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
             job_time = datetime.fromisoformat(updated.replace("Z", "+00:00")) if "T" in updated else datetime.strptime(updated, "%Y-%m-%d %H:%M:%S")
         except (ValueError, TypeError):
             continue
+        if job_time.tzinfo is not None:
+            job_time = job_time.astimezone(timezone.utc).replace(tzinfo=None)
         if job_time < cutoff:
             stale_jobs.append(job)
 
@@ -2175,9 +2180,27 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
 
     console.print(f"\n[cyan]发现 {len(stale_jobs)} 个超过{interval_hours}小时无回复的对话，尝试跟进...[/cyan]")
 
+    # Follow-up messages share the daily outreach quota with sender/recontact.
+    # Use the same Beijing business-day bucket so a backlog cannot send far
+    # beyond throttle.daily_limit and starve normal deliveries.
+    daily_limit = max(int(config.get("throttle", {}).get("daily_limit", 30)), 0)
+    business_day = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+    quota_row = db.execute(
+        "SELECT COUNT(*) AS cnt FROM history WHERE action IN ('sent', 'follow_up_sent') AND date(created_at, '+8 hours') = ?",
+        (business_day,),
+    ).fetchone()
+    daily_sent = int(quota_row["cnt"] if quota_row else 0)
+    if daily_sent >= daily_limit:
+        console.print(f"[yellow]今日已达发送上限 ({daily_limit})，跳过跟进[/yellow]")
+        db.close()
+        return 0
+
     count = 0
     for job in stale_jobs:
         if stop_event and stop_event.is_set():
+            break
+        if daily_sent >= daily_limit:
+            console.print(f"[yellow]今日已达发送上限 ({daily_limit})，停止跟进[/yellow]")
             break
         if _has_follow_up_history(db, job["id"]):
             console.print(f"[dim]  跟进跳过（已记录过跟进）: {job['company']}[/dim]")
@@ -2210,6 +2233,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
             update_job_status(db, job["id"], "follow_up_sent")
             add_history(db, job["id"], "follow_up_sent", follow_up_msg[:100])
             count += 1
+            daily_sent += 1
         else:
             console.print(f"[yellow]  ! 跟进失败: {job['company']}[/yellow]")
 
