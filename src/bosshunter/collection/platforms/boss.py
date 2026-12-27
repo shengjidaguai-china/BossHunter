@@ -1130,10 +1130,15 @@ class BossCollector:
                     tracker.state["status"] = "interrupted"
                     publish()
             finally:
-                if detail_worker:
-                    self.browser.close_tab(detail_worker)
-                if worker_target:
-                    self.browser.close_tab(worker_target)
+                # Cleanup is best-effort and per-tab: a close that raises
+                # (browser runtime already gone) must neither leak the other
+                # tab nor replace the collection result/exception in flight.
+                for target in (detail_worker, worker_target):
+                    if target:
+                        try:
+                            self.browser.close_tab(target)
+                        except Exception:
+                            pass
         if not seen_jobs:
             if empty_shell_pages > 0:
                 return PlatformCollectionResult(
