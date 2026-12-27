@@ -92,19 +92,52 @@ API_ADAPTIVE_MEDIUM = 130
 HARD_MAX_PAGES = 50
 
 
+def _clean_city_entries(raw: Any) -> list[dict[str, str]]:
+    """Keep only entries whose name/code are usable scalars.
+
+    A hand-edited or corrupted snapshot must not leak a repr into the
+    search/API URL (non-scalar code), shadow a later valid entry for the
+    same city, or inject extra query parameters (non-digit code). Every
+    bundled Zhilian code is ASCII digits, so anything else is malformed.
+    """
+    cities: list[dict[str, str]] = []
+    if not isinstance(raw, list):
+        return cities
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        code = item.get("code")
+        if isinstance(code, bool):
+            continue
+        if isinstance(code, int):
+            code = str(code)
+        if not isinstance(name, str) or not isinstance(code, str):
+            continue
+        name = name.strip()
+        code = code.strip()
+        if name and code.isascii() and code.isdigit():
+            cities.append({"name": name, "code": code})
+    return cities
+
+
 def load_zhilian_city_snapshot() -> dict[str, Any]:
     """Load the isolated, local-only 智联 city snapshot without network access."""
     try:
         payload = json.loads(CITY_SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, TypeError, RecursionError):
         payload = {}
-    cities = payload.get("cities") if isinstance(payload, dict) and isinstance(payload.get("cities"), list) else []
+    if not isinstance(payload, dict):
+        payload = {}
+    source = payload.get("source")
+    fetched_at = payload.get("fetched_at")
+    note = payload.get("note")
     return {
         "schema": "bosshunter.zhilian_cities.v1",
-        "source": str(payload.get("source") or "manual_authorized_snapshot_required") if isinstance(payload, dict) else "manual_authorized_snapshot_required",
-        "fetched_at": payload.get("fetched_at") if isinstance(payload, dict) else None,
-        "note": payload.get("note", "智联城市编码需要人工核验") if isinstance(payload, dict) else "智联城市编码需要人工核验",
-        "cities": cities,
+        "source": source.strip() if isinstance(source, str) and source.strip() else "manual_authorized_snapshot_required",
+        "fetched_at": fetched_at if isinstance(fetched_at, str) else None,
+        "note": note if isinstance(note, str) else "智联城市编码需要人工核验",
+        "cities": _clean_city_entries(payload.get("cities")),
     }
 
 
