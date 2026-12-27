@@ -52,13 +52,6 @@ describe('MultiSelect', () => {
     expect(details.open).toBe(false)
   })
 
-  it('labels its checkbox group for assistive technology', () => {
-    render(<MultiSelect value={[]} options={options} placeholder="全部状态" onChange={vi.fn()} />)
-    fireEvent.click(screen.getByText('全部状态').closest('summary')!)
-
-    expect(screen.getByRole('group', { name: '全部状态选项' })).toBeTruthy()
-  })
-
   it('closes an open filter when keyboard focus moves outside', () => {
     render(<><MultiSelect value={[]} options={options} placeholder="全部状态" onChange={vi.fn()} /><button>下一控件</button></>)
     const trigger = screen.getByText('全部状态').closest('summary')!
@@ -69,5 +62,20 @@ describe('MultiSelect', () => {
 
     screen.getByRole('button', { name: '下一控件' }).focus()
     expect(details.open).toBe(false)
+  })
+
+  it('labels its checkbox group for assistive technology', () => {
+    render(<MultiSelect value={[]} options={options} placeholder="全部状态" onChange={vi.fn()} />)
+    fireEvent.click(screen.getByText('全部状态').closest('summary')!)
+
+    expect(screen.getByRole('group', { name: '全部状态选项' })).toBeTruthy()
+  })
+
+  it('disables select-all when options are empty so existing selections are preserved', () => {
+    const onChange = vi.fn()
+    render(<MultiSelect value={['杭州']} options={[]} placeholder="城市：全部" onChange={onChange} />)
+    const checkbox = screen.getByRole('checkbox', { name: '全选' }) as HTMLInputElement
+    expect(checkbox.disabled).toBe(true)
+    expect(onChange).not.toHaveBeenCalled()
   })
 })
