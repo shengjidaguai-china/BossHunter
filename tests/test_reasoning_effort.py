@@ -131,6 +131,72 @@ class ReasoningEffortTests(unittest.TestCase):
             self.assertNotIn("private", str(caught.exception) + json.dumps(row))
             self.assertFalse(credentials._THINKING_REJECTED_CACHE)
 
+    def test_structured_param_identifies_rejected_effort_without_leaking_error_body(self):
+        self.ai.update(model="gpt-5.2", reasoning_effort="max")
+        for status in (400, 422):
+            rejected = httpx.Response(status, request=self.request, json={"error": {
+                "param": "reasoning_effort", "code": "unsupported_value",
+                "message": "Unsupported value: 'xhigh' (private-error)",
+            }})
+            with self.subTest(status=status), patch.object(httpx, "post", return_value=rejected) as post:
+                with self.assertRaisesRegex(AIRequestError, "reasoning_effort=xhigh") as caught:
+                    call_anthropic_text("private prompt", self.config, 1024)
+                post.assert_called_once()
+                row = reasoning.reasoning_diagnostics()[0]
+                self.assertEqual((row["status"], row["fallback"]), ("unsupported_effort", False))
+                self.assertNotIn("private", str(caught.exception) + json.dumps(row))
+
+    def test_failed_default_request_replaces_previous_explicit_diagnostics(self):
+        denied = httpx.Response(401, request=self.request, json={"error": {"message": "private-error"}})
+        invalid = httpx.Response(200, request=self.request, text="private-error")
+        for failure, kind in [(denied, "auth"), (invalid, "invalid_response"),
+                              (httpx.ReadTimeout("private-error"), "network")]:
+            with self.subTest(kind=kind), patch.object(httpx, "post", side_effect=[self.ok, failure]):
+                self.ai.update(reasoning_effort="high", thinking="enabled")
+                call_anthropic_text("prompt", self.config, 1024, purpose="greeting")
+                self.ai.update(reasoning_effort="default", thinking="auto")
+                with self.assertRaises(AIRequestError) as caught:
+                    call_anthropic_text("private prompt", self.config, 1024, purpose="greeting")
+                row = reasoning.reasoning_diagnostics()[0]
+                self.assertEqual(row["status"], kind)
+                self.assertEqual(row["status"], caught.exception.kind)
+                self.assertEqual((row["mode"], row["fallback"]), ("auto", False))
+                for key in ("parameter", "value", "requested"):
+                    self.assertIsNone(row[key])
+                self.assertNotIn("private", json.dumps(row))
+
+    def test_failed_fallback_records_final_error_and_does_not_cache_it(self):
+        with (
+            patch.object(httpx, "post", side_effect=[self.rejected, httpx.ReadTimeout("timeout")]),
+            self.assertRaises(AIRequestError),
+        ):
+            call_anthropic_text("prompt", self.config, 1024)
+        row = reasoning.reasoning_diagnostics()[0]
+        self.assertEqual((row["status"], row["fallback"]), ("network", True))
+        self.assertFalse(credentials._THINKING_REJECTED_CACHE)
+
+    def test_anthropic_rejection_and_default_failure_update_the_same_task(self):
+        self.ai.update(service="anthropic", provider="anthropic", model="claude-sonnet-4-6",
+                       reasoning_effort="max", base_url="")
+        rejected = httpx.Response(422, request=self.request, json={
+            "error": {"param": "output_config.effort", "message": "Unsupported value"},
+        })
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("anthropic.Anthropic") as sdk,
+        ):
+            sdk.return_value.messages.create.side_effect = [
+                httpx.HTTPStatusError("rejected", request=self.request, response=rejected),
+                httpx.ReadTimeout("timeout"),
+            ]
+            with self.assertRaisesRegex(AIRequestError, "output_config.effort=max"):
+                call_anthropic_text("prompt", self.config, 1024, purpose="greeting")
+            self.ai["reasoning_effort"] = "default"
+            with self.assertRaisesRegex(AIRequestError, "network"):
+                call_anthropic_text("prompt", self.config, 1024, purpose="greeting")
+        row, = reasoning.reasoning_diagnostics()
+        self.assertEqual((row["status"], row["parameter"], row["requested"]), ("network", None, None))
+
     def test_auto_fallback_and_cached_fallback_visible_without_affecting_explicit_level(self):
         with patch.object(httpx, "post", side_effect=[self.rejected, self.ok, self.ok, self.ok]) as post:
             for _ in range(2):

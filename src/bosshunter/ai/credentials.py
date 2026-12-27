@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import threading
+from functools import partial
 
 import httpx
 
@@ -87,7 +88,7 @@ def _extract_text_content(value: object) -> str | None:
     return None
 
 
-def _response_error_detail(response: object | None) -> str:
+def _response_error_detail(response: object | None, *, include_param: bool = False) -> str:
     if response is None:
         return ""
     try:
@@ -98,10 +99,12 @@ def _response_error_detail(response: object | None) -> str:
         return ""
     error = payload.get("error", payload)
     if isinstance(error, dict):
-        return " ".join(
-            str(error.get(key) or "")
-            for key in ("code", "type", "message")
-        ).strip()
+        keys = ("code", "type", "message")
+        # Only use parameter names for compatibility checks. For example,
+        # "budget_tokens" alone must not trigger the billing/quota classifier.
+        if include_param and isinstance(error.get("param"), str):
+            keys += ("param",)
+        return " ".join(str(error.get(key) or "") for key in keys).strip()
     return str(error or "")
 
 
@@ -253,8 +256,10 @@ def _request_options(config: dict, purpose: str | None, model: str) -> tuple[str
 
 
 def _effort_failure(exc: Exception, response: object, effort: Effort) -> AIRequestError:
+    if response is None:
+        response = getattr(exc, "response", None)
     status = getattr(exc, "status_code", None) or getattr(response, "status_code", None)
-    detail = f"{exc} {_response_error_detail(response)}".lower()
+    detail = f"{exc} {_response_error_detail(response, include_param=True)}".lower()
     if status in (400, 422) and any(key in detail for key in ("effort", "output_config", "thinking")):
         return AIRequestError(
             "unsupported_effort",
@@ -262,6 +267,15 @@ def _effort_failure(exc: Exception, response: object, effort: Effort) -> AIReque
             status,
         )
     return normalize_ai_error(exc, response)
+
+
+def _no_text_error(output_truncated: bool, compatibility_error: Exception | None) -> AIRequestError:
+    """Report the final outcome after exhausting all compatible strategies."""
+    if output_truncated:
+        return AIRequestError("output_truncated", "AI 返回内容因输出 Token 上限被截断")
+    if compatibility_error is not None:
+        return normalize_ai_error(compatibility_error)
+    return AIRequestError("empty_response", "AI 服务没有返回文本内容，可能只返回了思考过程")
 
 
 def _thinking_strategies(
@@ -328,7 +342,7 @@ def _is_thinking_compatibility_error(exc: Exception, response: object | None = N
     status_code = getattr(exc, "status_code", None) or getattr(resolved_response, "status_code", None)
     if status_code not in {400, 404, 422}:
         return False
-    raw = f"{exc} {_response_error_detail(resolved_response)}".lower()
+    raw = f"{exc} {_response_error_detail(resolved_response, include_param=True)}".lower()
     parameter_markers = (
         "thinking",
         "budget_tokens",
@@ -678,12 +692,15 @@ def call_anthropic_text(
     mode, budget, level, effort = _request_options(config, purpose, model)
     client = anthropic.Anthropic(**build_anthropic_client_kwargs(config))
     strategies = [(effort.overrides(), max_tokens)] if effort else _thinking_strategies(mode, budget, max_tokens)
+    record = partial(record_effort, purpose, model, mode, level, effort)
+    fallback = False
     thinking_rejected = False
     compatibility_error: Exception | None = None
     output_truncated = False
     for overrides, token_limit in strategies:
         if thinking_rejected and "thinking" in overrides:
             continue
+        fallback = mode == "auto" and not effort and "thinking" not in overrides
         request_kwargs = {
             "model": model,
             "max_tokens": token_limit,
@@ -695,29 +712,25 @@ def call_anthropic_text(
         try:
             response = client.messages.create(**request_kwargs)
         except Exception as exc:
-            if effort:
-                error = _effort_failure(exc, getattr(exc, "response", None), effort)
-                record_effort(purpose, model, mode, level, effort, status=error.kind)
-                raise error from None
-            if _is_thinking_compatibility_error(exc):
+            if not effort and _is_thinking_compatibility_error(exc):
                 thinking_rejected = True
                 compatibility_error = exc
                 continue
-            raise normalize_ai_error(exc) from exc
-        record_effort(purpose, model, mode, level, effort, fallback=thinking_rejected)
+            error = _effort_failure(exc, None, effort) if effort else normalize_ai_error(exc)
+            record(fallback=fallback, status=error.kind)
+            if effort:
+                raise error from None
+            raise error from exc
         if getattr(response, "stop_reason", None) == "max_tokens":
             output_truncated = True
             continue
         text = _extract_text_content(getattr(response, "content", None))
         if text:
+            record(fallback=fallback)
             return text
-    if output_truncated:
-        raise AIRequestError("output_truncated", "AI 返回内容因输出 Token 上限被截断")
-    if compatibility_error is not None:
-        raise normalize_ai_error(compatibility_error) from compatibility_error
-    # 所有策略都没有产出文本时显式报错：静默 return None 会让调用方把
-    # thinking-only 响应记成无理由失败，截断和空响应全都不可见（issue #102）。
-    raise AIRequestError("empty_response", "AI 服务没有返回文本内容，可能只返回了思考过程")
+    error = _no_text_error(output_truncated, compatibility_error)
+    record(fallback=fallback, status=error.kind)
+    raise error from None
 
 
 def call_openai_compatible_text(
@@ -740,6 +753,8 @@ def call_openai_compatible_text(
 
     mode, budget, level, effort = _request_options(config, purpose, model)
     strategies = [(effort.overrides(), max_tokens)] if effort else _openai_thinking_strategies(mode, budget, max_tokens)
+    record = partial(record_effort, purpose, model, mode, level, effort)
+    fallback = False
     request_timeout = _coerce_timeout(timeout if timeout is not None else ai_cfg.get("timeout_seconds", 60))
     thinking_cache_key = (base_url.rstrip("/"), model, _credential_fingerprint(api_key or ""))
     with _THINKING_REJECTED_CACHE_LOCK:
@@ -749,10 +764,12 @@ def call_openai_compatible_text(
     output_truncated = False
     token_field = ai_cfg.get("token_limit_field") or AI_SERVICE_PRESETS[get_ai_service(config)]["token_limit_field"]
     if token_field not in {"max_tokens", "max_completion_tokens"}:
+        record(status="invalid_config")
         raise AIRequestError("invalid_config", "请选择有效的输出 Token 参数")
     for overrides, token_limit in strategies:
         if thinking_rejected and "thinking" in overrides:
             continue
+        fallback = mode == "auto" and not effort and "thinking" not in overrides
         response = None
         payload = {
             "model": model,
@@ -776,11 +793,7 @@ def call_openai_compatible_text(
             )
             response.raise_for_status()
         except Exception as exc:
-            if effort:
-                error = _effort_failure(exc, response, effort)
-                record_effort(purpose, model, mode, level, effort, status=error.kind)
-                raise error from None
-            if _is_thinking_compatibility_error(exc, response):
+            if not effort and _is_thinking_compatibility_error(exc, response):
                 if thinking_cached:
                     # The remembered fallback no longer works; probe again next time.
                     with _THINKING_REJECTED_CACHE_LOCK:
@@ -789,18 +802,11 @@ def call_openai_compatible_text(
                 thinking_rejected = True
                 compatibility_error = exc
                 continue
-            raise normalize_ai_error(exc, response) from exc
-
-        record_effort(purpose, model, mode, level, effort, fallback=thinking_rejected)
-
-        def accept_text(value: str) -> str:
-            # Only a usable, complete response confirms that the fallback worked.
-            if mode == "auto" and thinking_rejected and not thinking_cached and "thinking" not in overrides:
-                with _THINKING_REJECTED_CACHE_LOCK:
-                    if len(_THINKING_REJECTED_CACHE) >= _THINKING_REJECTED_CACHE_MAX:
-                        _THINKING_REJECTED_CACHE.clear()
-                    _THINKING_REJECTED_CACHE.add(thinking_cache_key)
-            return value
+            error = _effort_failure(exc, response, effort) if effort else normalize_ai_error(exc, response)
+            record(fallback=fallback, status=error.kind)
+            if effort:
+                raise error from None
+            raise error from exc
 
         # A gateway can answer 200 with an HTML error page or a malformed
         # payload; surface that as a typed AI error instead of leaking a raw
@@ -808,41 +814,38 @@ def call_openai_compatible_text(
         try:
             payload_data = response.json()
         except ValueError:
+            record(fallback=fallback, status="invalid_response")
             raise AIRequestError(
                 "invalid_response", "AI 接口未返回有效的 JSON，请检查 Base URL 或服务状态"
             ) from None
-        if not isinstance(payload_data, dict):
-            raise AIRequestError(
-                "invalid_response", "AI 接口返回的数据格式不正确，请检查 Base URL 或服务状态"
-            )
-        choices = payload_data.get("choices", [])
+        choices = payload_data.get("choices", []) if isinstance(payload_data, dict) else None
         if not isinstance(choices, list):
+            record(fallback=fallback, status="invalid_response")
             raise AIRequestError(
                 "invalid_response", "AI 接口返回的数据格式不正确，请检查 Base URL 或服务状态"
             )
         if not choices:
-            direct_text = _extract_text_content(payload_data.get("output_text"))
-            if direct_text:
-                return accept_text(direct_text)
-            continue
-        choice = choices[0] if isinstance(choices[0], dict) else {}
-        if choice.get("finish_reason") in {"length", "max_tokens"}:
-            output_truncated = True
-            continue
-        message = choice.get("message", {})
-        content = message.get("content") if isinstance(message, dict) else None
-        text = _extract_text_content(content)
-        if not text:
-            text = _extract_text_content(choice.get("text"))
+            text = _extract_text_content(payload_data.get("output_text"))
+        else:
+            choice = choices[0] if isinstance(choices[0], dict) else {}
+            if choice.get("finish_reason") in {"length", "max_tokens"}:
+                output_truncated = True
+                continue
+            message = choice.get("message", {})
+            content = message.get("content") if isinstance(message, dict) else None
+            text = _extract_text_content(content) or _extract_text_content(choice.get("text"))
         if text:
-            return accept_text(text)
-    if output_truncated:
-        raise AIRequestError("output_truncated", "AI 返回内容因输出 Token 上限被截断")
-    if compatibility_error is not None:
-        raise normalize_ai_error(compatibility_error) from compatibility_error
-    # 同 call_anthropic_text：OpenAI 兼容路径此前在这里静默 return None，
-    # 截断后空 choices、thinking-only 响应全部无声失败（issue #102）。
-    raise AIRequestError("empty_response", "AI 服务没有返回文本内容，可能只返回了思考过程")
+            # Only cache a rejected probe after a usable fallback response.
+            if fallback and thinking_rejected and not thinking_cached:
+                with _THINKING_REJECTED_CACHE_LOCK:
+                    if len(_THINKING_REJECTED_CACHE) >= _THINKING_REJECTED_CACHE_MAX:
+                        _THINKING_REJECTED_CACHE.clear()
+                    _THINKING_REJECTED_CACHE.add(thinking_cache_key)
+            record(fallback=fallback)
+            return text
+    error = _no_text_error(output_truncated, compatibility_error)
+    record(fallback=fallback, status=error.kind)
+    raise error from None
 
 
 def get_openai_compatible_model(config: dict) -> str:
