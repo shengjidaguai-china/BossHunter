@@ -454,6 +454,7 @@ class RecontactTests(unittest.TestCase):
             db.close()
             return {"success": True}, None
         with (
+            patch.object(recontact, "should_take_day_off", return_value=False),
             patch("bosshunter.executor.sender._send_greeting_once", side_effect=send_then_flip),
             patch("bosshunter.executor.sender.close_tab"),
         ):
