@@ -12,7 +12,7 @@ import sqlite3
 from typing import Any, Iterable
 
 from bosshunter.cities import get_city_code
-from bosshunter.job_filters import _escape_like, city_match_clause, job_keyword_match_clause, matches_hr_activity, parse_monthly_salary_k, validate_hr_activity_filter
+from bosshunter.job_filters import _escape_like, balanced_or_clause, city_match_clause, job_keyword_match_clause, matches_hr_activity, parse_monthly_salary_k, validate_hr_activity_filter
 
 
 MAX_EXPORT_JOB_IDS = 1000
@@ -97,7 +97,9 @@ def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = No
 	def values(name: str) -> list[str]:
 		value = filters.get(name)
 		if isinstance(value, list):
-			return [str(item).strip() for item in value if str(item).strip()]
+			# Dedupe preserving order: repeats add no matches, but each one
+			# used to add another OR/IN branch to the query.
+			return list(dict.fromkeys(str(item).strip() for item in value if str(item).strip()))
 		return [str(value).strip()] if str(value or "").strip() else []
 
 	cities = values("city")
@@ -134,7 +136,7 @@ def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = No
 			else:
 				education_conditions.append("education LIKE ? ESCAPE '\\'")
 				params.append(f"%{_escape_like(value)}%")
-		conditions.append(f"({' OR '.join(education_conditions)})")
+		conditions.append(f"({balanced_or_clause(education_conditions)})")
 	minimum_score = filters.get("min_score")
 	if minimum_score not in (None, ""):
 		try:

@@ -23,20 +23,43 @@ def city_base_name(city: str) -> str:
     return str(city or "").strip().split(CITY_SEPARATOR)[0].strip()
 
 
+def balanced_or_clause(clauses: list[str]) -> str:
+    """Join conditions with OR as a balanced tree instead of a flat chain.
+
+    SQLite parses ``a OR b OR c ...`` as a left-deep expression tree and
+    raises ``OperationalError: Expression tree is too large`` once the
+    chain passes its maximum depth (about 500 city values, or 1000
+    education values, in the export/search filters). Pairwise grouping
+    keeps the depth logarithmic, so long multi-select filter lists return
+    rows instead of crashing the query. Semantics are unchanged.
+    """
+    level = list(clauses)
+    if not level:
+        return "(1 = 0)"
+    while len(level) > 1:
+        level = [
+            f"({level[index]} OR {level[index + 1]})" if index + 1 < len(level) else level[index]
+            for index in range(0, len(level), 2)
+        ]
+    return level[0]
+
+
 def city_match_clause(cities: list[str]) -> tuple[str, list[str]]:
     """Build a SQL condition matching whole cities, district-suffixed labels included."""
     clauses: list[str] = []
     params: list[str] = []
+    seen: set[str] = set()
     for city in cities:
         base = city_base_name(city)
-        if not base:
+        if not base or base in seen:
             continue
+        seen.add(base)
         escaped = _escape_like(base)
-        clauses.append("TRIM(COALESCE(city, '')) = ? OR TRIM(COALESCE(city, '')) LIKE ? ESCAPE '\\'")
+        clauses.append("(TRIM(COALESCE(city, '')) = ? OR TRIM(COALESCE(city, '')) LIKE ? ESCAPE '\\')")
         params.extend([base, f"{escaped}{CITY_SEPARATOR}%"])
     if not clauses:
         return "(1 = 0)", []
-    return f"({' OR '.join(clauses)})", params
+    return balanced_or_clause(clauses), params
 
 
 HR_ACTIVITY_FILTERS = {"", "1d", "3d", "7d", "30d", "unknown"}
