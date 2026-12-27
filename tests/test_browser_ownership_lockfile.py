@@ -36,6 +36,22 @@ class BrowserLockFileHardeningTests(unittest.TestCase):
                 _open_lock_file(link)
             self.assertEqual(target.read_text(encoding="utf-8"), "keep")
 
+    def test_precreated_hardlink_is_rejected_and_target_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "victim.txt"
+            target.write_text("keep", encoding="utf-8")
+            os.chmod(target, 0o644)
+            link = Path(tmp) / "bosshunter-browser-0-deadbeef.lock"
+            os.link(target, link)
+            # A hard link bypasses both the symlink and owner checks (the
+            # inode is the victim's own), so without an nlink check the
+            # fchmod below would silently tighten the target's permissions
+            # and the flock would be taken on the target inode.
+            with self.assertRaises(BrowserBusyError):
+                _open_lock_file(link)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+            self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+
     def test_foreign_owned_precreated_file_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bosshunter-browser-0-deadbeef.lock"
