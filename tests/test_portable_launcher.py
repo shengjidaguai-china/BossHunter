@@ -124,6 +124,15 @@ class ProbeHealthTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_oversized_health_body_is_unhealthy(self):
+        body = json.dumps({"status": "ok", "instance": "abc", "pad": "x" * (128 * 1024)}).encode()
+        server, port = _serve_once(200, body)
+        try:
+            self.assertEqual(probe_health(port, timeout=2), ("unhealthy", None))
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_closed_port_is_unreachable(self):
         self.assertEqual(probe_health(_free_port(), timeout=1), ("unreachable", None))
 
@@ -211,6 +220,24 @@ class EnsureWorkbenchTests(unittest.TestCase):
         self.assertIn("启动失败", result.message)
         self.assertIn("address in use", result.log_tail)
 
+    def test_spawn_failure_fails_closed_instead_of_raising(self):
+        # A missing/corrupt bundled Python, a removed dist directory, or an
+        # unwritable log path makes spawn raise OSError. The launcher must
+        # report that as a failed start (exit non-zero with a readable
+        # message), not crash with a traceback.
+        self.log_path.write_text("previous log line\n", encoding="utf-8")
+        for error in (FileNotFoundError("bundled python missing"), PermissionError("log not writable")):
+            with self.subTest(error=error):
+                def spawn(*args, error=error):
+                    raise error
+
+                result, _ = self._run(lambda port, timeout: ("unreachable", None), spawn=spawn)
+                self.assertFalse(result.ok)
+                self.assertFalse(result.reused)
+                self.assertIn("启动失败", result.message)
+                self.assertIn(str(error), result.message)
+                self.assertIn("previous log line", result.log_tail)
+
     def test_instance_mismatch_during_startup_fails_closed(self):
         process = FakeProcess()
         states = iter([("unreachable", None), ("healthy", {"status": "ok", "instance": "someone-else"})])
@@ -246,6 +273,26 @@ class LauncherCliTests(unittest.TestCase):
         with contextlib.redirect_stderr(stderr):
             self.assertEqual(main(["--dist-root", tempfile.gettempdir(), "--port", "0"]), 2)
         self.assertIn("Invalid port", stderr.getvalue())
+
+    def test_cli_rejects_non_positive_or_non_finite_timeout(self):
+        for timeout in ("0", "-1", "nan", "inf", "-inf"):
+            with self.subTest(timeout=timeout):
+                stderr = io.StringIO()
+                with patch("bosshunter.portable_launcher.ensure_workbench") as ensure, \
+                     contextlib.redirect_stderr(stderr):
+                    code = main(["--dist-root", tempfile.gettempdir(), f"--timeout={timeout}"])
+                self.assertEqual(code, 2)
+                self.assertIn("Invalid timeout", stderr.getvalue())
+                ensure.assert_not_called()
+
+    def test_cli_accepts_positive_timeout(self):
+        with patch(
+            "bosshunter.portable_launcher.ensure_workbench",
+            return_value=EnsureResult(True, False, "ok"),
+        ) as ensure, contextlib.redirect_stdout(io.StringIO()):
+            code = main(["--dist-root", tempfile.gettempdir(), "--timeout", "0.5"])
+        self.assertEqual(code, 0)
+        self.assertEqual(ensure.call_args.kwargs["timeout"], 0.5)
 
 
 if __name__ == "__main__":
