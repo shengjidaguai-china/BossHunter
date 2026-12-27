@@ -239,9 +239,13 @@ FACT_TOKEN_PATTERNS = [
     re.compile(r"https?://[^\s)>）】]+", re.I),
     re.compile(r"(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)"),
     re.compile(r"(?<!\d)(?:19|20)\d{2}(?:[./年-](?:0?[1-9]|1[0-2]))?(?:[./月-](?:0?[1-9]|[12]\d|3[01]))?(?:日)?(?!\d)"),
+    # \w includes CJK characters, so \w boundaries would miss quantified
+    # facts glued to Chinese prose (5年经验, 带领10人团队, 增长91%至…).
+    # Only ASCII identifier characters block a match, which still keeps
+    # numbers inside identifiers such as 15KPI or Python3年 out.
     re.compile(
-        r"(?<![\w.])\d+(?:\.\d+)?(?:\s*[-~至到]\s*\d+(?:\.\d+)?)?\s*"
-        r"(?:%|％|年|个月|月|天|人|次|篇|万|亿|元|K|k|W|w|倍|\+)(?!\w)"
+        r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?(?:\s*[-~至到]\s*\d+(?:\.\d+)?)?\s*\+?\s*"
+        r"(?:%|％|年|个月|月|天|人|次|篇|万|亿|元|K|k|W|w|倍|\+)(?![A-Za-z0-9_])"
     ),
 ]
 
