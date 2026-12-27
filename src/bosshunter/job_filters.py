@@ -1,6 +1,7 @@
 """Shared job filtering helpers."""
 
 import re
+import unicodedata
 
 CITY_SEPARATOR = "·"
 
@@ -112,11 +113,67 @@ def matching_deal_breaker(text: str, deal_breakers: list[str]) -> str | None:
     return None
 
 
+_ZERO_WIDTH_RE = re.compile("[\u200b\u200c\u200d\ufeff]")
+# 法定组织形式后缀（长者优先）：全称与平台简称的核心名比较时剥离。
+_LEGAL_SUFFIXES = (
+    "有限责任公司", "股份有限公司", "集团有限公司", "有限公司", "股份公司",
+    "分公司", "集团", "公司",
+    "incorporated", "corporation", "company", "limited",
+    "inc", "corp", "llc", "ltd", "plc", "gmbh", "co",
+)
+# 尾部括号里的分支机构标注，如「某科技（成都分公司）」归属母公司核心名。
+_BRANCH_PAREN_RE = re.compile(r"[(【\[][^)】\]]*(?:分公司|分部|办事处|分行)[)】\]]$")
+
+
+def _normalized_company_name(value: object) -> str:
+    """NFKC 统一全/半角与括号宽度，去掉全部空白与零宽字符后大小写折叠。"""
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return re.sub(r"\s+", "", _ZERO_WIDTH_RE.sub("", text))
+
+
+def _company_core_name(normalized: str) -> str:
+    """Strip trailing legal-form/branch suffixes, leaving the core name."""
+    core = normalized.rstrip(".,，。;；")
+    while core:
+        stripped = _BRANCH_PAREN_RE.sub("", core).rstrip(".,，。;；")
+        if stripped != core and stripped:
+            core = stripped
+            continue
+        for suffix in _LEGAL_SUFFIXES:
+            # 英文后缀要求剩余核心至少 2 字符，避免把 Zinc 剥成 z 之类误判。
+            min_core = 2 if suffix.isascii() else 1
+            if core.endswith(suffix) and len(core) - len(suffix) >= min_core:
+                core = core[: -len(suffix)].rstrip(".,，。;；")
+                break
+        else:
+            return core
+    return core
+
+
 def matching_blocked_company(company: str, blocked_companies: list[str]) -> str | None:
-    """Return the first blocked-company rule contained in a company name."""
-    company_lower = str(company or "").strip().lower()
+    """Return the first blocked-company rule contained in a company name.
+
+    Matching is done on NFKC/whitespace-normalized names so full-width,
+    bracket-width and spacing variants cannot slip past the blacklist.
+    A rule written as the full legal name (``某科技有限公司``) also matches
+    the short platform name (``某科技``) when their core names — legal-form
+    and branch suffixes stripped — are exactly equal; core comparison is
+    equality-only, never substring, so similarly named companies are safe.
+    """
+    company_normalized = _normalized_company_name(company)
+    if not company_normalized:
+        return None
+    company_core = _company_core_name(company_normalized)
     for rule in _normalized_rules(blocked_companies):
-        if rule.lower() in company_lower:
+        rule_normalized = _normalized_company_name(rule)
+        if not rule_normalized:
+            continue
+        if rule_normalized in company_normalized:
+            return rule
+        rule_core = _company_core_name(rule_normalized)
+        if rule_core and rule_core == company_core and (
+            rule_core != rule_normalized or company_core != company_normalized
+        ):
             return rule
     return None
 
