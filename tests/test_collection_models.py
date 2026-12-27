@@ -39,6 +39,50 @@ class ClassifyRecruitmentTypeTests(unittest.TestCase):
             classify_recruitment_type(jd="3年经验不做要求"), "unknown"
         )
 
+    def test_preferred_experience_years_are_not_experienced(self):
+        # 优先/加分项 is a preference, not a requirement: an 经验不限 or
+        # 1年以内 job must not become 社招 just because experienced
+        # candidates are preferred.
+        self.assertEqual(
+            classify_recruitment_type(
+                experience="经验不限", jd="有3年以上经验者优先"
+            ),
+            "unknown",
+        )
+        self.assertEqual(
+            classify_recruitment_type(
+                experience="1年以内", jd="优先考虑有3年经验者"
+            ),
+            "unknown",
+        )
+        self.assertEqual(
+            classify_recruitment_type(jd="3年经验为加分项"), "unknown"
+        )
+        self.assertEqual(
+            classify_recruitment_type(jd="加分项：具备5年工作经验"), "unknown"
+        )
+
+    def test_entry_level_year_ranges_are_not_experienced(self):
+        # 0-1年 is the 1年以内 entry-level band, not an experienced-hire signal.
+        self.assertEqual(classify_recruitment_type(experience="0-1年"), "unknown")
+        self.assertEqual(classify_recruitment_type(jd="0-1年经验"), "unknown")
+        self.assertEqual(classify_recruitment_type(jd="0年以上经验"), "unknown")
+        # A range starting above zero still is.
+        self.assertEqual(classify_recruitment_type(experience="1-3年"), "experienced")
+        self.assertEqual(
+            classify_recruitment_type(jd="10-12年经验"), "experienced"
+        )
+
+    def test_preference_does_not_hide_positive_experience_requirement(self):
+        self.assertEqual(
+            classify_recruitment_type(jd="需2年经验，有5年经验者优先"),
+            "experienced",
+        )
+        self.assertEqual(
+            classify_recruitment_type(jd="本科优先，需3年以上工作经验"),
+            "experienced",
+        )
+
     def test_negation_does_not_hide_positive_experience_requirement(self):
         self.assertEqual(
             classify_recruitment_type(jd="不要求5年经验，但需2年经验"), "experienced"
