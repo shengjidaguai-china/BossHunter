@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -63,7 +64,16 @@ def probe_health(port: int, timeout: float = 2.0) -> tuple[str, dict | None]:
     except urllib.error.HTTPError:
         return "unhealthy", None
     except (urllib.error.URLError, OSError, TimeoutError):
+        # RemoteDisconnected is both an OSError and an HTTPException; a
+        # connection closed without any response stays "unreachable" so
+        # startup polling keeps retrying instead of failing at once.
         return "unreachable", None
+    except http.client.HTTPException:
+        # The port owner answered, but not in HTTP (BadStatusLine,
+        # LineTooLong, IncompleteRead, ...): fail closed as unhealthy
+        # rather than crashing the launcher with a traceback -- during
+        # startup that would also orphan the just-spawned workbench.
+        return "unhealthy", None
     try:
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
