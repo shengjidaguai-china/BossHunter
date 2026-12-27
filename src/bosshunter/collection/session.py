@@ -215,7 +215,10 @@ class CollectionSession:
             self.phase_clock = self.clock()
             if self.resuming and self.state.get("last_seen_at") and self.now() < datetime.fromisoformat(self.state["last_seen_at"]) - timedelta(seconds=5):
                 self.phase("waiting_user", "clock_unreliable")
-            if self.resuming and not self.stopped() and self.state["phase"] != "waiting_user":
+            # Only an interrupted collection (or an already-scheduled technical
+            # retry) counts as a restart retry. Normal rests keep their phase
+            # and wake time instead of consuming the technical retry budget.
+            if self.resuming and not self.stopped() and self.state["phase"] in {"collecting", "waiting_retry"}:
                 if self.state["technical_retries"] >= self.settings["max_technical_retries"]:
                     self.phase("waiting_user", "restart_retry_exhausted")
                 else:
