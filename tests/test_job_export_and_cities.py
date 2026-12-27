@@ -430,3 +430,23 @@ def test_export_education_filter_treats_like_wildcards_literally(tmp_path):
 		assert exported_ids("本科") == {"plain", "percent", "underscore"}
 	finally:
 		db.close()
+
+
+def test_xlsx_marks_overlong_cell_truncation_instead_of_silent_loss():
+	job = _job("xlsx-long")
+	job["jd"] = "x" * 40000
+	job["score_reason"] = "y" * 32767
+	workbook = load_workbook(io.BytesIO(build_xlsx([job])), read_only=False)
+	try:
+		sheet = workbook.active
+		columns = {cell.value: cell.column for cell in sheet[1]}
+		jd = sheet.cell(2, columns["JD"]).value
+		assert len(jd) <= 32767
+		assert jd.startswith("x" * 100)
+		assert jd.endswith("…[内容过长，已截断]")
+		# 恰好达到 Excel 上限的单元格不应被改动。
+		assert sheet.cell(2, columns["评分理由"]).value == "y" * 32767
+	finally:
+		workbook.close()
+	# CSV 没有单元格长度上限，仍保留全文。
+	assert "x" * 40000 in build_csv([job]).decode("utf-8-sig")
