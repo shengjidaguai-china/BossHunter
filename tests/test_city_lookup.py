@@ -65,6 +65,50 @@ class CityLookupTests(unittest.TestCase):
             lookup_city("杭州")
 
     @patch("bosshunter.web.city_lookup.httpx.get")
+    def test_error_code_catalog_is_not_trusted(self, http_get):
+        # A non-zero code means the platform rejected the request (e.g. risk
+        # control); entries in such a payload must not be resolved as a city.
+        response = Mock()
+        response.json.return_value = {
+            "code": 37,
+            "message": "访问行为异常",
+            "zpData": {"hotCityList": [{"name": "杭州", "code": 101210100}]},
+        }
+        http_get.return_value = response
+
+        with self.assertRaisesRegex(CityLookupError, "查询失败"):
+            lookup_city("杭州")
+
+    @patch("bosshunter.web.city_lookup.httpx.get")
+    def test_error_code_without_data_is_not_unknown_city(self, http_get):
+        response = Mock()
+        response.json.return_value = {"code": 37, "message": "访问行为异常", "zpData": {}}
+        http_get.return_value = response
+
+        with self.assertRaisesRegex(CityLookupError, "查询失败"):
+            lookup_city("杭州")
+
+    @patch("bosshunter.web.city_lookup.httpx.get")
+    def test_malformed_zp_data_is_query_failure_not_unknown_city(self, http_get):
+        for zp_data in (None, "杭州", 101210100):
+            with self.subTest(zp_data=zp_data):
+                response = Mock()
+                response.json.return_value = {"code": 0, "zpData": zp_data}
+                http_get.return_value = response
+
+                with self.assertRaisesRegex(CityLookupError, "查询失败"):
+                    lookup_city("杭州")
+
+    @patch("bosshunter.web.city_lookup.httpx.get")
+    def test_missing_zp_data_is_query_failure(self, http_get):
+        response = Mock()
+        response.json.return_value = {"code": 0, "message": "Success"}
+        http_get.return_value = response
+
+        with self.assertRaisesRegex(CityLookupError, "查询失败"):
+            lookup_city("杭州")
+
+    @patch("bosshunter.web.city_lookup.httpx.get")
     def test_malformed_catalog_is_rejected(self, http_get):
         response = Mock()
         response.json.return_value = []
