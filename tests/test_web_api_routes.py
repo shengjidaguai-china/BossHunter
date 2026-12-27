@@ -481,6 +481,25 @@ class WebApiRouteTests(unittest.TestCase):
                 close()
         return status_headers["status"], status_headers["headers"], body
 
+    def test_city_lookup_rejects_non_string_city(self):
+        with patch.object(server, "lookup_city") as lookup, patch.object(
+            server, "get_city_map", return_value={}
+        ):
+            for city in ({"name": "成都"}, ["成都"], 123, True):
+                status, _, body = self._request(
+                    "/api/config/cities/lookup", "POST", {"city": city}
+                )
+                self.assertTrue(status.startswith("400"), body)
+                self.assertIn("城市名称必须是字符串", json.loads(body)["error"])
+            lookup.assert_not_called()
+
+            lookup.return_value = {"name": "成都", "code": "101270100"}
+            status, _, body = self._request(
+                "/api/config/cities/lookup", "POST", {"city": " 成都 "}
+            )
+            self.assertTrue(status.startswith("200"), body)
+            lookup.assert_called_once_with("成都")
+
     def test_fixed_greeting_settings_validate_and_persist(self):
         with tempfile.TemporaryDirectory() as tmp:
             server.set_base_dir(Path(tmp))
@@ -596,6 +615,48 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertIn("application/json", headers["Content-Type"])
         self.assertEqual(json.loads(body), {"error": "Not found"})
         self.assertNotIn("<!doctype html", body.lower())
+
+    def test_nosniff_header_on_api_static_404_and_guard_403(self):
+        # Every panel response forbids MIME sniffing; content types are
+        # already explicit, so this is defense in depth only.
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+            frontend_dir = Path(tmp) / "frontend"
+            assets_dir = frontend_dir / "assets"
+            assets_dir.mkdir(parents=True)
+            (assets_dir / "app.js").write_text("console.log('ok')\n", encoding="utf-8")
+            (frontend_dir / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+
+            with patch.object(server, "FRONTEND_DIR", frontend_dir):
+                responses = {
+                    "health": self._request("/api/health"),
+                    "static": self._request("/assets/app.js"),
+                    "spa": self._request("/"),
+                    "api_404": self._request("/api/does-not-exist"),
+                    # Raised from the before_request guard as an HTTPResponse.
+                    "guard_403": self._request(
+                        "/api/agent/state",
+                        environ_overrides={"REMOTE_ADDR": "192.168.1.5"},
+                    ),
+                }
+                # Unhandled errors bypass after_request header mutation.
+                with patch.object(
+                    server, "_json_response", side_effect=RuntimeError("boom")
+                ):
+                    responses["error_500"] = self._request("/api/health")
+
+        expected_status = {
+            "health": "200",
+            "static": "200",
+            "spa": "200",
+            "api_404": "404",
+            "guard_403": "403",
+            "error_500": "500",
+        }
+        for name, (status, headers, body) in responses.items():
+            with self.subTest(response=name):
+                self.assertTrue(status.startswith(expected_status[name]), body)
+                self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
 
     def test_agent_state_redacts_credentials_and_advertises_tool_workflow(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1031,6 +1092,24 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertNotIn("SECRET_TOKEN", bad_body)
         self.assertNotIsInstance(direct, bytes)
         self.assertIn(direct.status_code, (403, 404))
+
+    def test_web_assets_reject_symlink_escaping_frontend_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            frontend_dir = Path(tmp) / "dist"
+            assets_dir = frontend_dir / "assets"
+            assets_dir.mkdir(parents=True)
+            secret = Path(tmp) / "secret.txt"
+            secret.write_text("SECRET_TOKEN", encoding="utf-8")
+            try:
+                (assets_dir / "link.txt").symlink_to(secret)
+            except OSError:
+                self.skipTest("symlink creation not permitted on this platform")
+
+            with patch.object(server, "FRONTEND_DIR", frontend_dir):
+                status, _, body = self._request("/assets/link.txt")
+
+        self.assertTrue(status.startswith(("403", "404")), status)
+        self.assertNotIn("SECRET_TOKEN", body)
 
     def test_web_api_workbench_preflight_full_returns_json_payload(self):
         # Arrange
@@ -1777,6 +1856,18 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertTrue(status.startswith("200"), body)
         self.assertIsInstance(json.loads(body), list)
 
+    def test_legacy_jobs_endpoint_rejects_offset_beyond_sqlite_integer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+
+            status, _, body = self._request("/api/jobs?offset=9223372036854775808")
+            self.assertTrue(status.startswith("400"), body)
+            self.assertIn("error", json.loads(body))
+
+            status, _, body = self._request("/api/jobs?offset=9223372036854775807")
+            self.assertTrue(status.startswith("200"), body)
+            self.assertEqual(json.loads(body), [])
+
     def test_workbench_greeting_generation_moves_jobs_between_disjoint_queues(self):
         from bosshunter.ai.greeter import generate_greetings
         with tempfile.TemporaryDirectory() as tmp:
@@ -2048,6 +2139,33 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertEqual(result["status"], "stopped")
         self.assertIsNone(runner.status()["active"])
 
+    def test_task_stop_persist_failure_still_stops_and_wakes_waiters(self):
+        waiting = Event()
+        release = Event()
+
+        def collect_executor(task, config):
+            def broken_persist_stop():
+                raise OSError("database is locked")
+
+            task.context["persist_stop"] = broken_persist_stop
+            task.context["monitor_wakeup_event"] = release
+            waiting.set()
+            release.wait(timeout=5)
+
+        runner = WorkbenchTaskRunner({"collect": collect_executor})
+        task = runner.start("collect", {})
+        self.assertTrue(waiting.wait(timeout=1))
+
+        stopped = runner.stop(task["id"])
+        runner.wait(timeout=1)
+        result = runner.status()["last_task"]
+
+        self.assertEqual(stopped["status"], "stopping")
+        self.assertTrue(release.is_set())
+        self.assertEqual(result["status"], "stopped")
+        self.assertIsNone(runner.status()["active"])
+        self.assertTrue(any("停止状态持久化失败" in log for log in result["logs"]))
+
     def test_task_runner_automatically_stops_at_send_window_deadline(self):
         # Arrange
         def wait_for_stop(task, config):
@@ -2133,45 +2251,58 @@ class WebApiRouteTests(unittest.TestCase):
             try:
                 insert_job(db, _job("ready-job"))
                 update_job_status(db, "ready-job", "ready")
+                insert_job(db, _job("ready-job-2"))
+                update_job_status(db, "ready-job-2", "ready")
             finally:
                 db.close()
             server.set_base_dir(base_dir)
 
-            body = json.dumps({"job_ids": ["ready-job"]}).encode("utf-8")
-            status_headers = {}
+            def deliver(job_ids):
+                body = json.dumps({"job_ids": job_ids}).encode("utf-8")
+                status_headers = {}
 
-            def start_response(status, headers, exc_info=None):
-                status_headers["status"] = status
-                status_headers["headers"] = dict(headers)
+                def start_response(status, headers, exc_info=None):
+                    status_headers["status"] = status
+                    status_headers["headers"] = dict(headers)
 
-            environ = {
-                "REQUEST_METHOD": "POST",
-                "PATH_INFO": "/api/workbench/deliver",
-                "QUERY_STRING": "",
-                "CONTENT_LENGTH": str(len(body)),
-                "CONTENT_TYPE": "application/json",
-                "SERVER_NAME": "127.0.0.1",
-                "SERVER_PORT": "8686",
-                "wsgi.version": (1, 0),
-                "wsgi.url_scheme": "http",
-                "wsgi.input": io.BytesIO(body),
-                "wsgi.errors": io.StringIO(),
-                "wsgi.multithread": False,
-                "wsgi.multiprocess": False,
-                "wsgi.run_once": False,
-            }
+                environ = {
+                    "REQUEST_METHOD": "POST",
+                    "PATH_INFO": "/api/workbench/deliver",
+                    "QUERY_STRING": "",
+                    "CONTENT_LENGTH": str(len(body)),
+                    "CONTENT_TYPE": "application/json",
+                    "SERVER_NAME": "127.0.0.1",
+                    "SERVER_PORT": "8686",
+                    "wsgi.version": (1, 0),
+                    "wsgi.url_scheme": "http",
+                    "wsgi.input": io.BytesIO(body),
+                    "wsgi.errors": io.StringIO(),
+                    "wsgi.multithread": False,
+                    "wsgi.multiprocess": False,
+                    "wsgi.run_once": False,
+                }
+                with patch.object(server, "task_runner", runner):
+                    response_body = b"".join(
+                        chunk if isinstance(chunk, bytes) else chunk.encode("utf-8")
+                        for chunk in server.app(environ, start_response)
+                    ).decode("utf-8")
+                self.assertTrue(status_headers["status"].startswith("200"), response_body)
+                return response_body
 
-            # Act
-            with patch.object(server, "task_runner", runner):
-                response_body = b"".join(
-                    chunk if isinstance(chunk, bytes) else chunk.encode("utf-8")
-                    for chunk in server.app(environ, start_response)
-                ).decode("utf-8")
+            # Act: confirm one job, then confirm another before the
+            # waiting task wakes up and reads the list; a repeat
+            # confirmation of the same job must not duplicate it.
+            response_body = deliver(["ready-job"])
+            self.assertEqual(full_task.context["confirmed_job_ids"], ["ready-job"])
+            deliver(["ready-job-2"])
+            deliver(["ready-job-2"])
 
-        # Assert
-        self.assertTrue(status_headers["status"].startswith("200"), response_body)
+        # Assert: the second confirmation merges instead of overwriting,
+        # so the first batch is not silently dropped after approval.
         self.assertTrue(confirmation_event.is_set())
-        self.assertEqual(full_task.context["confirmed_job_ids"], ["ready-job"])
+        self.assertEqual(
+            full_task.context["confirmed_job_ids"], ["ready-job", "ready-job-2"]
+        )
         self.assertEqual(json.loads(response_body)["id"], "full-task")
 
     def test_web_api_deliver_batch_continues_send_when_some_greetings_fail(self):
@@ -5040,6 +5171,71 @@ class WebApiRouteTests(unittest.TestCase):
             self.assertIn("resume_failed_dismissed", actions)
             self.assertNotIn("resume-dismiss-test", [row["job_id"] for row in unresolved])
 
+    def test_web_api_resume_dismiss_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("resume-dismiss-once"))
+                add_history(db, "resume-dismiss-once", "resume_failed", "fail")
+                history_id = db.execute(
+                    "SELECT id FROM history WHERE job_id = ? AND action = 'resume_failed'",
+                    ("resume-dismiss-once",),
+                ).fetchone()["id"]
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            first_status, _, first_body = self._request(
+                f"/api/history/{history_id}/resume-dismiss", method="POST", json_body={},
+            )
+            second_status, _, second_body = self._request(
+                f"/api/history/{history_id}/resume-dismiss", method="POST", json_body={},
+            )
+
+            verify_db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                dismiss_count = verify_db.execute(
+                    "SELECT COUNT(*) FROM history WHERE job_id = ? AND action = 'resume_failed_dismissed'",
+                    ("resume-dismiss-once",),
+                ).fetchone()[0]
+            finally:
+                verify_db.close()
+
+        self.assertTrue(first_status.startswith("200"), first_body)
+        self.assertTrue(second_status.startswith("200"), second_body)
+        self.assertTrue(json.loads(second_body)["already_resolved"])
+        self.assertEqual(dismiss_count, 1)
+
+    def test_web_api_resume_dismiss_rejects_stale_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("resume-dismiss-stale"))
+                add_history(db, "resume-dismiss-stale", "resume_failed", "first fail")
+                stale_history_id = db.execute(
+                    "SELECT id FROM history WHERE job_id = ? AND action = 'resume_failed'",
+                    ("resume-dismiss-stale",),
+                ).fetchone()["id"]
+                add_history(db, "resume-dismiss-stale", "resume_failed", "second fail")
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            status, _, body = self._request(
+                f"/api/history/{stale_history_id}/resume-dismiss", method="POST", json_body={},
+            )
+
+            verify_db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                unresolved = get_unresolved_resume_failures(verify_db)
+            finally:
+                verify_db.close()
+
+        self.assertTrue(status.startswith("409"), body)
+        self.assertIn("resume-dismiss-stale", [row["job_id"] for row in unresolved])
+
     def test_outreach_resume_can_be_read_and_explicitly_reviewed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -5091,6 +5287,37 @@ class WebApiRouteTests(unittest.TestCase):
                 db.close()
             self.assertEqual(row["resume_review_status"], "ready")
             self.assertIsNotNone(row["resume_reviewed_at"])
+
+    def test_outreach_resume_save_rejects_non_string_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            server.set_base_dir(root)
+            db = get_db(root / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("job-md-type"))
+            finally:
+                db.close()
+
+            with patch("bosshunter.ai.resume.save_resume_draft") as save_draft:
+                save_draft.return_value = root / "job-md-type.png"
+                for markdown in ({"name": "张三"}, ["# 简历"], 123, True):
+                    status, _, body = self._request(
+                        "/api/jobs/job-md-type/outreach-resume",
+                        method="PUT",
+                        json_body={"markdown": markdown},
+                    )
+                    self.assertTrue(status.startswith("400"), body)
+                    self.assertIn("必须是字符串", body)
+                save_draft.assert_not_called()
+
+                status, _, body = self._request(
+                    "/api/jobs/job-md-type/outreach-resume",
+                    method="PUT",
+                    json_body={"markdown": "# 候选人\n"},
+                )
+                self.assertTrue(status.startswith("200"), body)
+                save_draft.assert_called_once()
+                self.assertEqual(save_draft.call_args.args[1], "# 候选人\n")
 
     def test_greeting_selection_during_send_cannot_change_sent_text(self):
         from bosshunter.executor.sender import send_greetings
