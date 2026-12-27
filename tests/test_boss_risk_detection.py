@@ -97,6 +97,25 @@ class BossRiskDetectionTests(unittest.TestCase):
                 {"url": "https://www.zhipin.com/security-check"},
                 {"risk": "captcha", "evidence": "captcha_url"},
             ),
+            ("captcha search term", {"url": f"{base}?query=captcha"}, normal),
+            ("verify search term", {"url": f"{base}?query=verify"}, normal),
+            ("security check search term", {"url": f"{base}?query=security-check"}, normal),
+            ("captcha word in fragment", {"url": f"{base}#captcha"}, normal),
+            (
+                "return URL containing verify",
+                {"url": f"{base}?return_url=https%3A%2F%2Fexample.com%2Fverify"},
+                normal,
+            ),
+            (
+                "nested verify route",
+                {"url": "https://www.zhipin.com/web/user/verify-code"},
+                {"risk": "captcha", "evidence": "captcha_url"},
+            ),
+            (
+                "captcha status parameter",
+                {"url": f"{base}?error=captcha"},
+                {"risk": "captcha", "evidence": "captcha_url"},
+            ),
             ("captcha element", {"url": base, "captcha": True}, {"risk": "captcha", "evidence": "captcha_element"}),
             (
                 "salary filter with captcha element",
