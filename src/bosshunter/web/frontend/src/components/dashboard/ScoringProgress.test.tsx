@@ -35,6 +35,11 @@ describe('ScoringProgress', () => {
     expect(screen.getByText('已处理 0 / 6 · 0%')).toBeTruthy()
   })
 
+  it('labels stopping state consistently as 正在结束', () => {
+    render(<ScoringProgress status="stopping" metrics={{ ai_total: 4, ai_completed: 1 }} />)
+    expect(screen.getByText('本轮 AI 评分 · 正在结束')).toBeTruthy()
+  })
+
   it.each(['failed', 'stopped', 'completed_with_errors'])('retains actual counters when %s', status => {
     render(<ScoringProgress status={status} metrics={{ ai_total: 10, ai_completed: 4 }} />)
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('40')
