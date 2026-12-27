@@ -16,7 +16,7 @@ export function ScoringProgress({ metrics, status }: ScoringProgressProps) {
   const completed = total > 0 ? Math.min(count(metrics?.ai_completed), total) : 0
   const percent = total > 0 ? Math.floor(completed * 100 / total) : undefined
   const state = status === 'paused' ? '已暂停'
-    : status === 'stopping' ? '正在暂停'
+    : status === 'stopping' ? '正在结束'
     : status === 'stopped' ? '已停止'
     : status === 'failed' ? '任务失败'
     : status === 'completed_with_errors' ? '已结束，部分失败'

@@ -240,6 +240,16 @@ def _parse_salary_range(salary: str) -> tuple[float, float] | None:
         hi_k = float(cn_range_plain.group(2)) * 10
         return (round(min(lo_k, hi_k), 1), round(max(lo_k, hi_k), 1))
 
+    # Single-value annual/daily salaries must not be read as monthly pay:
+    # convert 万/年 like the yearly range above, and treat 千/天 (or 万/天)
+    # as unparseable monthly salary, matching the prefilter's daily handling.
+    single_yearly = re.search(r"(\d+(?:\.\d+)?)\s*万\s*/\s*年", normalized)
+    if single_yearly:
+        value = round(float(single_yearly.group(1)) * 10000 / 12 / 1000, 1)
+        return value, value
+    if re.search(r"\d+(?:\.\d+)?\s*[千万]\s*/\s*天", normalized):
+        return None
+
     cn_single_wan = re.search(r"(\d+(?:\.\d+)?)\s*万", normalized)
     if cn_single_wan:
         value = round(float(cn_single_wan.group(1)) * 10, 1)

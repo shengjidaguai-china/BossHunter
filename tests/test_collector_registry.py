@@ -40,6 +40,30 @@ class CollectorRegistryTests(unittest.TestCase):
 
         self.assertIn("nonexistent", str(ctx.exception))
 
+    def test_get_does_not_mask_factory_keyerror_as_unregistered_platform(self):
+        # A KeyError raised inside the factory (e.g. missing config key) must
+        # propagate, not be misreported as "platform not registered".
+        def broken_factory():
+            raise KeyError("yupao")
+
+        registry = CollectorRegistry({"yupao": broken_factory})
+
+        with self.assertRaises(KeyError) as ctx:
+            registry.get("yupao")
+
+        self.assertIn("yupao", str(ctx.exception))
+
+    def test_get_factory_error_propagates_original_exception_type(self):
+        def broken_factory():
+            raise RuntimeError("config invalid")
+
+        registry = CollectorRegistry({"broken": broken_factory})
+
+        with self.assertRaises(RuntimeError) as ctx:
+            registry.get("broken")
+
+        self.assertIn("config invalid", str(ctx.exception))
+
     def test_platforms_returns_tuple(self):
         registry = CollectorRegistry({"a": lambda: _StubCollector(), "b": lambda: _StubCollector()})
         platforms = registry.platforms()
