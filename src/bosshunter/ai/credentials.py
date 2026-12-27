@@ -599,7 +599,15 @@ def resolve_anthropic_model(model: str, config: dict) -> str:
             trust_env=False,
         )
         response.raise_for_status()
-        model_ids = [item.get("id", "") for item in response.json().get("data", [])]
+        payload = response.json()
+        data = payload.get("data", []) if isinstance(payload, dict) else []
+        # Gateway payloads are untrusted: a non-string/empty id must be
+        # skipped like list_ai_models does, not crash _match_model_name
+        # (which runs outside this try) or shadow a valid later entry.
+        model_ids = [
+            item["id"] for item in data
+            if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
+        ] if isinstance(data, list) else []
     except Exception:
         _MODEL_RESOLVE_CACHE[cache_key] = model
         return model
@@ -780,7 +788,9 @@ def call_openai_compatible_text(
                 return accept_text(direct_text)
             continue
         choice = choices[0] if isinstance(choices[0], dict) else {}
-        if choice.get("finish_reason") in {"length", "max_tokens"}:
+        # Tuple membership uses ==, so an unhashable non-string finish_reason
+        # from a malformed gateway payload cannot raise TypeError here.
+        if choice.get("finish_reason") in ("length", "max_tokens"):
             output_truncated = True
             continue
         message = choice.get("message", {})
@@ -837,10 +847,12 @@ def resolve_openai_model(model: str, config: dict) -> str:
             response = httpx.get(url, headers=headers, timeout=10, trust_env=False)
             response.raise_for_status()
             payload = response.json()
+            # Never coerce a non-string id: str({...}) would become a bogus
+            # model name, and an empty id shadows valid entries when matching.
             model_ids = [
-                str(item.get("id") or "")
+                item["id"]
                 for item in payload.get("data", [])
-                if isinstance(item, dict)
+                if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
             ]
         except Exception:
             continue
