@@ -407,6 +407,32 @@ class BossCollectorCollectionTests(TestCase):
         candidate = BossCollector._list_candidate(raw, "北京", "101010100", "Python")
         self.assertIsNone(candidate)
 
+    def test_list_candidate_normalizes_absolute_url(self):
+        # getAttribute('href') returns the literal attribute; if the site
+        # switches to absolute hrefs the detail URL must not become
+        # https://www.zhipin.comhttps://www.zhipin.com/job_detail/...
+        for url in (
+            "https://www.zhipin.com/job_detail/xyz789.html?lid=abc",
+            "//www.zhipin.com/job_detail/xyz789.html?lid=abc",
+        ):
+            candidate = BossCollector._list_candidate(
+                {"title": "Python 开发", "url": url}, "北京", "101010100", "Python")
+            self.assertIsNotNone(candidate)
+            self.assertEqual(candidate.url, "/job_detail/xyz789.html?lid=abc")
+            self.assertEqual(candidate.source_job_id, "xyz789")
+
+    def test_list_candidate_rejects_foreign_or_non_job_url(self):
+        for url in (
+            "https://evil.example/job_detail/xyz789.html",
+            "https://www.zhipin.com@evil.example/job_detail/xyz789.html",
+            "javascript:alert(1)",
+            "/web/geek/jobs?query=Python",
+            "https://www.zhipin.com/web/geek/jobs",
+        ):
+            candidate = BossCollector._list_candidate(
+                {"title": "Python 开发", "url": url}, "北京", "101010100", "Python")
+            self.assertIsNone(candidate, url)
+
     def test_merge_detail_combines_fields(self):
         base = JobCandidate(
             platform="boss",
