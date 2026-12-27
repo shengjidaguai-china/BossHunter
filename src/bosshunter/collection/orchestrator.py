@@ -280,16 +280,35 @@ def validate_collection_options(options: dict[str, Any]) -> dict[str, Any]:
                     unique_cities.append(city)
                     if code:
                         seen_codes.add(code)
+            kept = set(unique_cities)
             normalized["platforms"][platform].update(
-                cities=unique_cities, city_codes={city: code for city, code in resolved if code},
+                cities=unique_cities,
+                city_codes={city: code for city, code in resolved if code and city in kept},
                 city_yield_policy=normalize_city_policy(value.get("city_yield_policy")),
                 keyword_start=value.get("keyword_start", {}),
             )
             cursor = value.get("keyword_start", {})
             if not isinstance(cursor, dict) or any(type(v) is not int or not 0 <= v < len(keywords) for v in cursor.values()):
                 raise ValueError("关键词游标无效")
-        elif "city_yield_policy" in value:
-            raise ValueError("城市产出策略仅支持 BOSS")
+        else:
+            # Alias names (北京 / 北京市) resolve to one platform code, as on
+            # BOSS above; searching both repeats the identical city x keyword
+            # combination and wastes quota, so keep the first name per code.
+            seen_codes: set[str] = set()
+            unique_cities = []
+            for city in cities:
+                code = city_codes.get(city, "")
+                if not code or code not in seen_codes:
+                    unique_cities.append(city)
+                    if code:
+                        seen_codes.add(code)
+            dropped = set(cities) - set(unique_cities)
+            normalized["platforms"][platform].update(
+                cities=unique_cities,
+                city_codes={city: code for city, code in city_codes.items() if city not in dropped},
+            )
+            if "city_yield_policy" in value:
+                raise ValueError("城市产出策略仅支持 BOSS")
     return normalized
 
 
