@@ -286,20 +286,57 @@ def _notify(config: dict, message: str, *, error: bool = False) -> None:
         callback(message)
 
 
-def _parse_score_response(text: str) -> dict | None:
-    """Parse JSON response from Claude."""
+# Bound the rescue scan below: each failed attempt can scan the rest of a
+# long response, so trying every "{" would be quadratic on malformed output.
+_MAX_SCORE_JSON_CANDIDATE_ATTEMPTS = 32
+
+
+def _score_response_candidates(text: object) -> list[dict]:
+    """Return the JSON objects embedded in a model scoring response.
+
+    The common case is one object possibly wrapped in plain prose or a
+    markdown fence, which the first-"{"-to-last-"}" span parses directly.
+    When that span is unparseable -- a note containing braces around the
+    object, or a small incomplete object emitted before it -- fall back to
+    decoding successive objects so a complete score is not discarded.
+    Deeply nested or oversized-number output stays invalid, not a crash:
+    ValueError covers JSONDecodeError and Python's integer-string
+    conversion limit, RecursionError covers deep nesting.
+    """
+    if not isinstance(text, str):
+        return []
+    start = text.find("{")
+    end = text.rfind("}") + 1
+    if start < 0 or end <= start:
+        return []
     try:
-        # Try to find JSON in response
-        start = text.find("{")
-        end = text.rfind("}") + 1
-        if start >= 0 and end > start:
-            return json.loads(text[start:end])
+        parsed = json.loads(text[start:end])
     except (ValueError, RecursionError):
-        # ValueError covers JSONDecodeError and Python's integer-string
-        # conversion limit; RecursionError covers deeply nested objects.
-        # Both are malformed provider output, not a scoring crash.
-        pass
-    return None
+        parsed = None
+    if isinstance(parsed, dict):
+        return [parsed]
+
+    decoder = json.JSONDecoder()
+    candidates: list[dict] = []
+    index = start
+    for _ in range(_MAX_SCORE_JSON_CANDIDATE_ATTEMPTS):
+        if index < 0:
+            break
+        try:
+            parsed, consumed = decoder.raw_decode(text[index:])
+        except RecursionError:
+            # Deeply nested output cannot be a score object; rescanning its
+            # inner braces would repeat the same failure. Keep any complete
+            # object already decoded before it.
+            break
+        except ValueError:
+            index = text.find("{", index + 1)
+            continue
+        if isinstance(parsed, dict):
+            candidates.append(parsed)
+        # Skip the consumed object instead of scanning its nested braces.
+        index = text.find("{", index + consumed)
+    return candidates
 
 
 def _normalize_short_text(value: object, limit: int) -> str:
@@ -417,10 +454,23 @@ def _apply_field_aliases(result: dict) -> dict:
     return result
 
 
+def _distinct_valid_score_results(candidates: list[dict]) -> list[ScoreResult]:
+    results: list[ScoreResult] = []
+    for candidate in candidates:
+        result = validate_structured_score_payload(candidate)
+        if result is not None and result not in results:
+            results.append(result)
+    return results
+
+
 def _validated_score_result(text: str) -> ScoreResult | None:
-    """Accept only complete structured evidence scores."""
-    result = _parse_score_response(text)
-    return validate_structured_score_payload(result)
+    """Accept only complete structured evidence scores.
+
+    A response carrying two different complete scores is ambiguous rather
+    than first-wins; repeating the identical object is not.
+    """
+    results = _distinct_valid_score_results(_score_response_candidates(text))
+    return results[0] if len(results) == 1 else None
 
 
 def validate_structured_score_payload(value: object, *, reviewed: bool = False) -> ScoreResult | None:
@@ -438,9 +488,21 @@ def _score_validation_failure_reason(text: str | None) -> str:
     """Explain why a scoring response failed validation, for failure records."""
     if not text or not str(text).strip():
         return "AI 未返回评分内容"
-    result = _parse_score_response(text)
-    if not isinstance(result, dict):
+    candidates = _score_response_candidates(text)
+    if not candidates:
         return "AI 返回内容无法解析为 JSON"
+    if len(_distinct_valid_score_results(candidates)) > 1:
+        return "AI 返回多个不一致的评分 JSON"
+    # Diagnose the candidate closest to a complete score, so a small
+    # preamble object does not mask the real missing fields.
+    def _present_components(candidate: dict) -> int:
+        keys = set(candidate)
+        keys.update(
+            canonical for alias, canonical in FIELD_ALIASES.items() if alias in keys
+        )
+        return sum(key in keys for key in COMPONENT_LIMITS)
+
+    result = max(candidates, key=_present_components)
     _apply_field_aliases(result)
     missing = [key for key in COMPONENT_LIMITS if key not in result]
     if missing:
