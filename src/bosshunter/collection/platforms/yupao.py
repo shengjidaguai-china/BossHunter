@@ -116,9 +116,27 @@ _NEGATED_DEGREE = re.compile(
 )
 
 
+# Beyond the JD opening, only explicit requirement phrasing counts, so
+# incidental degree mentions (team/client credentials) stay unreported and
+# a merely preferred degree does not become the requirement.
+_EDUCATION_REQUIREMENT = re.compile(
+    r"学历不限"
+    r"|学历(?:要求)?[：:\s]*(?:为|是)?\s*(博士|硕士|本科|大专)(?!\s*优先)"
+    r"|(博士|硕士|本科|大专)(?:及以上|以上)?\s*(?:学历|学位)(?!\s*优先)"
+    r"|(博士|硕士|本科|大专)(?:及以上|以上)?(?:毕业|即可)"
+)
+
+
 def _education_from_jd(jd: str) -> str:
-    match = re.search(r"博士|硕士|本科|大专|学历不限", _NEGATED_DEGREE.sub("", jd[:100]))
-    return match[0] if match else ""
+    cleaned = _NEGATED_DEGREE.sub("", jd)
+    match = re.search(r"博士|硕士|本科|大专|学历不限", cleaned[:100])
+    if match:
+        return match[0]
+    # Requirements often sit after a long 职责 section, past the opening.
+    match = _EDUCATION_REQUIREMENT.search(cleaned)
+    if not match:
+        return ""
+    return next((group for group in match.groups() if group), "学历不限")
 
 
 def parse_detail(page: dict, city: str, keyword: str, url: str) -> JobCandidate:
