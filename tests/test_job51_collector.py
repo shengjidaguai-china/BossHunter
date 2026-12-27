@@ -204,6 +204,31 @@ class RealLastPageTests(TestCase):
                 self.assertEqual(
                     Job51Collector._real_last_page({"total": bad}, 50), 50)
 
+    def test_unknown_total_full_page_does_not_narrow_to_one_page(self):
+        # totalCount 缺失/畸形时 _analyze_api_response 把 total 降级为本页条数
+        # 仅供展示/空结果判定，不能当作全词总数反推末页：满页（20 条）时
+        # 否则 effective_max 被收窄到 1，后续页被静默截断且整词标记完成。
+        items = [{"jobName": f"job-{i}"} for i in range(API_PAGE_SIZE)]
+        bodies = [
+            # totalCount 字段整体缺失
+            json.dumps({"status": "1", "resultbody": {"job": {"items": items}}}),
+        ] + [_ok_body(items, total=bad) for bad in ("abc", "1,234", True, ["x"])]
+        for body in bodies:
+            with self.subTest(body=body[:80]):
+                analysis = _analyze_api_response(200, "application/json", body)
+                self.assertTrue(analysis["ok"])
+                self.assertEqual(
+                    Job51Collector._real_last_page(analysis, 50), 50)
+
+    def test_known_total_still_narrows_last_page(self):
+        items = [{"jobName": f"job-{i}"} for i in range(API_PAGE_SIZE)]
+        for total in (600, "600"):
+            with self.subTest(total=total):
+                analysis = _analyze_api_response(
+                    200, "application/json", _ok_body(items, total=total))
+                self.assertEqual(
+                    Job51Collector._real_last_page(analysis, 50), 30)
+
 
 class PlanProbePagesTests(TestCase):
     """采样策略 — 分布探针。"""
