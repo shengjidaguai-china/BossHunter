@@ -160,11 +160,30 @@ class YupaoCollector:
         self.session.wait_for_load(tab, timeout=15)
         for attempt in range(5):
             raw = self.session.evaluate(tab, _PAGE)
-            page = json.loads(raw) if isinstance(raw, str) else raw
-            if isinstance(page, dict) and page.get("url"):
+            try:
+                page = json.loads(raw) if isinstance(raw, str) else raw
+            except ValueError:
+                page = None
+            if isinstance(page, dict) and isinstance(page.get("url"), str) and page["url"]:
+                # A malformed payload (non-string text fields, non-list links)
+                # is treated as "page not ready yet": retry, then degrade to
+                # selector_changed instead of raising an unclassified error.
+                title, body = page.get("title", ""), page.get("body", "")
+                links = page.get("links", [])
+                if not (isinstance(title, str) and isinstance(body, str)
+                        and isinstance(links, list)
+                        and all(isinstance(link, str) for link in links)):
+                    page = None
+                else:
+                    page = {**page, "title": title, "body": body, "links": links,
+                            "heading": page.get("heading") if isinstance(page.get("heading"), str) else "",
+                            "company": page.get("company") if isinstance(page.get("company"), str) else ""}
+            else:
+                page = None
+            if page is not None:
                 current = urlsplit(page["url"])
-                body = page.get("body", "")
-                if _RISK.search(page.get("title", "") + "\n" + body):
+                body = page["body"]
+                if _RISK.search(page["title"] + "\n" + body):
                     raise CollectionError("rate_limit", "平台要求验证或限制访问，已停止本渠道")
                 if re.search(r"/(?:login|passport)(?:/|$)", current.path) or _LOGIN.search(body):
                     raise CollectionError("login_required", "请先在原平台登录")

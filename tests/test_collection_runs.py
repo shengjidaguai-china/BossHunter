@@ -1,5 +1,6 @@
 import json
 import tempfile
+import threading
 from pathlib import Path
 from unittest import TestCase
 
@@ -22,6 +23,33 @@ class CollectionRunAndMigrationTests(TestCase):
         self.assertFalse(can_resume_boss_run(run))
         run["boss_checkpoint"]["cities"]["北京"]["status"] = "interrupted"
         self.assertTrue(can_resume_boss_run(run))
+
+    def test_concurrent_id_merges_do_not_drop_each_others_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "runs.db"
+            create_collection_run(path, run_id="run", options={}, platform_states={})
+            errors = []
+
+            def merge(prefix):
+                try:
+                    for index in range(15):
+                        update_collection_run(
+                            path, "run", collected_job_ids=[f"{prefix}-{index}"],
+                        )
+                except Exception as exc:  # noqa: BLE001 - surfaced below
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=merge, args=(p,)) for p in ("a", "b", "c")]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+            self.assertEqual(errors, [])
+            ids = get_collection_run(path, "run")["collected_job_ids"]
+            self.assertEqual(
+                set(ids),
+                {f"{p}-{i}" for p in ("a", "b", "c") for i in range(15)},
+            )
 
     def test_old_runs_cannot_resume_and_one_task_cannot_be_claimed_twice(self):
         options = {"platform_order": ["boss"], "platforms": {
