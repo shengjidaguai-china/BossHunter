@@ -364,6 +364,49 @@ class BossCollectorCollectionTests(TestCase):
         self.assertIn("AI 平台开发", collected[0].jd)
         self.assertEqual(collected[0].source_job_id, "abc123")
 
+    def test_detail_page_for_another_job_is_not_saved_under_list_job(self):
+        # A closed/redirected detail tab (or a stale previous detail page)
+        # can render a different job; JS_EXTRACT_DETAIL reports the actual
+        # pathname, so its JD must not be recorded under the list job's id.
+        list_jobs = [{
+            "title": "AI 工程师", "company": "示例科技",
+            "url": "/job_detail/abc123.html",
+        }]
+        for detail_url, expected_saved in (
+            ("/job_detail/abc123.html", 1),
+            ("/job_detail/other999.html", 0),
+            ("/", 0),
+        ):
+            with self.subTest(detail_url=detail_url):
+                detail = {
+                    "title": "另一岗位", "company": "另一公司",
+                    "jd": "另一岗位的 JD。", "url": detail_url,
+                }
+                browser = self._make_browser(list_jobs=list_jobs, detail=detail)
+                collected, failures = [], []
+                hooks = CollectorHooks(
+                    stop_event=None,
+                    on_list_candidate=lambda _c: True,
+                    on_candidate=lambda c: collected.append(c) or True,
+                    on_parse_failed=failures.append,
+                    on_event=lambda **_kw: None,
+                )
+                result = BossCollector(
+                    browser=browser,
+                    throttle_factory=lambda **_kw: self._make_throttle(),
+                    sleep=lambda _s: None,
+                ).collect(
+                    PlatformCollectionRequest(
+                        "boss", ["AI"], ["北京"], {"北京": "101010100"}, max_pages=1),
+                    hooks,
+                )
+                self.assertEqual(len(collected), expected_saved)
+                if expected_saved:
+                    self.assertEqual(result.status, "completed")
+                else:
+                    self.assertEqual(result.status, "completed_with_shortage")
+                    self.assertTrue(any("不一致" in failure for failure in failures))
+
     def test_callback_stop_ends_collection(self):
         list_jobs = [
             {
