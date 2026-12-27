@@ -463,11 +463,16 @@ def _match_company_strict(company: str, vendors: tuple[str, ...]) -> list[str]:
     if not haystack:
         return []
     hits: list[str] = []
+    seen_keys: set[str] = set()
     for vendor in vendors:
         needle = _company_key(vendor)
-        if not needle:
+        if not needle or needle in seen_keys:
             continue
-        if needle == haystack and vendor not in hits:
+        # Registry entries that differ only by a legal suffix (e.g.
+        # 中软国际 / 中软国际有限公司) normalize to the same key; report
+        # the vendor once instead of as two separate L0 matches.
+        if needle == haystack:
+            seen_keys.add(needle)
             hits.append(vendor)
     return hits
 
