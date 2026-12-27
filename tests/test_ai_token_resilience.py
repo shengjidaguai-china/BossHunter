@@ -300,6 +300,43 @@ class ScorerTokenResilienceTests(unittest.TestCase):
             scorer._validated_score_result('{"a":' * 10000 + "1" + "}" * 10000)
         )
 
+    def test_score_json_surrounded_by_brace_text_is_still_parsed(self):
+        # Models sometimes add a short note containing braces around an
+        # otherwise complete score object, or emit a small incomplete
+        # object before it. Spanning first "{" to last "}" makes the whole
+        # response unparseable and discards a valid score.
+        valid = _score_response()
+        for response in (
+            "说明 {注意} 如下：\n" + valid,
+            valid + "\n注：{仅供参考}",
+            '{"role_summary": "客户交付"}\n' + valid,
+        ):
+            with self.subTest(response=response[:20]):
+                result = scorer._validated_score_result(response)
+                self.assertIsNotNone(result)
+                self.assertEqual(result.score, 82)
+
+    def test_two_different_score_objects_are_ambiguous_not_first_wins(self):
+        response = _score_response(82) + "\n" + _score_response(78)
+
+        self.assertIsNone(scorer._validated_score_result(response))
+        self.assertIn("多个", scorer._score_validation_failure_reason(response))
+        # Repeating the identical object carries no ambiguity.
+        repeated = scorer._validated_score_result(_score_response() + "\n" + _score_response())
+        self.assertIsNotNone(repeated)
+        self.assertEqual(repeated.score, 82)
+
+    def test_failure_reason_reports_missing_fields_despite_brace_preamble(self):
+        response = (
+            "说明 {注意} 如下：\n"
+            '{"core_duties": {"score": 30, "evidence": "较匹配"}}'
+        )
+
+        self.assertIsNone(scorer._validated_score_result(response))
+        reason = scorer._score_validation_failure_reason(response)
+        self.assertIn("缺少字段", reason)
+        self.assertIn("transferable_evidence", reason)
+
     def test_malformed_review_json_is_invalid_not_a_crash(self):
         self.assertIsNone(greeter._parse_review_response('{"avg": ' + "9" * 5000 + "}"))
         self.assertIsNone(greeter._parse_review_response('{"avg": ' + "9" * 4000 + "}"))
