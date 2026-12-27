@@ -430,3 +430,25 @@ def test_export_education_filter_treats_like_wildcards_literally(tmp_path):
 		assert exported_ids("本科") == {"plain", "percent", "underscore"}
 	finally:
 		db.close()
+
+
+def test_filtered_export_many_education_values_do_not_crash(tmp_path):
+	# The education filter ORs one LIKE per value; a flat chain of ~1000
+	# values (or repeats of one value) exceeded SQLite's expression-tree
+	# depth and turned the export into a 500 instead of returning rows.
+	db = get_db(tmp_path / "education-many.db")
+	try:
+		job = _job("edu-match")
+		job["education"] = "本科"
+		insert_job(db, job)
+		other = _job("edu-other")
+		other["education"] = "大专"
+		insert_job(db, other)
+
+		for values in ([f"学历{i}" for i in range(1100)] + ["本科"], ["本科"] * 1100):
+			content, _, _ = export_jobs(
+				db, format="csv", scope="filtered", filters={"education": values}
+			)
+			assert _csv_ids(content) == {"edu-match"}
+	finally:
+		db.close()

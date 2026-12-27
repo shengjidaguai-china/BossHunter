@@ -305,6 +305,15 @@ class CityMatchClauseTests(unittest.TestCase):
         stored = ["北京", "北京·朝阳区", "上海"]
         self.assertEqual(self._query_cities(stored, ["·", "北京"]), ["北京", "北京·朝阳区"])
 
+    def test_many_city_filters_do_not_exceed_sqlite_expression_depth(self):
+        # A flat ``a OR b OR c ...`` chain is a left-deep expression tree:
+        # ~500 city values (or 1000 repeats of one city) used to raise
+        # sqlite3.OperationalError instead of returning the matching rows.
+        stored = ["北京·朝阳区", "上海·浦东新区"]
+        distinct = [f"城市{i}" for i in range(600)] + ["北京"]
+        self.assertEqual(self._query_cities(stored, distinct), ["北京·朝阳区"])
+        self.assertEqual(self._query_cities(stored, ["北京"] * 1000), ["北京·朝阳区"])
+
     def test_like_wildcards_in_city_filter_are_matched_literally(self):
         stored = ["北京·朝阳区", "上海·浦东新区", "%·测试区", "上_·测试区", "a\\b·测试区", "aXb·测试区"]
         self.assertEqual(self._query_cities(stored, ["%"]), ["%·测试区"])
