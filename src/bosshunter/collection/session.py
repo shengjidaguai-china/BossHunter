@@ -242,7 +242,18 @@ class CollectionSession:
                     run_id = self.state.get("run_id")
                     previous = get_collection_run(self.db_path, run_id) if run_id else None
                     resumable = bool(previous and can_resume_boss_run({**previous, "session_id": None}))
-                    if previous and previous["status"] in {"completed", "completed_with_shortage", "completed_with_errors"} and not resumable:
+                    if previous and not resumable and previous["status"] in {"stopped", "failed"}:
+                        # An interrupted child orphan-marked stopped (or failed)
+                        # whose checkpoint is already consumed cannot resume:
+                        # handing it back as resume_run_id makes the
+                        # orchestrator raise and kills the whole session with
+                        # session_error. Drop it and start a fresh run; a
+                        # genuine stop/deadline is already handled by
+                        # stopped() before this loop body runs.
+                        self.state["run_id"] = None
+                        run_id = None
+                        previous = None
+                    elif previous and previous["status"] in {"completed", "completed_with_shortage", "completed_with_errors"} and not resumable:
                         previous_boss = (previous.get("platform_states") or {}).get("boss") or {}
                         if previous_boss.get("reason_code", "") not in ROUND_REASONS:
                             # A finished, non-resumable run that did not end on
