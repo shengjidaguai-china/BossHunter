@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from pathlib import Path
 
 from bosshunter.web.resume_original import resolve_configured_resume_files
@@ -63,16 +64,27 @@ def resolve_active_resume_path(raw_path: str | None, base_dir: Path | None = Non
 	for candidate in candidates:
 		try:
 			resolved = candidate.resolve()
+		except ValueError:
+			# Embedded NUL / lone surrogate in a hand-edited config path can
+			# never name a file; treat it as unset so an upload can replace it.
+			continue
 		except OSError:
 			continue
 		markdown_path, pdf_path = resolve_configured_resume_files(resolved)
-		if markdown_path.is_file():
-			return markdown_path.resolve()
-		if pdf_path.is_file():
-			# PDF-only (or legacy PDF config): treat the MD stem as active for naming.
-			return markdown_path.resolve()
-		if resolved.is_file():
-			return resolved
+		try:
+			if markdown_path.is_file():
+				return markdown_path.resolve()
+			if pdf_path.is_file():
+				# PDF-only (or legacy PDF config): treat the MD stem as active for naming.
+				return markdown_path.resolve()
+			if resolved.is_file():
+				return resolved
+		except OSError as exc:
+			# A component past the filesystem limit can never name a file;
+			# other errors (permissions, ...) still surface.
+			if exc.errno != errno.ENAMETOOLONG:
+				raise
+			continue
 	return None
 
 

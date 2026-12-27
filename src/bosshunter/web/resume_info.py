@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from pathlib import Path
 import time
 from typing import Any
@@ -59,9 +60,18 @@ def configured_resume_exists(raw_path: str | None, base_dir: Path | None = None)
 	"""Return True when Markdown and/or original PDF resume files exist on disk."""
 	if not raw_path or not str(raw_path).strip():
 		return False
-	configured = resolve_resume_filesystem_path(raw_path, base_dir)
-	markdown_path, pdf_path = resolve_configured_resume_files(configured)
-	return markdown_path.is_file() or pdf_path.is_file()
+	try:
+		configured = resolve_resume_filesystem_path(raw_path, base_dir)
+		markdown_path, pdf_path = resolve_configured_resume_files(configured)
+		return markdown_path.is_file() or pdf_path.is_file()
+	except ValueError:
+		# Embedded NUL / lone surrogate: the configured path can never
+		# name a file, so no resume exists at it.
+		return False
+	except OSError as exc:
+		if exc.errno != errno.ENAMETOOLONG:
+			raise
+		return False
 
 
 def build_resume_info_payload(
