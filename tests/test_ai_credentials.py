@@ -1003,5 +1003,74 @@ class CoerceIntTests(unittest.TestCase):
         self.assertEqual(credentials._coerce_int("bad", 2048, 1024, 32768), 2048)
         self.assertEqual(credentials._coerce_int(float("nan"), 2048, 1024, 32768), 2048)
 
+class MalformedGatewayResponseFieldTests(unittest.TestCase):
+    """A gateway's 200 payload is untrusted: non-string fields must not crash."""
+
+    def setUp(self):
+        credentials._MODEL_RESOLVE_CACHE.clear()
+        credentials._THINKING_REJECTED_CACHE.clear()
+
+    @staticmethod
+    def _response(payload):
+        return SimpleNamespace(
+            status_code=200,
+            raise_for_status=lambda: None,
+            json=lambda: payload,
+        )
+
+    def test_resolve_anthropic_model_skips_non_string_model_ids(self):
+        config = {"ai": {
+            "service": "anthropic",
+            "api_key": "sk-placeholder",
+            "base_url": "https://gateway.example.com/v1",
+        }}
+        for bad_id in (123, None, {"id": "x"}, ["claude-sonnet-4-6"]):
+            with self.subTest(bad_id=bad_id):
+                credentials._MODEL_RESOLVE_CACHE.clear()
+                payload = {"data": [{"id": bad_id}, {"id": "Claude Sonnet 4.6"}]}
+                with patch(
+                    "bosshunter.ai.credentials.httpx.get",
+                    return_value=self._response(payload),
+                ):
+                    result = credentials.resolve_anthropic_model("claude-sonnet-4-6", config)
+                self.assertEqual(result, "Claude Sonnet 4.6")
+
+    def test_resolve_openai_model_does_not_coerce_non_string_model_ids(self):
+        config = {"ai": {
+            "service": "deepseek",
+            "api_key": "sk-placeholder",
+            "base_url": "https://gateway.example.com/v1",
+        }}
+        payload = {"data": [{"id": ""}, {"id": {"name": "v4"}}, {"id": "deepseek-v4"}]}
+        with patch(
+            "bosshunter.ai.credentials.httpx.get",
+            return_value=self._response(payload),
+        ):
+            result = credentials.resolve_openai_model("v4", config)
+        self.assertEqual(result, "deepseek-v4")
+
+    def test_openai_non_string_finish_reason_does_not_crash(self):
+        config = {"ai": {
+            "service": "deepseek",
+            "provider": "openai_compatible",
+            "api_key": "sk-placeholder",
+            "base_url": "https://gateway.example.com/v1",
+            "model": "deepseek-chat",
+            "thinking": "off",
+        }}
+        for finish_reason in (["length"], {"reason": "length"}, 123):
+            with self.subTest(finish_reason=finish_reason):
+                payload = {"choices": [{
+                    "finish_reason": finish_reason,
+                    "message": {"content": "可用回答"},
+                }]}
+                with patch(
+                    "bosshunter.ai.credentials.httpx.post",
+                    return_value=self._response(payload),
+                ):
+                    result = credentials.call_openai_compatible_text("prompt", config, 123)
+                self.assertEqual(result, "可用回答")
+
+
 if __name__ == "__main__":
     unittest.main()
