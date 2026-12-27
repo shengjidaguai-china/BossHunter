@@ -120,6 +120,9 @@ def test_technology_names_and_file_names_are_not_urls(text):
     "text,expected",
     [
         ("作品集 example.com 欢迎查看", {"example.com"}),
+        ("作品集 example.design 欢迎查看", {"example.design"}),
+        ("演示 example.zip 欢迎查看", {"example.zip"}),
+        ("文件 example.com/resume.pdf 欢迎查阅", {"example.com/resume.pdf"}),
         ("作品集 www.example.com 欢迎查看", {"www.example.com"}),
         ("作品集 https://example.com/work 欢迎查看", {"example.com/work"}),
         ("代码在 github.com/me/proj", {"github.com/me/proj"}),

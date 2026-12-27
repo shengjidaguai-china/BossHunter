@@ -85,6 +85,9 @@ class AgentPreferencesTests(unittest.TestCase):
     def test_greeting_with_real_url_is_rejected(self):
         for greeting in (
             "您好，作品集在 example.com 欢迎查看，希望进一步沟通交流",
+            "您好，我的作品集在 example.design 欢迎查看，希望进一步沟通",
+            "您好，我的演示在 example.zip 欢迎查看，希望进一步沟通",
+            "您好，我的文档在 example.com/resume.pdf 欢迎查阅，希望进一步沟通",
             "您好，作品集 https://example.com/work 欢迎查看，希望沟通",
             "您好，作品集 www.example.com 欢迎查看，希望进一步沟通",
             "您好，代码在 github.com/me/proj 欢迎查看，希望进一步沟通",
