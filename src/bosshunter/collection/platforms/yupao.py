@@ -135,7 +135,14 @@ def parse_detail(page: dict, city: str, keyword: str, url: str) -> JobCandidate:
         address = summary[1].strip() if summary else ""
     header = body.split("职位详情", 1)[0]
     choices = [city] if city != "全国" else YUPAO_CITIES.keys()
-    reported_city = next((c for c in choices if c != "全国" and address.startswith(c)), "")
+    # Streets named after other cities (南京东路/北京路/广州大道) are common;
+    # a bare city prefix immediately followed by a street suffix is a street
+    # name, not the job's city, so let the explicit 市 form below decide.
+    reported_city = next(
+        (c for c in choices if c != "全国" and address.startswith(c)
+         and not re.match(r"[东南西北中]?(?:路|街|大道|巷|弄)", address[len(c):])),
+        "",
+    )
     if not reported_city:
         # Province-prefixed addresses ("广东省深圳市南山区") name the city
         # mid-string; requiring the 市 suffix keeps street/building names
