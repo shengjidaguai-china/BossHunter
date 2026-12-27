@@ -128,7 +128,7 @@ bosshunter connect
 
 如果 `bosshunter` 命令不存在，引导用户执行：
 ```bash
-cd /path/to/BossHunter && pip install -e .
+cd /path/to/BossHunter && npm --prefix src/bosshunter/web/frontend ci && npm --prefix src/bosshunter/web/frontend run build && pip install -e .
 ```
 
 如果 Chrome 连接失败，引导用户：
@@ -166,7 +166,7 @@ bosshunter run
 ### 监听模式
 
 ```bash
-# 持续监听（默认30分钟间隔）
+# 持续监听（默认基础间隔 30 分钟，乘以 collection_delay_multiplier=1.5 后实际为 45 分钟）
 bosshunter monitor
 
 # 只检查一次
