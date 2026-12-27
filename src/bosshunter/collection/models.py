@@ -12,14 +12,22 @@ from bosshunter.collection.text import clean_job_description
 PlatformId = Literal["boss", "zhilian", "51job", "liepin", "yupao"]
 
 
-# Negated experience-year requirements, e.g. 不要求3年经验 / 无需5年以上工作经验 /
-# 3年经验不做要求. The years are explicitly not required, so they must not
-# count as an experienced-hire signal.
-_NEGATED_EXPERIENCE_YEARS_RE = re.compile(
+# Experience years that are not a hard requirement, e.g. negated
+# (不要求3年经验 / 无需5年以上工作经验 / 3年经验不做要求), preferred-only
+# (有3年经验者优先 / 3年经验为加分项), or entry-level bands starting at
+# zero (0-1年经验, the 1年以内 band). None of these is an experienced-hire
+# signal on its own, so an 经验不限 job must not become 社招 through them.
+_EXPERIENCE_YEARS = r"\d+\s*(?:[-–~至]\s*\d+\s*)?年(?:以上|及以上)?(?:工作)?经验"
+_NON_REQUIRED_EXPERIENCE_YEARS_RE = re.compile(
     r"(?:不强制要求|不要求|未要求|没有要求|无需|不需要|不需)\s*(?:有|具备)?\s*"
-    r"\d+\s*(?:[-–~至]\s*\d+\s*)?年(?:以上|及以上)?(?:工作)?经验"
-    r"|\d+\s*(?:[-–~至]\s*\d+\s*)?年(?:以上|及以上)?(?:工作)?经验"
-    r"\s*(?:不做要求|不作要求|非硬性要求|不是硬性要求|不强制)"
+    + _EXPERIENCE_YEARS
+    + r"|" + _EXPERIENCE_YEARS
+    + r"\s*(?:不做要求|不作要求|非硬性要求|不是硬性要求|不强制)"
+    + r"|(?:有|具备)?\s*" + _EXPERIENCE_YEARS
+    + r"\s*者?\s*(?:优先(?:考虑|录用)?|为加分项|是加分项)"
+    + r"|(?:优先(?:考虑|录用)?|加分项\s*[:：]?)\s*(?:有|具备)?\s*"
+    + _EXPERIENCE_YEARS
+    + r"|(?<!\d)0\s*(?:[-–~至]\s*\d+\s*)?年(?:以上|及以上)?(?:工作)?经验"
 )
 
 
@@ -30,12 +38,16 @@ def classify_recruitment_type(title: str = "", experience: str = "", jd: str = "
         return "campus"
     if any(marker in text for marker in ("社招", "社会招聘")):
         return "experienced"
-    # Drop negated year requirements first: 不要求3年经验 is not an
+    # Drop non-required years first: 不要求3年经验 / 3年经验者优先 is not an
     # experienced-hire signal, but a separate positive requirement still is.
-    text = _NEGATED_EXPERIENCE_YEARS_RE.sub("", text)
-    if re.search(r"\d+\s*(?:[-–~至]\s*\d+\s*)?年(?:以上|及以上)?(?:工作)?经验", text):
+    text = _NON_REQUIRED_EXPERIENCE_YEARS_RE.sub("", text)
+    if re.search(_EXPERIENCE_YEARS, text):
         return "experienced"
-    if re.fullmatch(r"\s*\d+\s*(?:[-–~至]\s*\d+\s*)?年(?:以上|及以上)?\s*", str(experience or "")):
+    bare_years = re.fullmatch(
+        r"\s*(\d+)\s*(?:[-–~至]\s*\d+\s*)?年(?:以上|及以上)?\s*",
+        str(experience or ""),
+    )
+    if bare_years and int(bare_years.group(1)) > 0:
         return "experienced"
     return "unknown"
 
