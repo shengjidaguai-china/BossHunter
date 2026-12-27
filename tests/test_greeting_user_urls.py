@@ -102,3 +102,28 @@ def test_allowed_url_is_explicit_even_when_preference_would_be_truncated(tmp_pat
 	prompt = call.call_args.args[0]
 	assert "- portfolio.example" in prompt
 	assert "不增加 www、子域名或路径" in prompt
+
+
+@pytest.mark.parametrize(
+	"greeting",
+	[
+		"您好，我熟悉 Node.js 开发，做过电商后端系统，想应聘贵司岗位。",
+		"您好，Vue.js 和 Next.js 方向有三年经验，做过中后台项目。",
+		"您好，我有 ASP.NET Core 企业开发经验，做过内部系统。",
+		"您好，我做过 socket.io 实时推送，也维护过 config.yaml 配置。",
+	],
+)
+def test_tech_product_names_are_not_untrusted_urls(tmp_path, greeting):
+	config = {"profile": {"resume_path": str(tmp_path / "missing.md")}}
+	assert not greeter._has_untrusted_greeting_url(greeting, "真实简历", config)
+
+
+def test_bare_invented_domain_is_still_untrusted(tmp_path):
+	config = {"profile": {"resume_path": str(tmp_path / "missing.md")}}
+	assert greeter._has_untrusted_greeting_url(
+		"您好，我的作品在 invented-portfolio.example.com，欢迎查看。", "真实简历", config
+	)
+	# 带路径的写法即使后缀像技术名也仍按网址处理。
+	assert greeter._has_untrusted_greeting_url(
+		"您好，作品：node.js/invented-page，欢迎查看。", "真实简历", config
+	)
