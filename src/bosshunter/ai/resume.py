@@ -237,10 +237,17 @@ PLACEHOLDER_PATTERNS = [
 FACT_TOKEN_PATTERNS = [
     re.compile(r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}(?![\w.-])"),
     re.compile(r"https?://[^\s)>）】]+", re.I),
-    re.compile(r"(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)"),
+    # Phones are commonly written 138-0000-0000 / 138 0000 0000; without the
+    # separators such a number extracts no token at all and a fabricated
+    # replacement passes both the new-fact and missing-contact checks.
+    re.compile(r"(?<!\d)(?:\+?86[- ]?)?1[3-9]\d[- ]?\d{4}[- ]?\d{4}(?!\d)"),
     re.compile(r"(?<!\d)(?:19|20)\d{2}(?:[./年-](?:0?[1-9]|1[0-2]))?(?:[./月-](?:0?[1-9]|[12]\d|3[01]))?(?:日)?(?!\d)"),
     re.compile(
-        r"(?<![\w.])\d+(?:\.\d+)?(?:\s*[-~至到]\s*\d+(?:\.\d+)?)?\s*"
+        # Thousand separators must be part of the token: matching only the
+        # last group of 1,000元 yields "000元", so 9,000元 would compare
+        # equal to a source 1,000元.
+        r"(?<![\w.])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+        r"(?:\s*[-~至到]\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)?\s*"
         r"(?:%|％|年|个月|月|天|人|次|篇|万|亿|元|K|k|W|w|倍|\+)(?!\w)"
     ),
 ]
@@ -255,7 +262,13 @@ def _find_resume_artifacts(markdown_text: str) -> list[str]:
 
 
 def _normalize_validation_token(token: str) -> str:
-    return re.sub(r"\s+", "", token).lower()
+    normalized = re.sub(r"\s+", "", token).lower()
+    # 138-0000-0000, +86 13800000000 and 13800000000 are the same contact;
+    # canonicalize phones only, so date/range hyphens keep their meaning.
+    if re.fullmatch(r"(?:\+?86-?)?1[3-9]\d-?\d{4}-?\d{4}", normalized):
+        normalized = re.sub(r"^\+?86", "", normalized).replace("-", "")
+    # 1,000元 and 1000元 are the same amount.
+    return normalized.replace(",", "")
 
 
 def _extract_validation_tokens(text: str, patterns: list[re.Pattern]) -> list[str]:
@@ -608,9 +621,11 @@ def _resume_max_chars_from_config(config: dict, max_pages: int) -> int:
 
 
 def _positive_int(value: object, default: int) -> int:
+    if isinstance(value, bool):
+        return default
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return number if number > 0 else default
 
@@ -642,7 +657,7 @@ def _call_claude(prompt: str, config: dict) -> str | None:
     _last_resume_api_error = ""
     try:
         ai_cfg = config.get("ai", {}) if isinstance(config, dict) else {}
-        max_tokens = int(ai_cfg.get("resume_max_tokens") or 8000)
+        max_tokens = _positive_int(ai_cfg.get("resume_max_tokens"), 8000)
         return run_cancellable(
             lambda: call_anthropic_text(prompt, config, max_tokens),
             config,
@@ -715,10 +730,18 @@ def _resume_html(markdown_text: str, *, image_mode: bool = False) -> str:
         f'<main data-resume-sheet>{html_body}<span data-resume-end aria-hidden="true"></span></main>'
         if image_mode else html_body
     )
+    # This HTML is opened as file:// in the user's logged-in Chrome for
+    # PDF/PNG rendering. The CSP blocks every subresource load except
+    # data: images, so a Markdown image pointing at a tracker or an
+    # intranet address is never fetched. The template needs no network:
+    # styles are the inline <style> below ('unsafe-inline') and fonts are
+    # local system families, so rendering is unchanged. CDP evaluation
+    # used for pagination is not page script and is unaffected.
     return f"""<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 <style>
     {page_rule}
     * {{ box-sizing: border-box; }}
