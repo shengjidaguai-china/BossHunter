@@ -24,10 +24,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Keep the existing Pages demo at its last successfully deployed revision.
       - name: Check out existing demo source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: e32ef7e98d5b4519d6a2459c31dde1953d040bcf
           path: .pages-demo
