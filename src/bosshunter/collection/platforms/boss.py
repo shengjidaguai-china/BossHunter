@@ -338,9 +338,17 @@ JS_EXTRACT_LIST = """
 })()
 """
 
-# HR activity labels shown on a BOSS detail card, e.g. 在线 / 刚刚活跃 / 3日内活跃 / 2周内活跃 / 两天内活跃 / 半年前活跃.
+# HR activity labels shown on a BOSS detail card, e.g. 在线 / 刚刚活跃 / 昨日活跃 / 2小时前活跃 /
+# 3日内活跃 / 近7天活跃 / 2周内活跃 / 两天内活跃 / 近半年活跃 / 半年前活跃 / 1年前活跃.
+# Keep this in step with parse_hr_active_days: a label the parser understands but this
+# pattern misses leaves hr_active empty when the card has no .boss-active-time node, so
+# the freshness filter treats it as unknown activity and lets stale HRs through.
 # One pattern feeds both the label extraction and the name clean-up in JS_EXTRACT_DETAIL (and the tests), so they cannot drift.
-HR_ACTIVE_PATTERN = "在线|刚刚活跃|今日活跃|本周活跃|本月活跃|半年前活跃|[0-9一二两三四五六七八九十]+(?:日|天|周|个?月)内活跃"
+HR_ACTIVE_PATTERN = (
+    "当前在线|在线|刚刚活跃|今日活跃|今天活跃|昨日活跃|昨天活跃|本周活跃|本月活跃|半年前活跃"
+    "|(?:近|最近)?半年(?:内)?活跃"
+    "|(?:近|最近)?[0-9一二两三四五六七八九十]+(?:分钟|小时|日|天|周|个?月|年)(?:内|前)?活跃"
+)
 
 JS_EXTRACT_DETAIL = """
 (() => {
