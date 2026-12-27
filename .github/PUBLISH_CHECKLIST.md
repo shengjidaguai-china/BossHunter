@@ -25,7 +25,7 @@
 
 ### Tiger 3: 安装复杂度
 
-**问题**：需要 Python 3.11+ / Node.js 22+ / Chrome CDP / AI API Key
+**问题**：需要 Python 3.10+ / Node.js 22+ / Chrome CDP / AI API Key
 **解决**：
 - [x] README 清晰列出所有前置条件和版本
 - [x] Chrome 远程调试提供两种开启方式
@@ -78,8 +78,8 @@
 - [x] SKILL.md — Skill 行为定义
 - [x] config.example.yaml — 脱敏配置模板
 - [x] resume.example.md — 简历模板
-- [ ] CONTRIBUTING.md — 贡献指南（可选 Phase 2）
-- [ ] CHANGELOG.md — 版本记录（可选 Phase 2）
+- [x] CONTRIBUTING.md — 贡献指南
+- [x] CHANGELOG.md — 版本记录
 
 ---
 
