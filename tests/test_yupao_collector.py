@@ -8,7 +8,9 @@ import pytest
 from bosshunter.collection.base import CollectionError, CollectorHooks
 from bosshunter.collection.models import PlatformCollectionRequest
 from bosshunter.collection.orchestrator import CollectionOrchestrator, normalize_collection_options
-from bosshunter.collection.platforms.yupao import YupaoCollector, job_id, matches_search, search_url
+from bosshunter.collection.platforms.yupao import (
+    YupaoCollector, job_id, matches_search, parse_detail, search_url,
+)
 from bosshunter.db import get_db, mark_external_jobs_sent
 
 
@@ -289,3 +291,22 @@ def test_malformed_payload_recovers_on_retry():
     ]):
         assert run(pages, hooks(saved)).status == "completed"
     assert [job.source_job_id for job in saved] == ["123"]
+
+
+@pytest.mark.parametrize("jd,expected", [
+    ("大专及以下勿投，需本科及以上学历，3年经验。负责后端开发。", "本科"),
+    ("谢绝博士后，本科学历即可。负责数据标注。", "本科"),
+    ("不招大专，硕士优先。负责算法工作。", "硕士"),
+    ("不要求硕士，本科即可。负责运营。", "本科"),
+    ("本科以下学历不予考虑，硕士优先。负责研究。", "硕士"),
+    ("学历不限，经验优先。负责销售。", "学历不限"),
+    ("本科及以上学历。负责开发。", "本科"),
+    ("非本科勿投。负责开发。", "本科"),
+])
+def test_detail_education_ignores_negated_degrees(jd, expected):
+    page = {
+        "heading": "工程师", "company": "示例公司",
+        "body": f"职位详情\n{jd}\n工作地址\n成都市\n公司名称\n示例公司\n",
+    }
+    candidate = parse_detail(page, "成都", "工程师", LINK)
+    assert candidate.education == expected

@@ -136,6 +136,31 @@ class SessionTests(TestCase):
         self.assertEqual(result["city_totals"]["北京"], 2)
         self.assertEqual(result["state"]["reason_code"], "session_deadline")
 
+    def test_zero_rounds_use_round_new_not_cumulative_ids(self):
+        original_runner = self.runner
+
+        def runner(config, *, db_path, task_id, run_id):
+            inner = original_runner(config, db_path=db_path, task_id=task_id, run_id=run_id)
+
+            class Runner:
+                def run(self, options):
+                    result = inner.run(options)
+                    # A resumed segment collected nothing new even though the
+                    # run's cumulative IDs are non-empty.
+                    result["collected_job_ids"] = ["from-earlier-segment"]
+                    result["round_new_job_ids"] = []
+                    return result
+
+            return Runner()
+
+        self.sequence = [("search_page_not_advanced", [])]
+        session = CollectionSession(
+            self.config, db_path=self.path, clock=self.time.clock, now=self.time.now,
+            sleep=self.time.sleep, runner_factory=runner,
+        )
+        result = session.run(self.options(minutes=40))
+        self.assertGreaterEqual(result["state"]["zero_rounds"], 1)
+
     def test_zero_yield_backoff_is_thirty_sixty_one_twenty(self):
         result = self.session().run(self.options(minutes=240))
         gaps = [(self.calls[i + 1]["at"] - self.calls[i]["at"]).total_seconds() / 60 for i in range(3)]
@@ -277,6 +302,29 @@ class SessionTests(TestCase):
         self.assertGreaterEqual((self.calls[0]["at"] - self.time.start).total_seconds(), 300)
         self.assertEqual(result["state"]["technical_retries"], 1)
 
+    def test_restart_during_normal_rest_preserves_phase_and_retry_budget(self):
+        for phase in ("waiting_round", "waiting_quota", "waiting_risk"):
+            with self.subTest(phase=phase):
+                self.calls = []
+                self.sequence = [("search_page_not_advanced", ["after-rest"])]
+                options = normalize_collection_options({}, self.options(minutes=60))
+                wake = self.time.now() + timedelta(minutes=10)
+                state = {"owner": "dead", "status": "running", "phase": phase,
+                         "deadline_at": options["continuous_collection"]["end_at"],
+                         "next_wake_at": wake.isoformat(), "reason_code": "resting",
+                         "round": 1, "zero_rounds": 0, "technical_retries": 0,
+                         "rate_limit_retries": 0, "keyword_start": {}}
+                session_id = f"restart-{phase}"
+                create_session(self.path, session_id, options, state)
+                result = self.session(session_id).run()
+                self.assertEqual(result["state"]["technical_retries"], 0)
+                self.assertNotIn("service_restarted",
+                                 [item["reason_code"] for item in result["state"]["history"]])
+                # Collection resumes at the preserved wake time, not after an
+                # extra technical-retry rest.
+                self.assertGreaterEqual(self.calls[0]["at"], wake)
+                self.assertLess(self.calls[0]["at"], wake + timedelta(minutes=1))
+
     def test_strict_config_and_supported_mode(self):
         for invalid in ({"max_technical_retries": 3}, {"max_rate_limit_retries": 2}, {"retry_rest_minutes": 1},
                         {"enabled": 1}, {"max_duration_hours": True}, {"unknown": 1}, {"zero_yield_rest_max_minutes": 15}):
@@ -316,6 +364,31 @@ with patch('bosshunter.browser.ownership.get_runtime_url', return_value=sys.argv
         self.assertEqual(denied.returncode, 23, denied.stderr.decode())
         self.assertEqual(released.returncode, 0, released.stderr.decode())
 
+    def test_unlock_failure_does_not_leak_in_process_lock(self):
+        if os.name == "nt":
+            self.skipTest("fcntl unlock path is POSIX-only")
+        import fcntl
+
+        real_flock = fcntl.flock
+        calls = []
+
+        def flaky_flock(fd, operation):
+            calls.append(operation)
+            if operation == fcntl.LOCK_UN and calls.count(fcntl.LOCK_UN) == 1:
+                raise OSError("unlock failed")
+            return real_flock(fd, operation)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("bosshunter.browser.ownership.get_runtime_url", return_value=tmp), \
+             patch("fcntl.flock", side_effect=flaky_flock):
+            with self.assertRaises(OSError):
+                with browser_execution():
+                    pass
+            # The thread lock must have been released despite the unlock
+            # error; before the fix this raised BrowserBusyError forever.
+            with browser_execution():
+                pass
+
     def test_nested_owner_allowed_other_thread_denied_then_released(self):
         errors = []
         def contender():
@@ -331,3 +404,12 @@ with patch('bosshunter.browser.ownership.get_runtime_url', return_value=sys.argv
         self.assertEqual(errors, ["busy"])
         with browser_execution():
             pass
+
+    def test_list_sessions_filters_deleted_entries(self):
+        from bosshunter.collection_session_store import list_sessions
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "sessions.db"
+            create_session(db_path, session_id="s1", options={}, state={"phase": "collecting"})
+            with patch("bosshunter.collection_session_store.get_session", return_value=None):
+                self.assertEqual(list_sessions(db_path), [])

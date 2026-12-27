@@ -38,6 +38,28 @@ class AIModelListTests(unittest.TestCase):
                     self.assertFalse(kwargs["trust_env"])
                     self.assertEqual(kwargs["headers"].get("x-api-key" if paginated else "Authorization"), "test-secret" if paginated else "Bearer test-secret")
 
+    def test_pagination_is_capped_against_endless_cursors(self):
+        config = {"ai": {"service": "anthropic", "base_url": "https://gateway.example/v1", "api_key": "test-secret"}}
+        calls = []
+
+        def get(url, **kwargs):
+            calls.append(url)
+            payload = {
+                "data": [{"id": f"model-{len(calls)}"}],
+                "has_more": True,
+                "last_id": f"cursor-{len(calls)}",
+            }
+            return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
+
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("bosshunter.ai.credentials.httpx.get", side_effect=get),
+            self.assertRaises(AIRequestError) as error,
+        ):
+            list_ai_models(config)
+        self.assertEqual(error.exception.kind, "invalid_response")
+        self.assertEqual(len(calls), 20)
+
     def test_failures_are_safe_and_empty_list_is_valid(self):
         config = {"ai": {"service": "custom", "base_url": "https://gateway.example/v1", "api_key": "test-secret"}}
         for status, payload, kind in [

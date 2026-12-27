@@ -8,7 +8,7 @@ from threading import Event
 from typing import Any, Callable
 from uuid import uuid4
 
-from bosshunter.cities import get_city_map
+from bosshunter.cities import get_city_map, valid_boss_city_code
 from bosshunter.collection.base import CollectionError, CollectorHooks
 from bosshunter.collection.capabilities import PLATFORM_LABELS
 from bosshunter.collection.platforms.yupao import YUPAO_CITIES, YupaoCollector
@@ -251,7 +251,11 @@ def validate_collection_options(options: dict[str, Any]) -> dict[str, Any]:
         }
         if platform == "boss":
             catalog = get_city_map()
-            resolved = [(city, str(city_codes.get(city) or catalog.get(city) or catalog.get(city.removesuffix("市")) or "")) for city in cities]
+            resolved = [
+                (city, valid_boss_city_code(city_codes.get(city))
+                 or catalog.get(city) or catalog.get(city.removesuffix("市")) or "")
+                for city in cities
+            ]
             if not any(code for _, code in resolved):
                 raise ValueError(f"BOSS 没有可采集的有效城市：{'、'.join(cities)}；请填写具体城市或提供已确认的 BOSS 地区编码")
             seen_codes = set()
@@ -459,7 +463,11 @@ class CollectionOrchestrator:
             )
         checkpoint_pages = dict(previous["boss_checkpoint"]["pages"]) if previous else {}
         city_states = deepcopy(previous["boss_checkpoint"].get("cities", {})) if previous else {}
+        # Cumulative IDs (including a resumed run's earlier segment) are only
+        # for persistence/return; round_new_ids tracks this invocation alone
+        # so a zero-yield resume is not masked by earlier collections.
         all_new_ids: list[str] = list(previous["collected_job_ids"]) if previous else []
+        round_new_ids: list[str] = []
         platform_results: list[PlatformCollectionResult] = []
         conn = get_db(self.db_path)
 
@@ -494,7 +502,8 @@ class CollectionOrchestrator:
                     ),
                 )
                 if previous:
-                    processor.new_job_ids = list(previous["collected_job_ids"])
+                    # Do not seed processor.new_job_ids with prior IDs: it is
+                    # this segment's new count for shortage/message reporting.
                     processor.filter_records = list(previous["platform_states"].get(platform, {}).get("filter_records") or [])[-200:]
                     processor.error_records = list(previous["platform_states"].get(platform, {}).get("error_records") or [])[-200:]
                     for name in ("seen", "duplicate", "filtered", "parse_failed", "save_failed"):
@@ -539,6 +548,7 @@ class CollectionOrchestrator:
                 except Exception as exc:
                     result = PlatformCollectionResult(platform, "failed", "collection_error", f"{platform} 采集失败", error=str(exc)[:500])
                 result.new_job_ids = list(processor.new_job_ids)
+                processor.progress.new = len(result.new_job_ids)
                 result.counts = self._counts(processor.progress)
                 if platform == "boss" and result.status in {"completed", "completed_with_shortage"}:
                     if result.status == "completed" and not result.new_job_ids:
@@ -568,6 +578,7 @@ class CollectionOrchestrator:
                     "city_results": result.city_results,
                 })
                 all_new_ids.extend(result.new_job_ids)
+                round_new_ids.extend(result.new_job_ids)
                 self._persist(states, all_new_ids, platform, stop_reason=result.reason_code, error=result.error)
                 # A login wall belongs to the current recruitment platform:
                 # keep its blocked result but let independent later platforms
@@ -606,6 +617,7 @@ class CollectionOrchestrator:
             "status": outcome,
             "platforms": states,
             "collected_job_ids": unique_new_ids,
+            "round_new_job_ids": list(dict.fromkeys(str(job_id) for job_id in round_new_ids if str(job_id))),
             "results": [result.__dict__ for result in platform_results],
         }
 
