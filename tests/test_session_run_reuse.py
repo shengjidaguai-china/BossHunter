@@ -67,7 +67,8 @@ class SessionRunReuseTests(TestCase):
 
         return Runner()
 
-    def _seed_finished_non_round_run(self, run_id: str, reason: str, boss_status: str = "blocked") -> None:
+    def _seed_finished_non_round_run(self, run_id: str, reason: str, boss_status: str = "blocked",
+                                     run_status: str | None = None) -> None:
         """A finished, non-resumable run whose boss layer ended on a wait reason."""
         options = normalize_collection_options(self.config, self.options())
         create_collection_run(self.path, run_id=run_id, options=options, platform_states={},
@@ -84,7 +85,7 @@ class SessionRunReuseTests(TestCase):
             conn.commit()
         finally:
             conn.close()
-        run_status = "completed_with_errors" if boss_status == "blocked" else boss_status
+        run_status = run_status or ("completed_with_errors" if boss_status == "blocked" else boss_status)
         update_collection_run(self.path, run_id, status=run_status,
                               platform_states={"boss": {"status": boss_status, "reason_code": reason}},
                               collected_job_ids=[])
@@ -137,6 +138,41 @@ class SessionRunReuseTests(TestCase):
         phases = {item["phase"] for item in result["state"]["history"]}
         self.assertIn("waiting_round", phases)
         self.assertEqual(result["state"]["reason_code"], "session_deadline")
+
+    def _assert_nonresumable_stopped_or_failed_child_starts_fresh(self, run_status):
+        # Restart path: an interrupted child is orphan-marked "stopped" (or
+        # recorded "failed") while its checkpoint is already fully consumed,
+        # so can_resume_boss_run() is False. The real orchestrator raises
+        # ValueError for a resume_run_id it cannot resume; the session must
+        # drop the dead child and start a fresh round instead of dying with
+        # session_error.
+        self._seed_finished_non_round_run("R-dead", "", boss_status="running", run_status=run_status)
+        self.sequence = [("search_exhausted", [])]
+        original_runner = self.runner
+
+        def strict_runner(config, *, db_path, task_id, run_id):
+            inner = original_runner(config, db_path=db_path, task_id=task_id, run_id=run_id)
+
+            class Strict:
+                def run(self, options):
+                    if isinstance(options, dict) and options.get("resume_run_id"):
+                        raise ValueError("该任务没有可恢复的 BOSS 采集进度，请重新采集")
+                    return inner.run(options)
+
+            return Strict()
+
+        self.runner = strict_runner
+        result = self._resuming_session("R-dead").run()
+        self.assertGreaterEqual(len(self.calls), 1)
+        self.assertNotEqual(self.calls[0]["run_id"], "R-dead")
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["state"]["reason_code"], "session_deadline")
+
+    def test_nonresumable_stopped_child_is_dropped_instead_of_failing_session(self):
+        self._assert_nonresumable_stopped_or_failed_child_starts_fresh("stopped")
+
+    def test_nonresumable_failed_child_is_dropped_instead_of_failing_session(self):
+        self._assert_nonresumable_stopped_or_failed_child_starts_fresh("failed")
 
     def test_auto_score_failure_does_not_report_finished_session_as_failed(self):
         self.sequence = [("search_page_not_advanced", ["one"])]
