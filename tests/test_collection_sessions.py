@@ -331,3 +331,12 @@ with patch('bosshunter.browser.ownership.get_runtime_url', return_value=sys.argv
         self.assertEqual(errors, ["busy"])
         with browser_execution():
             pass
+
+    def test_list_sessions_filters_deleted_entries(self):
+        from bosshunter.collection_session_store import list_sessions
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "sessions.db"
+            create_session(db_path, session_id="s1", options={}, state={"phase": "collecting"})
+            with patch("bosshunter.collection_session_store.get_session", return_value=None):
+                self.assertEqual(list_sessions(db_path), [])
