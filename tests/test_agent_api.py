@@ -78,6 +78,19 @@ class AgentPreferencesTests(unittest.TestCase):
         updated, _ = apply_preferences(config, {"keywords": ["AI"]})
         self.assertEqual(updated["platforms"]["boss"]["search"]["keywords"], ["AI"])
 
+    def test_non_finite_numbers_are_rejected_as_request_errors(self):
+        # JSON parsers may decode Infinity/-Infinity/NaN literals to floats;
+        # int(inf) raises OverflowError, which must not escape as a 500.
+        for patch in (
+            {"salary": {"min": float("inf"), "max": 35}},
+            {"salary": {"min": 20, "max": float("-inf")}},
+            {"score_threshold": float("nan")},
+            {"max_pages": float("inf")},
+        ):
+            with self.subTest(patch=patch):
+                with self.assertRaisesRegex(AgentRequestError, "必须是数字"):
+                    apply_preferences(load_config(), patch)
+
 
 if __name__ == "__main__":
     unittest.main()

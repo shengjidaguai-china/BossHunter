@@ -79,12 +79,35 @@ def matches_hr_activity(value: str | None, activity_filter: str) -> bool:
     return days is not None and days <= int(activity_filter[:-1])
 
 
+def _normalized_rules(rules: object) -> list[str]:
+    """Normalize hand-edited config rule values into a list of keywords.
+
+    A scalar string is one whole rule (not one rule per character), null
+    means no rules, numeric items like YAML ``[996]`` become ``"996"``, and
+    other non-string items are skipped instead of crashing the prefilter.
+    """
+    if rules is None:
+        return []
+    if isinstance(rules, str) or not isinstance(rules, (list, tuple)):
+        rules = [rules]
+    normalized = []
+    for rule in rules:
+        if isinstance(rule, str):
+            cleaned = rule.strip()
+        elif isinstance(rule, (int, float)) and not isinstance(rule, bool):
+            cleaned = str(rule)
+        else:
+            continue
+        if cleaned:
+            normalized.append(cleaned)
+    return normalized
+
+
 def matching_deal_breaker(text: str, deal_breakers: list[str]) -> str | None:
     """Return the first deal-breaker keyword found in text."""
     text_lower = text.lower()
-    for keyword in deal_breakers:
-        cleaned_keyword = keyword.strip()
-        if cleaned_keyword and cleaned_keyword.lower() in text_lower:
+    for keyword in _normalized_rules(deal_breakers):
+        if keyword.lower() in text_lower:
             return keyword
     return None
 
@@ -92,10 +115,9 @@ def matching_deal_breaker(text: str, deal_breakers: list[str]) -> str | None:
 def matching_blocked_company(company: str, blocked_companies: list[str]) -> str | None:
     """Return the first blocked-company rule contained in a company name."""
     company_lower = str(company or "").strip().lower()
-    for rule in blocked_companies or []:
-        cleaned_rule = str(rule or "").strip()
-        if cleaned_rule and cleaned_rule.lower() in company_lower:
-            return cleaned_rule
+    for rule in _normalized_rules(blocked_companies):
+        if rule.lower() in company_lower:
+            return rule
     return None
 
 
