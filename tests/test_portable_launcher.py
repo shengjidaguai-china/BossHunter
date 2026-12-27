@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import socket
 import tempfile
 import threading
 import unittest
@@ -64,6 +65,23 @@ def _serve_once(status: int, body: bytes):
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, server.server_address[1]
+
+
+def _serve_raw_once(payload: bytes) -> int:
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    port = sock.getsockname()[1]
+
+    def run():
+        with sock:
+            conn, _ = sock.accept()
+            with conn:
+                conn.recv(4096)
+                conn.sendall(payload)
+
+    threading.Thread(target=run, daemon=True).start()
+    return port
 
 
 class InstanceIdTests(unittest.TestCase):
@@ -136,6 +154,20 @@ class ProbeHealthTests(unittest.TestCase):
     def test_closed_port_is_unreachable(self):
         self.assertEqual(probe_health(_free_port(), timeout=1), ("unreachable", None))
 
+    def test_non_http_port_owner_is_unhealthy_not_a_crash(self):
+        # Whatever owns the port may not speak HTTP at all (another local
+        # service, a proxy banner, ...). That must fail closed as
+        # "unhealthy" so the launcher reports the port as occupied instead
+        # of dying with an http.client traceback -- and, during startup,
+        # orphaning the just-spawned workbench process.
+        for payload in (
+            b"HELLO THIS IS NOT HTTP\r\n\r\n",
+            b"HTTP/1.1 200 " + b"x" * 100_000 + b"\r\n\r\n",
+        ):
+            with self.subTest(payload=payload[:20]):
+                port = _serve_raw_once(payload)
+                self.assertEqual(probe_health(port, timeout=2), ("unhealthy", None))
+
 
 class EnsureWorkbenchTests(unittest.TestCase):
     def setUp(self):
@@ -191,6 +223,20 @@ class EnsureWorkbenchTests(unittest.TestCase):
 
     def test_rejects_unhealthy_service(self):
         result, spawn_calls = self._run(lambda port, timeout: ("unhealthy", None))
+        self.assertFalse(result.ok)
+        self.assertIn("占用", result.message)
+        self.assertEqual(spawn_calls, [])
+
+    def test_non_http_port_owner_fails_closed_without_spawning(self):
+        port = _serve_raw_once(b"HELLO THIS IS NOT HTTP\r\n\r\n")
+        spawn_calls = []
+        result = ensure_workbench(
+            self.dist_root,
+            port,
+            self.python_exe,
+            self.log_path,
+            spawn=lambda *args: spawn_calls.append(args),
+        )
         self.assertFalse(result.ok)
         self.assertIn("占用", result.message)
         self.assertEqual(spawn_calls, [])
