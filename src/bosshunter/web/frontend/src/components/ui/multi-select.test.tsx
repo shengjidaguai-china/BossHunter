@@ -40,6 +40,19 @@ describe('MultiSelect', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
+  it('stops Escape propagation so parent listeners do not also close', () => {
+    const onWindowEscape = vi.fn()
+    window.addEventListener('keydown', onWindowEscape)
+    try {
+      render(<MultiSelect value={[]} options={options} placeholder="全部状态" onChange={vi.fn()} />)
+      fireEvent.click(screen.getByText('全部状态').closest('summary')!)
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(onWindowEscape).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('keydown', onWindowEscape)
+    }
+  })
+
   it('closes an open filter when clicking outside', () => {
     render(<><MultiSelect value={[]} options={options} placeholder="全部状态" onChange={vi.fn()} /><button>外部区域</button></>)
     const trigger = screen.getByText('全部状态').closest('summary')!
@@ -59,16 +72,11 @@ describe('MultiSelect', () => {
     expect(screen.getByRole('group', { name: '全部状态选项' })).toBeTruthy()
   })
 
-  it('stops Escape propagation so parent listeners do not also close', () => {
-    const onWindowEscape = vi.fn()
-    window.addEventListener('keydown', onWindowEscape)
-    try {
-      render(<MultiSelect value={[]} options={options} placeholder="全部状态" onChange={vi.fn()} />)
-      fireEvent.click(screen.getByText('全部状态').closest('summary')!)
-      fireEvent.keyDown(document, { key: 'Escape' })
-      expect(onWindowEscape).not.toHaveBeenCalled()
-    } finally {
-      window.removeEventListener('keydown', onWindowEscape)
-    }
+  it('disables select-all when options are empty so existing selections are preserved', () => {
+    const onChange = vi.fn()
+    render(<MultiSelect value={['杭州']} options={[]} placeholder="城市：全部" onChange={onChange} />)
+    const checkbox = screen.getByRole('checkbox', { name: '全选' }) as HTMLInputElement
+    expect(checkbox.disabled).toBe(true)
+    expect(onChange).not.toHaveBeenCalled()
   })
 })

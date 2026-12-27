@@ -20,7 +20,7 @@ from bosshunter.collection.city_yield import normalize_city_policy
 from bosshunter.collection.models import JobCandidate, PlatformCollectionRequest
 from bosshunter.collection.platforms.boss import BossBrowser, BossCollector, generate_boss_job_id
 from bosshunter.db import get_db, insert_job, job_exists, recompute_outsourcing
-from bosshunter.job_filters import matching_blocked_company, matching_deal_breaker
+from bosshunter.job_filters import hr_activity_filter_reason, matching_blocked_company, matching_deal_breaker
 from bosshunter.outsourcing import load_rules
 from bosshunter.platform_safety import PlatformSafetyStop
 from bosshunter.throttle import PageThrottle
@@ -123,6 +123,10 @@ def _scrape_jobs_impl(
 
     def save(candidate: JobCandidate) -> bool:
         receipt.update(sequence=receipt["sequence"] + 1, inserted=False)
+        if hr_activity_filter_reason(candidate.hr_active, profile):
+            counts["filtered"] += 1
+            emit()
+            return True
         if matching_deal_breaker(candidate.jd, profile.get("jd_deal_breakers", [])):
             counts["filtered"] += 1
             emit()
