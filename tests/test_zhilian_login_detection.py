@@ -21,6 +21,15 @@ class ZhilianLoginDetectionTests(unittest.TestCase):
             ({"text": "扫码登录", "jobs": True}, "ready"),
             ({"text": "立即登录", "jobs": False}, "login_required"),
             ({"text": "扫码登录", "jobs": True, "dialog": True}, "login_required"),
+            # A generic dialog (cookie consent / app promo) is not a login
+            # wall just because a sidebar login CTA is also on the page.
+            ({"text": "立即登录 我们使用 Cookie 改善体验", "jobs": True,
+              "dialog_text": "我们使用 Cookie 改善体验"}, "ready"),
+            ({"text": "扫码登录 扫码下载 App 查看更多职位", "jobs": True,
+              "dialog_text": "扫码下载 App 查看更多职位"}, "ready"),
+            # A generic dialog that itself asks for login is still a wall.
+            ({"text": "立即登录 手机号登录", "jobs": True,
+              "dialog_text": "手机号登录"}, "login_required"),
             ({"text": "立即登录", "jobs": True, "path": "/login/"}, "login_required"),
             ({"text": "", "jobs": True, "path": "/login/"}, "login_required"),
             ({"text": "登录失效", "jobs": True}, "login_required"),
@@ -35,9 +44,14 @@ const results = cases.map(c => {
     const field = {textContent: '合成岗位', getAttribute: () => '/jobdetail/synthetic.htm'};
     const card = {querySelector: () => field, querySelectorAll: () => [],
         matches: () => false, getAttribute: () => 'synthetic'};
+    const dialogNode = {textContent: c.dialog_text || c.text};
+    const hasDialog = Boolean(c.dialog || c.dialog_text);
     const document = {body: {innerText: c.text},
-        querySelectorAll: () => c.jobs ? [card] : [],
-        querySelector: s => s.includes('[role="dialog"]') ? (c.dialog ? {} : null) : {}};
+        querySelectorAll: s => s.includes('dialog')
+            ? (hasDialog ? [dialogNode] : []) : (c.jobs ? [card] : []),
+        querySelector: s => s.includes('[role="dialog"]')
+            ? (hasDialog ? dialogNode : null)
+            : s.includes('login-') ? (c.login_class ? dialogNode : null) : {}};
     return JSON.parse(vm.runInNewContext(script, {URL, document,
         window: {location: {href: 'https://www.zhaopin.com' + (c.path || '/sou/jl530/'),
             pathname: c.path || '/sou/jl530/'}}})).status;
@@ -57,8 +71,20 @@ process.stdout.write(JSON.stringify(results));
         expected = parse_zhilian_list_html(html)
         self.assertTrue(expected)
         self.assertEqual(parse_zhilian_list_html(html + "<aside>立即登录查看更多</aside>"), expected)
+        # Generic dialogs unrelated to login must not turn a sidebar CTA
+        # into a login wall when the job cards remain readable.
+        for dialog in (
+            '<div role="dialog">我们使用 Cookie 改善体验</div>',
+            '<div role="dialog">扫码下载 App 查看更多职位</div>',
+        ):
+            with self.subTest(dialog=dialog):
+                self.assertEqual(
+                    parse_zhilian_list_html(html + "<aside>立即登录查看更多</aside>" + dialog),
+                    expected,
+                )
         for notice in (
             '<div role="dialog">扫码登录</div>', '<div class="login-dialog">立即登录</div>',
+            '<aside>立即登录</aside><div role="dialog">手机号登录</div>',
             '<p>验证码</p>', '<p>账号异常</p>', '<p>登录失效</p>',
         ):
             with self.subTest(notice=notice), self.assertRaises(CollectionBlockedError):
