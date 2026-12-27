@@ -78,9 +78,13 @@ if [ "$SKIP_CHROME" -eq 0 ]; then
 fi
 
 launch_chrome() {
-	# `open -na` accepts an app name or a .app path and detaches the instance
-	# from this terminal, so closing the shell will not kill the debug Chrome.
-	open -na "$CHROME_APP" --args "$@"
+	# `open -na` accepts an app name or a .app bundle. When BOSS_HUNTER_CHROME
+	# points to a bare executable binary, launch it directly in the background.
+	if [ -f "$CHROME_APP" ]; then
+		nohup "$CHROME_APP" "$@" >/dev/null 2>&1 &
+	else
+		open -na "$CHROME_APP" --args "$@"
+	fi
 }
 
 # Chrome 136+ ignores --remote-debugging-port on the DEFAULT profile, so a
@@ -88,6 +92,7 @@ launch_chrome() {
 CHROME_PROFILE="$HOME/.bosshunter-chrome"
 DEBUG_URL="http://127.0.0.1:9222/json/version"
 WORKBENCH_URL="http://127.0.0.1:8686/"
+HEALTH_URL="http://127.0.0.1:8686/api/health"
 
 if [ "$SKIP_CHROME" -eq 0 ]; then
 	echo "[BossHunter] Starting the BossHunter Chrome profile..."
@@ -99,7 +104,7 @@ if [ "$SKIP_CHROME" -eq 0 ]; then
 	CHROME_READY=0
 	for _ in $(seq 1 20); do
 		sleep 0.5
-		if curl -s --max-time 2 "$DEBUG_URL" >/dev/null 2>&1; then
+		if curl -fsS --noproxy '127.0.0.1,localhost' --max-time 2 "$DEBUG_URL" >/dev/null 2>&1; then
 			CHROME_READY=1
 			break
 		fi
@@ -124,16 +129,20 @@ fi
 echo "[BossHunter] Starting the local workbench..."
 cd "$REPO_ROOT" && nohup "${RUNNER[@]}" ${RUNNER_PREFIX[@]+"${RUNNER_PREFIX[@]}"} web --no-open >/dev/null 2>&1 &
 
+# Readiness comes from the workbench health endpoint, not from any service
+# that happens to answer on port 8686.
 WEB_READY=0
 for _ in $(seq 1 20); do
 	sleep 0.5
-	if curl -s --max-time 2 "$WORKBENCH_URL" >/dev/null 2>&1; then
+	if curl -fsS --noproxy '127.0.0.1,localhost' --max-time 2 "$HEALTH_URL" 2>/dev/null | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'; then
 		WEB_READY=1
 		break
 	fi
 done
 if [ "$WEB_READY" -eq 0 ]; then
-	echo "[BossHunter] Warning: the workbench did not answer on $WORKBENCH_URL within 10 seconds (runner: ${RUNNER[0]})." >&2
+	echo "[BossHunter] Error: the workbench did not become ready on $HEALTH_URL within 10 seconds (runner: ${RUNNER[0]})." >&2
+	echo "[BossHunter] Not opening Chrome. Check whether another program is using port 8686, or run the workbench manually to see the error." >&2
+	exit 1
 fi
 
 if [ "$SKIP_CHROME" -eq 0 ]; then

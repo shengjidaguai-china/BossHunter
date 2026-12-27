@@ -38,7 +38,24 @@ class MacOSLauncherTests(unittest.TestCase):
 		self.assertNotIn("shellcheck disable=SC2086", text)
 		# Dedicated profile is mandatory: Chrome 136+ blocks debug ports on it.
 		self.assertIn(".bosshunter-chrome", text)
+		self.assertEqual(text.count("curl -fsS --noproxy '127.0.0.1,localhost' --max-time 2"), 2)
+		self.assertIn('if [ -f "$CHROME_APP" ]; then', text)
 		self.assertNotIn("/Users/pikachu", text)
+
+	def test_launcher_fails_closed_when_workbench_never_becomes_ready(self):
+		# Readiness must come from the workbench health endpoint, and a
+		# workbench that never answers (or a foreign service on port 8686)
+		# must exit non-zero without opening Chrome or claiming "ready" --
+		# mirroring the Windows launcher fix. Before this, the script
+		# warned, then still printed "BossHunter is ready" and exited 0.
+		text = LAUNCHER.read_text(encoding="utf-8")
+		self.assertIn('HEALTH_URL="http://127.0.0.1:8686/api/health"', text)
+		self.assertIn('"$HEALTH_URL"', text)
+		self.assertIn('grep -Eq \'"status"[[:space:]]*:[[:space:]]*"ok"\'', text)
+		guard = text.index('if [ "$WEB_READY" -eq 0 ]; then')
+		ready_message = text.index("BossHunter is ready")
+		self.assertLess(guard, ready_message)
+		self.assertIn("exit 1", text[guard:ready_message])
 
 	def test_installer_creates_a_double_click_entry(self):
 		text = INSTALLER.read_text(encoding="utf-8")
