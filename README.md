@@ -5,7 +5,7 @@
   <a href="https://github.com/shengjidaguai-china">点击组织首页右上角 <strong>Follow</strong></a>，及时获取新项目与共建活动
 </p>
 
-<h1 align="center">BossHunter v2.4.0</h1>
+<h1 align="center">BossHunter v2.5.0</h1>
 
 <p align="center">
   某直聘智能求职 Agent：本地完成岗位采集、AI 评分、人工确认投递、回复监测与定制简历生成。
@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/shengjidaguai-china/BossHunter/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/shengjidaguai-china/BossHunter?style=social"></a>
-  <a href="https://github.com/shengjidaguai-china/BossHunter"><img alt="Version" src="https://img.shields.io/badge/version-v2.4.0-FB6511"></a>
+  <a href="https://github.com/shengjidaguai-china/BossHunter"><img alt="Version" src="https://img.shields.io/badge/version-v2.5.0-FB6511"></a>
   <a href="https://www.python.org/"><img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white"></a>
   <a href="https://github.com/shengjidaguai-china/BossHunter/issues"><img alt="GitHub Issues" src="https://img.shields.io/github/issues/shengjidaguai-china/BossHunter"></a>
   <a href="https://github.com/shengjidaguai-china/BossHunter/commits/main"><img alt="Last Commit" src="https://img.shields.io/github/last-commit/shengjidaguai-china/BossHunter"></a>
@@ -117,6 +117,7 @@ bosshunter run
 
 | 日期 | 版本号 | 类型 | 更新内容 |
 |---|---|---|---|
+| 2026-12-30 | v2.5.0 | 多平台采集、AI 配置与工作台体验 | 新增鱼泡直聘只读采集、BOSS 全国搜索与低产切城持续采集、通用模型配置与本机 AI 显式授权、深色模式与首次使用引导；修复薪资字体误杀、多平台采集稳定性、浏览器连接与工作台统计等大量问题。 |
 | 2026-09-09 | v2.4.0 | 采集、AI、简历与工作台 | 改进多平台断点续采、完整简历评分与进度反馈，补齐发送和简历失败重试、定制简历预览确认；精简首页提示和筛选，增加趋势统计，修复 AI 连接诊断、macOS 面板加载与源码安装步骤。 |
 | 2026-09-01 | v2.3.2 | 采集与简历稳定性 | 完成 51job API 只读采集的安全整合和真实环境验证；修复智联登录误判、单平台阻断后续任务和中文 PDF 简历乱码。 |
 | 2026-08-25 | v2.3.1 | 多平台与安全整合 | 合入智联/51job 只读采集、外部平台人工投递闭环、岗位池与筛选增强、Windows 兼容、招呼语与消息判定修复，并重整 BOSS 页面访问保护设置。 |
