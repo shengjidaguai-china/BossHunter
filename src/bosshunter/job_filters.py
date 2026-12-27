@@ -103,12 +103,63 @@ def _normalized_rules(rules: object) -> list[str]:
     return normalized
 
 
+# A deal-breaker occurrence the JD explicitly negates （非外包/无驻场/
+# 不要求硕士/无需3年经验/不在上海/no outsourcing/是否外包：否） describes
+# the job the user wants, not the deal breaker itself. Only clear,
+# immediately-adjacent negation counts; anything else still matches.
+_NEGATED_PREFIX_RE = re.compile(
+    r"(?:不强制要求|没有要求|不要求|未要求|不需要|无需|不需|不涉及|不包含|不含"
+    r"|不具备|不在|并非|不是|没有|不会|不|无|非)\s*(?:有|具备)?\s*$"
+    r"|(?:\bno|\bnot|\bwithout|\bnon[-\s]?)\s*$"
+)
+# 无非 = "merely"; 并非无/不无 = "actually has"; 不得不 = "have to".
+# These end in a negation character but affirm the keyword.
+_DOUBLE_NEGATION_PREFIX_RE = re.compile(
+    r"(?:无非|并非无|不是无|并非非|不是非|不无|不非|不得不|不能不|不会不)"
+    r"\s*(?:有|具备)?\s*$"
+)
+# 非硕士勿投 / 无外包经验勿投 / 非上海户籍勿投 state a hard requirement
+# for the keyword, not a negation of the job attribute.
+_REQUIREMENT_SUFFIX_RE = re.compile(
+    r"^\s*(?:学历|经验|户籍|户口|背景|者|人员|候选人){0,2}\s*"
+    r"(?:勿投|请勿|不要投|勿扰|不要应聘|请勿应聘)"
+)
+# Structured JD fields: 是否外包：否 / 驻场要求：无. The closing
+# punctuation requirement keeps 外包：无经验要求 (an outsourcing job
+# with no experience requirement) matching.
+_NEGATED_SUFFIX_RE = re.compile(
+    r"^\s*(?:要求)?\s*[:：]\s*(?:无|否|不是|非)\s*(?:$|[，。；;、）)\]】])"
+)
+
+
+def _occurrence_is_negated(text_lower: str, start: int, end: int) -> bool:
+    prefix = text_lower[:start]
+    suffix = text_lower[end:]
+    if _REQUIREMENT_SUFFIX_RE.match(suffix):
+        return False
+    if _NEGATED_SUFFIX_RE.match(suffix):
+        return True
+    if _DOUBLE_NEGATION_PREFIX_RE.search(prefix):
+        return False
+    return bool(_NEGATED_PREFIX_RE.search(prefix))
+
+
 def matching_deal_breaker(text: str, deal_breakers: list[str]) -> str | None:
-    """Return the first deal-breaker keyword found in text."""
+    """Return the first deal-breaker keyword found in text.
+
+    Occurrences the text explicitly negates （非外包/无驻场/不要求硕士）
+    do not count, but a single non-negated occurrence still matches.
+    """
     text_lower = text.lower()
     for keyword in _normalized_rules(deal_breakers):
-        if keyword.lower() in text_lower:
-            return keyword
+        keyword_lower = keyword.lower()
+        start = text_lower.find(keyword_lower)
+        while start != -1:
+            if not _occurrence_is_negated(
+                text_lower, start, start + len(keyword_lower)
+            ):
+                return keyword
+            start = text_lower.find(keyword_lower, start + 1)
     return None
 
 
