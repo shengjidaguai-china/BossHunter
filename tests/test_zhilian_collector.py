@@ -106,6 +106,28 @@ class ZhilianFixtureTests(TestCase):
         self.assertEqual(items[0]["source_job_id"], "NOHREF-1")
         self.assertEqual(items[0]["url"], "https://www.zhaopin.com/jobdetail/NOHREF-1.htm")
 
+    def test_list_card_with_self_closing_void_elements_still_parses(self):
+        items = parse_zhilian_list_html(
+            """
+            <div class="positionlist__list">
+              <div class="joblist-box__item" data-positionid="VOID-1">
+                <br/>
+                <img src="logo.png"/>
+                <span class="jobinfo__name">人力专员</span>
+                <p class="jobinfo__salary">8千-1万</p>
+                <span class="jobinfo__other-info-item">深圳·南山</span>
+                <div class="companyinfo__name">示例公司</div>
+              </div>
+            </div>
+            """,
+            city="深圳",
+            source_keyword="人力",
+        )
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "人力专员")
+        self.assertEqual(items[0]["company"], "示例公司")
+
     def test_current_dom_selectors_cover_anchor_company_and_detail_jd(self):
         self.assertIn(".companyinfo__name", JS_EXTRACT_LIST)
         self.assertIn("div.job-card", JS_EXTRACT_LIST)
