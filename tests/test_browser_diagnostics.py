@@ -30,6 +30,53 @@ class BrowserDiagnosticsTests(unittest.TestCase):
         self.assertEqual(product, "Edg/138.0")
         self.assertEqual(name, "Microsoft Edge")
 
+    @patch("bosshunter.browser.diagnostics.httpx.get")
+    def test_browser_identity_ignores_non_dict_version_payload(self, http_get):
+        from bosshunter.browser.diagnostics import _browser_identity
+
+        for payload in ([], "Chrome/138.0", None, 123):
+            with self.subTest(payload=payload):
+                response = Mock()
+                response.json.return_value = payload
+                http_get.return_value = response
+
+                self.assertEqual(_browser_identity({"chromePort": 9222}), (None, None))
+
+    @patch("bosshunter.browser.diagnostics.httpx.get")
+    def test_browser_identity_rejects_malformed_chrome_port_without_request(self, http_get):
+        from bosshunter.browser.diagnostics import _browser_identity
+
+        for port in (float("inf"), float("nan"), True, 9222.5, -1, 65536, "9222x", []):
+            with self.subTest(port=port):
+                http_get.reset_mock()
+
+                self.assertEqual(_browser_identity({"chromePort": port}), (None, None))
+                http_get.assert_not_called()
+
+    @patch("bosshunter.browser.diagnostics.httpx.get")
+    def test_browser_identity_falls_back_when_health_identity_is_not_text(self, http_get):
+        from bosshunter.browser.diagnostics import _browser_identity
+
+        response = Mock()
+        response.json.return_value = {"Browser": "Chrome/138.0"}
+        http_get.return_value = response
+
+        result = _browser_identity(
+            {"browserProduct": ["Chrome/138.0"], "browserName": 123, "chromePort": "9222"}
+        )
+
+        self.assertEqual(result, ("Chrome/138.0", "Google Chrome"))
+        self.assertIn(":9222/json/version", http_get.call_args.args[0])
+
+    @patch("bosshunter.browser.diagnostics.httpx.get")
+    def test_browser_identity_keeps_valid_text_and_drops_malformed_name(self, http_get):
+        from bosshunter.browser.diagnostics import _browser_identity
+
+        result = _browser_identity({"browserProduct": "Edg/138.0", "browserName": 123})
+
+        self.assertEqual(result, ("Edg/138.0", None))
+        http_get.assert_not_called()
+
     @patch("bosshunter.browser.diagnostics.runtime_targets")
     @patch("bosshunter.browser.diagnostics.ensure_runtime")
     @patch("bosshunter.browser.diagnostics.check_node_available")
