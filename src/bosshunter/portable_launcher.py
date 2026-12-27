@@ -26,6 +26,7 @@ DEFAULT_PORT = 8686
 DEFAULT_TIMEOUT = 15.0
 HEALTH_PATH = "/api/health"
 LOG_TAIL_LINES = 20
+MAX_HEALTH_RESPONSE_BYTES = 64 * 1024
 
 
 @dataclass
@@ -53,7 +54,11 @@ def probe_health(port: int, timeout: float = 2.0) -> tuple[str, dict | None]:
     url = f"http://127.0.0.1:{port}{HEALTH_PATH}"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
-            raw = response.read()
+            # The health payload is a few dozen bytes; never let whatever
+            # owns the port make the launcher buffer an unbounded body.
+            raw = response.read(MAX_HEALTH_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_HEALTH_RESPONSE_BYTES:
+                return "unhealthy", None
     except urllib.error.HTTPError:
         return "unhealthy", None
     except (urllib.error.URLError, OSError, TimeoutError):
