@@ -404,6 +404,11 @@ class _ApiRateLimiter:
         self._in_burst = 0
         self._burst_size = random.randint(API_BURST_SIZE_MIN, API_BURST_SIZE_MAX)
         self._no_burst = no_burst
+        # total_requests 是起始档位下限（采集器传中等档），实际请求数另行
+        # 累计：累计超过阈值后自动升到更保守档，长跑不再永远停在中等档。
+        self._tier_floor = int(total_requests or 0)
+        self._requests_made = 0
+        self._slow_factor = 1
         self._set_tier(total_requests)
 
     def _set_tier(self, total_requests: int | None) -> None:
@@ -420,19 +425,25 @@ class _ApiRateLimiter:
             self._gap_range = (5.0, 8.0)
             self._break_range = (90.0, 180.0)
             self._per_min_limit = 12
+        if self._slow_factor > 1:
+            self._gap_range = tuple(v * self._slow_factor for v in self._gap_range)
+            self._break_range = tuple(v * self._slow_factor for v in self._break_range)
+            self._per_min_limit = max(4, self._per_min_limit // self._slow_factor)
 
     def slow_down(self) -> None:
         """Back off after the platform stops answering: double the gaps and breaks, halve the per-minute cap."""
-        self._gap_range = tuple(v * 2 for v in self._gap_range)
-        self._break_range = tuple(v * 2 for v in self._break_range)
-        self._per_min_limit = max(4, self._per_min_limit // 2)
+        self._slow_factor *= 2
+        self._set_tier(max(self._tier_floor, self._requests_made))
 
     def set_tier(self, total_requests: int) -> None:
-        self._set_tier(total_requests)
+        self._tier_floor = int(total_requests or 0)
+        self._set_tier(max(self._tier_floor, self._requests_made))
         self._no_burst = False
 
     def wait_before_request(self, stop_event) -> bool:
         """发请求前调用：确保满足约束。返回 False 表示被停止。"""
+        self._requests_made += 1
+        self._set_tier(max(self._tier_floor, self._requests_made))
         now = time.time()
         self._window = [ts for ts in self._window if now - ts < 60.0]
 
@@ -592,30 +603,39 @@ class Job51Collector:
         item: dict, city: str, code: str, keyword: str
     ) -> JobCandidate | None:
         """把 51job API item 转成平台中立的 JobCandidate（含 jobDescribe 作为 jd）。"""
-        job_id = str(item.get("jobId") or "").strip()
-        title = (item.get("jobName") or "").strip()
+        if not isinstance(item, dict):
+            return None
+
+        def text(value: object) -> str:
+            # API field types can drift (numbers, lists, objects); a malformed
+            # optional field degrades to "" instead of crashing the whole run.
+            return value.strip() if isinstance(value, str) else ""
+
+        raw_id = item.get("jobId")
+        job_id = str(raw_id).strip() if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool) else ""
+        title = text(item.get("jobName"))
         if not job_id or not title:
             return None
-        year = (item.get("workYearString") or "").strip()
-        degree = (item.get("degreeString") or "").strip()
+        year = text(item.get("workYearString"))
+        degree = text(item.get("degreeString"))
         experience = (year + "·" + degree) if (year and degree) else (year or degree)
-        area_str = str(item.get("jobAreaString") or "").strip()
+        area_str = text(item.get("jobAreaString"))
         resolved_city = (area_str.split("·")[0].strip() if area_str else city)
         return JobCandidate(
             platform="51job",
             source_job_id=job_id,
             title=title,
-            company=(item.get("fullCompanyName") or item.get("companyName") or "").strip(),
-            salary=(item.get("provideSalaryString") or "").strip(),
+            company=text(item.get("fullCompanyName")) or text(item.get("companyName")),
+            salary=text(item.get("provideSalaryString")),
             city=resolved_city,
             city_code=code,
             experience=experience,
-            jd=(item.get("jobDescribe") or "").strip(),
-            hr_name=(item.get("hrName") or "").strip(),
-            hr_title=(item.get("hrPosition") or "").strip(),
-            company_size=(item.get("companySizeString") or "").strip(),
-            company_industry=(item.get("industryType1Str") or "").strip(),
-            url=(item.get("jobHref") or "").strip(),
+            jd=text(item.get("jobDescribe")),
+            hr_name=text(item.get("hrName")),
+            hr_title=text(item.get("hrPosition")),
+            company_size=text(item.get("companySizeString")),
+            company_industry=text(item.get("industryType1Str")),
+            url=text(item.get("jobHref")),
             source_keyword=keyword,
         )
 

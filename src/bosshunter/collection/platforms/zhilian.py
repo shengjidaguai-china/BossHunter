@@ -459,6 +459,11 @@ class _ApiRateLimiter:
         self._in_burst = 0
         self._burst_size = random.randint(API_BURST_SIZE_MIN, API_BURST_SIZE_MAX)
         self._no_burst = no_burst
+        # total_requests 是起始档位下限（采集器传中等档），实际请求数另行
+        # 累计：累计超过阈值后自动升到更保守档，长跑不再永远停在中等档。
+        self._tier_floor = int(total_requests or 0)
+        self._requests_made = 0
+        self._slow_factor = 1
         self._set_tier(total_requests)
 
     def _set_tier(self, total_requests: int | None) -> None:
@@ -475,13 +480,20 @@ class _ApiRateLimiter:
             self._gap_range = (5.0, 8.0)
             self._break_range = (90.0, 180.0)
             self._per_min_limit = 12
+        if self._slow_factor > 1:
+            self._gap_range = tuple(v * self._slow_factor for v in self._gap_range)
+            self._break_range = tuple(v * self._slow_factor for v in self._break_range)
+            self._per_min_limit = max(4, self._per_min_limit // self._slow_factor)
 
     def set_tier(self, total_requests: int) -> None:
-        self._set_tier(total_requests)
+        self._tier_floor = int(total_requests or 0)
+        self._set_tier(max(self._tier_floor, self._requests_made))
         self._no_burst = False
 
     def wait_before_request(self, stop_event) -> bool:
         """发请求前调用：确保满足约束。返回 False 表示被停止。"""
+        self._requests_made += 1
+        self._set_tier(max(self._tier_floor, self._requests_made))
         now = time.time()
         self._window = [ts for ts in self._window if now - ts < 60.0]
 
