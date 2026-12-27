@@ -175,6 +175,49 @@ class DealBreakerTests(unittest.TestCase):
 
         self.assertIsNone(result)
 
+    def test_negated_occurrences_do_not_match(self):
+        # JD 明确否定排除词时不应硬过滤：非外包/无驻场/不要求硕士/
+        # 无需经验年限/不在某城市，都是用户想要的岗位而非雷区。
+        self.assertIsNone(matching_deal_breaker("非外包Java开发工程师", ["外包"]))
+        jd = "本岗位非外包，无驻场要求，不要求硕士学历，无需3年经验，工作地成都，不在上海办公"
+        self.assertIsNone(
+            matching_deal_breaker(jd, ["外包", "驻场", "硕士", "3年经验", "上海"])
+        )
+        self.assertIsNone(matching_deal_breaker("无996，无大小周", ["996", "大小周"]))
+        self.assertIsNone(
+            matching_deal_breaker("no outsourcing, non-996 schedule", ["outsourcing", "996"])
+        )
+        self.assertIsNone(matching_deal_breaker("是否外包：否，驻场：无", ["外包", "驻场"]))
+
+    def test_real_occurrence_beside_negated_one_still_matches(self):
+        self.assertEqual(
+            matching_deal_breaker("宣传非外包，实际为外包驻场岗位", ["外包"]), "外包"
+        )
+        self.assertEqual(matching_deal_breaker("外包岗位，无996", ["外包", "996"]), "外包")
+
+    def test_negated_requirement_phrasing_still_matches(self):
+        # 「非硕士勿投」「无外包经验勿投」是硬性要求，不是岗位属性的否定。
+        self.assertEqual(matching_deal_breaker("非硕士勿投", ["硕士"]), "硕士")
+        self.assertEqual(matching_deal_breaker("无外包经验勿投", ["外包"]), "外包")
+        self.assertEqual(matching_deal_breaker("非上海户籍勿投", ["上海"]), "上海")
+
+    def test_double_negation_still_matches(self):
+        # 无非 = 只不过；并非无 = 其实有。两者都不是对排除词的否定。
+        self.assertEqual(matching_deal_breaker("无非外包岗位", ["外包"]), "外包")
+        self.assertEqual(matching_deal_breaker("并非无996", ["996"]), "996")
+
+    def test_quick_score_passes_negated_deal_breakers(self):
+        score, reason = quick_score(
+            {
+                "title": "非外包Java开发",
+                "company": "某科技",
+                "salary": "15-25K",
+                "jd": "无驻场要求，不要求硕士学历",
+            },
+            {"profile": {"deal_breakers": ["外包"], "jd_deal_breakers": ["驻场", "硕士"]}},
+        )
+        self.assertEqual(score, 100, reason)
+
 
 class BlockedCompanyEdgeCaseTests(unittest.TestCase):
     def test_none_company_returns_none(self):
