@@ -10,9 +10,6 @@ class BrowserDiagnosticsTests(unittest.TestCase):
         health = patch("bosshunter.browser.diagnostics.runtime_health", return_value={"runtime": "bosshunter"})
         self.health = health.start()
         self.addCleanup(health.stop)
-        zhilian = patch("bosshunter.browser.diagnostics.find_zhilian_tab", return_value=None)
-        zhilian.start()
-        self.addCleanup(zhilian.stop)
 
     def test_zhilian_page_script_recognizes_current_login_wall_markers(self):
         from bosshunter.browser.diagnostics import ZHILIAN_PAGE_STATE_SCRIPT
@@ -33,17 +30,15 @@ class BrowserDiagnosticsTests(unittest.TestCase):
         self.assertEqual(product, "Edg/138.0")
         self.assertEqual(name, "Microsoft Edge")
 
-    @patch("bosshunter.browser.diagnostics.find_boss_tab")
     @patch("bosshunter.browser.diagnostics.runtime_targets")
     @patch("bosshunter.browser.diagnostics.ensure_runtime")
     @patch("bosshunter.browser.diagnostics.check_node_available")
-    def test_run_browser_diagnostics_reports_ready_runtime(self, check_node, ensure_runtime, runtime_targets, find_boss_tab):
+    def test_run_browser_diagnostics_reports_ready_runtime(self, check_node, ensure_runtime, runtime_targets):
         from bosshunter.browser.diagnostics import run_browser_diagnostics
 
         check_node.return_value = {"available": True, "version": "v22.1.0"}
         ensure_runtime.return_value = True
-        runtime_targets.return_value = [{"targetId": "1", "url": "https://www.zhipin.com"}]
-        find_boss_tab.return_value = {"targetId": "1", "title": "BOSS直聘"}
+        runtime_targets.return_value = [{"targetId": "1", "url": "https://www.zhipin.com", "title": "BOSS直聘"}]
 
         result = run_browser_diagnostics({"browser": {"proxy_port": 3456}})
 
@@ -53,7 +48,6 @@ class BrowserDiagnosticsTests(unittest.TestCase):
         self.assertEqual(result["boss_tab"]["title"], "BOSS直聘")
         self.assertEqual(result["runtime_url"], "http://127.0.0.1:3456")
 
-    @patch("bosshunter.browser.diagnostics.find_boss_tab")
     @patch("bosshunter.browser.diagnostics.runtime_targets")
     @patch("bosshunter.browser.diagnostics.runtime_health")
     @patch("bosshunter.browser.diagnostics.ensure_runtime")
@@ -64,7 +58,6 @@ class BrowserDiagnosticsTests(unittest.TestCase):
         ensure_runtime,
         runtime_health,
         runtime_targets,
-        find_boss_tab,
     ):
         from bosshunter.browser.diagnostics import run_browser_diagnostics
 
@@ -72,14 +65,43 @@ class BrowserDiagnosticsTests(unittest.TestCase):
         check_node.return_value = {"available": True, "version": "v22.1.0"}
         ensure_runtime.side_effect = lambda cfg: cfg["browser"].update({"proxy_port": 3457}) or True
         runtime_health.return_value = {"status": "ok", "runtime": "bosshunter"}
-        runtime_targets.return_value = [{"targetId": "1", "url": "https://www.zhipin.com"}]
-        find_boss_tab.return_value = {"targetId": "1", "title": "BOSS直聘"}
+        runtime_targets.return_value = [{"targetId": "1", "url": "https://www.zhipin.com", "title": "BOSS直聘"}]
 
         result = run_browser_diagnostics(config)
 
         self.assertTrue(result["runtime"])
         self.assertEqual(result["runtime_url"], "http://127.0.0.1:3457")
         self.assertFalse(any("Runtime port is occupied" in error for error in result["errors"]))
+
+    @patch("bosshunter.browser.diagnostics.RuntimeClient")
+    @patch("bosshunter.browser.diagnostics.runtime_targets")
+    @patch("bosshunter.browser.diagnostics.ensure_runtime")
+    @patch("bosshunter.browser.diagnostics.check_node_available")
+    def test_run_browser_diagnostics_reuses_passed_config_without_restarting_runtime(
+        self,
+        check_node,
+        ensure_runtime,
+        runtime_targets,
+        runtime_client_cls,
+    ):
+        from bosshunter.browser.diagnostics import run_browser_diagnostics
+
+        custom_config = {"browser": {"proxy_port": 4567, "auto_start_proxy": False}}
+        check_node.return_value = {"available": True, "version": "v22.1.0"}
+        ensure_runtime.return_value = False
+        runtime_targets.return_value = [
+            {"targetId": "b1", "url": "https://www.zhipin.com/web/geek/job", "title": "BOSS"},
+            {"targetId": "z1", "url": "https://sou.zhaopin.com/?jl=530", "title": "智联"},
+        ]
+        runtime_client_cls.return_value.evaluate.return_value = '{"status": "ready", "message": "ok"}'
+
+        result = run_browser_diagnostics(custom_config)
+
+        ensure_runtime.assert_called_once_with(custom_config)
+        runtime_client_cls.assert_called_once_with(custom_config)
+        self.assertEqual(result["boss_tab"]["targetId"], "b1")
+        self.assertEqual(result["zhilian_tab"]["targetId"], "z1")
+        self.assertEqual(result["zhilian_page"]["status"], "ready")
 
     @patch("bosshunter.browser.diagnostics.ensure_runtime")
     @patch("bosshunter.browser.diagnostics.check_node_available")
@@ -96,7 +118,6 @@ class BrowserDiagnosticsTests(unittest.TestCase):
         self.assertFalse(result["runtime"])
         self.assertIn("Node.js", result["errors"][0])
 
-    @patch("bosshunter.browser.diagnostics.find_boss_tab")
     @patch("bosshunter.browser.diagnostics.runtime_targets")
     @patch("bosshunter.browser.diagnostics.ensure_runtime")
     @patch("bosshunter.browser.diagnostics.check_node_available")
@@ -105,14 +126,12 @@ class BrowserDiagnosticsTests(unittest.TestCase):
         check_node,
         ensure_runtime,
         runtime_targets,
-        find_boss_tab,
     ):
         from bosshunter.browser.diagnostics import run_browser_diagnostics
 
         check_node.return_value = {"available": False, "version": None, "error": "node missing"}
         ensure_runtime.return_value = True
-        runtime_targets.return_value = [{"targetId": "1", "url": "https://www.zhipin.com"}]
-        find_boss_tab.return_value = {"targetId": "1", "title": "BOSS直聘"}
+        runtime_targets.return_value = [{"targetId": "1", "url": "https://www.zhipin.com", "title": "BOSS直聘"}]
 
         result = run_browser_diagnostics({})
 
