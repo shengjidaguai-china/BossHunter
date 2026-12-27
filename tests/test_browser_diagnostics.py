@@ -156,6 +156,28 @@ class BrowserDiagnosticsTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertIn("端口已被非 BossHunter 服务占用", buffer.getvalue())
 
+    @patch("bosshunter.browser.diagnostics.run_browser_diagnostics")
+    def test_print_browser_diagnostics_escapes_boss_tab_title_markup(self, run_browser_diagnostics):
+        from bosshunter.browser.diagnostics import print_browser_diagnostics
+
+        run_browser_diagnostics.return_value = {
+            "node": {"available": True, "version": "v22.1.0"},
+            "runtime": True,
+            "chrome": True,
+            "targets": [],
+            "boss_tab": {"title": "BOSS直聘 [测试][/]"},
+            "errors": [],
+            "runtime_url": "http://127.0.0.1:3456",
+            "health": {"status": "ok", "connected": True},
+        }
+        buffer = io.StringIO()
+        console = Console(file=buffer, force_terminal=False, color_system=None, width=120)
+
+        result = print_browser_diagnostics({}, console)
+
+        self.assertTrue(result)
+        self.assertIn("BOSS直聘 [测试][/]", buffer.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
