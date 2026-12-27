@@ -49,7 +49,15 @@ def lookup_city(name: str) -> dict[str, str]:
         payload = response.json()
         if not isinstance(payload, dict):
             raise TypeError("city catalog payload must be an object")
-        entries = _iter_city_entries(payload.get("zpData", {}))
+        # Same success convention as cities.validate_city_payload: a non-zero
+        # code is a platform error (e.g. risk control), so its payload must
+        # not be trusted and must not be misreported as an unknown city.
+        if payload.get("code") != 0:
+            raise TypeError("city catalog payload is not a success response")
+        zp_data = payload.get("zpData")
+        if not isinstance(zp_data, (dict, list)):
+            raise TypeError("city catalog zpData must be an object or list")
+        entries = _iter_city_entries(zp_data)
         for entry in entries:
             if _normalize_name(entry.get("name")) == normalized_name:
                 code = valid_boss_city_code(entry.get("code"))
