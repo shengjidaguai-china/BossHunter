@@ -143,6 +143,30 @@ platforms:
             self.assertEqual(lock["reason"], "captcha")
             reopened.close()
 
+    def test_shorter_safety_lock_does_not_cut_longer_cooldown_short(self):
+        db = get_db(Path(":memory:"))
+        set_platform_safety_lock(db, "captcha", minutes=120)
+        long_lock = get_active_platform_safety_lock(db)
+
+        set_platform_safety_lock(db, "consecutive_errors", minutes=10)
+
+        lock = get_active_platform_safety_lock(db)
+        self.assertEqual(lock["reason"], "captcha")
+        self.assertEqual(lock["locked_until"], long_lock["locked_until"])
+        db.close()
+
+    def test_longer_safety_lock_extends_existing_cooldown(self):
+        db = get_db(Path(":memory:"))
+        set_platform_safety_lock(db, "consecutive_errors", minutes=10)
+        short_lock = get_active_platform_safety_lock(db)
+
+        set_platform_safety_lock(db, "captcha", minutes=120)
+
+        lock = get_active_platform_safety_lock(db)
+        self.assertEqual(lock["reason"], "captcha")
+        self.assertGreater(lock["locked_until"], short_lock["locked_until"])
+        db.close()
+
     def test_collection_risk_stops_and_records_safe_reason(self):
         db = get_db(Path(":memory:"))
         progress = MagicMock()
