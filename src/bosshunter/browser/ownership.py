@@ -30,7 +30,9 @@ def _open_lock_file(path: Path):
     if os.name == "nt":
         return path.open("a+b")
     # O_NOFOLLOW 拒绝预置的符号链接；属主校验拒绝他人预创建的普通文件
-    # （否则对方持有 flock 即可长期拒绝服务，或以只读权限使 open 崩溃）。
+    # （否则对方持有 flock 即可长期拒绝服务，或以只读权限使 open 崩溃）；
+    # nlink 校验拒绝预置的硬链接——它指向属主自己的文件，能绕过前两项，
+    # 若放行，下面的 fchmod 会改动被链接文件的权限、flock 也会落在它上面。
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags, 0o600)
@@ -38,7 +40,7 @@ def _open_lock_file(path: Path):
         raise BrowserBusyError(f"浏览器锁文件异常（{path}），请删除该文件后重试") from exc
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
             raise BrowserBusyError(f"浏览器锁文件异常（{path}），请删除该文件后重试")
         os.fchmod(fd, 0o600)
     except BaseException:
