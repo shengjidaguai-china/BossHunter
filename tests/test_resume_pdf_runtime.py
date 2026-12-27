@@ -586,7 +586,8 @@ class ResumeArtifactTests(unittest.TestCase):
             self.assertTrue(result.exists())
             self.assertTrue((output_dir / "字节跳动_AI资讯内容运营_job-1.md").exists())
 
-        self.assertEqual(db.execute.call_count, 2)
+        # Job lookup, deleted-job precheck before writing artifacts, update.
+        self.assertEqual(db.execute.call_count, 3)
         db.commit.assert_called_once()
 
 

@@ -608,9 +608,11 @@ def _resume_max_chars_from_config(config: dict, max_pages: int) -> int:
 
 
 def _positive_int(value: object, default: int) -> int:
+    if isinstance(value, bool):
+        return default
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return number if number > 0 else default
 
@@ -642,7 +644,7 @@ def _call_claude(prompt: str, config: dict) -> str | None:
     _last_resume_api_error = ""
     try:
         ai_cfg = config.get("ai", {}) if isinstance(config, dict) else {}
-        max_tokens = int(ai_cfg.get("resume_max_tokens") or 8000)
+        max_tokens = _positive_int(ai_cfg.get("resume_max_tokens"), 8000)
         return run_cancellable(
             lambda: call_anthropic_text(prompt, config, max_tokens),
             config,
@@ -715,10 +717,18 @@ def _resume_html(markdown_text: str, *, image_mode: bool = False) -> str:
         f'<main data-resume-sheet>{html_body}<span data-resume-end aria-hidden="true"></span></main>'
         if image_mode else html_body
     )
+    # This HTML is opened as file:// in the user's logged-in Chrome for
+    # PDF/PNG rendering. The CSP blocks every subresource load except
+    # data: images, so a Markdown image pointing at a tracker or an
+    # intranet address is never fetched. The template needs no network:
+    # styles are the inline <style> below ('unsafe-inline') and fonts are
+    # local system families, so rendering is unchanged. CDP evaluation
+    # used for pagination is not page script and is unaffected.
     return f"""<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 <style>
     {page_rule}
     * {{ box-sizing: border-box; }}
@@ -996,6 +1006,15 @@ def _save_resume_artifacts(
     source: str,
 ) -> Path:
     """Persist editable Markdown and deterministic PDF/PNG derivatives."""
+    # Generation/rendering takes long enough for the job to be deleted in
+    # another request. Check before overwriting any artifact files, and
+    # again via the UPDATE rowcount below, so a deleted job is never
+    # reported as saved while its resume_path stays NULL.
+    exists = db.execute(
+        "SELECT 1 FROM jobs WHERE id = ? AND deleted_at IS NULL", (str(job["id"]),)
+    ).fetchone()
+    if not exists:
+        raise KeyError(str(job["id"]))
     output_dir = Path(config.get("profile", {}).get("resume_output_dir", "./data/resumes"))
     output_dir.mkdir(parents=True, exist_ok=True)
     base_name = _safe_resume_basename(job)
@@ -1019,7 +1038,7 @@ def _save_resume_artifacts(
     review_status = "needs_review" if image_ready else "render_error"
     failure_reason = None if image_ready else "图片简历渲染失败，请检查后台浏览器后重新渲染"
 
-    db.execute(
+    cursor = db.execute(
         """
         UPDATE jobs
         SET resume_path = ?, resume_source_path = ?, resume_image_path = ?,
@@ -1038,6 +1057,9 @@ def _save_resume_artifacts(
             str(job["id"]),
         ),
     )
+    if cursor.rowcount == 0:
+        db.rollback()
+        raise KeyError(str(job["id"]))
     db.commit()
     if image_ready:
         console.print(f"[green]✓ 图片简历已生成: {image_path}[/green]")
@@ -1211,13 +1233,16 @@ def generate_tailored_resume(job_id: str, config: dict) -> Path | None:
         db.close()
         raise OperationCancelled("用户已请求停止")
 
-    result = _save_resume_artifacts(
-        db,
-        job,
-        config,
-        tailored_md,
-        source=_resume_generation_source(config),
-    )
+    try:
+        result = _save_resume_artifacts(
+            db,
+            job,
+            config,
+            tailored_md,
+            source=_resume_generation_source(config),
+        )
+    except KeyError:
+        return fail("岗位已删除，定制简历未保存")
     db.close()
     _resume_failure_reasons.pop(str(job_id), None)
     return result
