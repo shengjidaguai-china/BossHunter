@@ -16,6 +16,21 @@ test('only explicit loopback roots are accepted; no data is put into URL', () =>
   assert.throws(() => interviewTarget('http://localhost:8800', 'https://external.example'))
 })
 
+test('out-of-range ports fail with the Chinese guidance, not a raw Invalid URL', () => {
+  // The WHATWG URL parser throws TypeError: Invalid URL for ports > 65535;
+  // localRoot must reject the range first so the UI never surfaces English.
+  for (const value of ['http://localhost:65536', 'http://127.0.0.1:99999']) {
+    assert.throws(
+      () => interviewTarget(value, 'http://localhost:8686'),
+      (error: Error) => error instanceof Error
+        && !(error instanceof TypeError)
+        && error.message.includes('65535')
+        && !error.message.includes('Invalid URL'),
+      value,
+    )
+  }
+})
+
 test('explicit allowlist excludes applicant, recruiter and model data', () => {
   const result = jobForInterview(job)
   assert.deepEqual(result, { company: job.company, target_role: job.title, city: job.city, salary: job.salary, education: job.education, jd: job.jd })
