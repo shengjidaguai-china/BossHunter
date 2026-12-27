@@ -39,6 +39,7 @@ class MacOSLauncherTests(unittest.TestCase):
 		# Dedicated profile is mandatory: Chrome 136+ blocks debug ports on it.
 		self.assertIn(".bosshunter-chrome", text)
 		self.assertEqual(text.count("curl -fsS --noproxy '127.0.0.1,localhost' --max-time 2"), 2)
+		self.assertIn('if [ -f "$CHROME_APP" ]; then', text)
 		self.assertNotIn("/Users/pikachu", text)
 
 	def test_installer_creates_a_double_click_entry(self):
