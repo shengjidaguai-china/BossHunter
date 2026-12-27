@@ -202,20 +202,50 @@ def _build_company_panel(companies: list[dict]) -> Panel:
     return Panel(text, title="[bold]Top 公司[/bold]", border_style="magenta")
 
 
+# Every action the backend writes to history (db.py, greeter.py, scorer.py,
+# monitor.py, sender.py, ui/confirm.py, web/server.py). The panel used to
+# carry only five entries, so frequent actions like replied/needs_resume
+# leaked their raw English codes into `bosshunter status` output.
+HISTORY_ACTION_LABELS: dict[str, str] = {
+    "sent": "[green]发送[/green]",
+    "manual_sent": "[green]手动已发送[/green]",
+    "approved": "[blue]确认[/blue]",
+    "error": "[red]失败[/red]",
+    "skipped": "[dim]跳过[/dim]",
+    "replied": "[bold green]回复[/bold green]",
+    "auto_replied": "[green]自动回复[/green]",
+    "hr_reply_detected": "[yellow]HR 有新消息[/yellow]",
+    "reply_pending": "[yellow]待确认回复[/yellow]",
+    "reply_dismissed": "[dim]已放弃回复[/dim]",
+    "needs_resume": "[bold yellow]待手动发简历[/bold yellow]",
+    "resume_sent": "[bold cyan]简历已发[/bold cyan]",
+    "resume_failed": "[red]简历生成失败[/red]",
+    "resume_failed_dismissed": "[dim]已放弃简历失败[/dim]",
+    "follow_up_sent": "[cyan]已跟进[/cyan]",
+    "rejected": "[dim red]拒绝[/dim red]",
+    "status_changed": "[blue]手动修改状态[/blue]",
+    "greeting_selected": "[blue]已选招呼语[/blue]",
+    "greeting_edited": "[blue]已编辑招呼语[/blue]",
+    "greeting_failed": "[red]招呼语生成失败[/red]",
+    "score_failed": "[red]评分失败[/red]",
+    "agent_evaluated": "[dim]Agent 评估[/dim]",
+    "scrape": "[dim]采集[/dim]",
+    "scored": "[yellow]评分[/yellow]",
+    "filtered": "[dim]过滤[/dim]",
+    "ready": "[cyan]待确认[/cyan]",
+    "soft_deleted": "[dim]移入回收站[/dim]",
+    "restored": "[dim]已恢复[/dim]",
+    "outreach_resume_edited": "[cyan]已保存图片简历[/cyan]",
+    "outreach_resume_reviewed": "[cyan]已确认图片简历[/cyan]",
+}
+
+
 def _build_history_panel(history: list[dict]) -> Panel:
     """Build recent activity panel."""
-    ACTION_LABELS = {
-        "sent": "[green]发送[/green]",
-        "manual_sent": "[green]手动已发送[/green]",
-        "approved": "[blue]确认[/blue]",
-        "error": "[red]失败[/red]",
-        "skipped": "[dim]跳过[/dim]",
-    }
-
     lines = []
     for row in history:
         ts = row["created_at"][11:16] if row["created_at"] and len(row["created_at"]) > 16 else "??:??"
-        action = ACTION_LABELS.get(row["action"], row["action"])
+        action = HISTORY_ACTION_LABELS.get(row["action"], row["action"])
         company = (row["company"] or "")[:8]
         title = (row["title"] or "")[:12]
         lines.append(f"[dim]{ts}[/dim] {action} → {company} {title}")

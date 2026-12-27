@@ -22,7 +22,7 @@ from bosshunter.db import (
     reset_ai_filtered_jobs,
     update_job_quick_score,
     update_job_score,
-    update_job_status,
+    update_job_status,  # noqa: F401  (kept as a patchable seam for existing tests)
 )
 from bosshunter.scoring_selection import select_scoring_jobs, validate_options
 
@@ -286,7 +286,10 @@ def _parse_score_response(text: str) -> dict | None:
         end = text.rfind("}") + 1
         if start >= 0 and end > start:
             return json.loads(text[start:end])
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
+        # ValueError covers JSONDecodeError and Python's integer-string
+        # conversion limit; RecursionError covers deeply nested objects.
+        # Both are malformed provider output, not a scoring crash.
         pass
     return None
 
@@ -353,7 +356,8 @@ def _structured_score_result(result: dict, *, reviewed: bool = False) -> ScoreRe
             return None
         try:
             score = int(raw_value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # OverflowError: a JSON number such as 1e999 parses to float inf.
             return None
         if score != raw_value or not 0 <= score <= limit:
             return None
@@ -616,11 +620,26 @@ def _report_checkpoint(
         })
 
 
-def _record_score_failure(db, job: dict, detail: str) -> None:
-    """Keep a failed job pending while exposing a safe, retryable failure reason."""
+def _snapshot_status(job: dict) -> str:
+    """Status captured when the job was selected; scoring writes CAS against it."""
+    return str(job.get("status") or "pending")
+
+
+def _record_score_failure(db, job: dict, detail: str) -> bool:
+    """Keep a failed job pending while exposing a safe, retryable failure reason.
+
+    Returns False when the job's status changed while scoring (the failure
+    record is skipped rather than overwriting the newer state).
+    """
     safe_detail = str(detail or "AI 未返回完整评分").strip()[:240]
-    update_job_score(db, job["id"], 0, f"AI评分失败: {safe_detail}")
+    updated = update_job_score(
+        db, job["id"], 0, f"AI评分失败: {safe_detail}",
+        expected_status=_snapshot_status(job),
+    )
+    if updated is False:
+        return False
     add_history(db, job["id"], "score_failed", safe_detail)
+    return True
 
 
 def _request_score(
@@ -807,10 +826,30 @@ def score_jobs(
                 if stop_event is not None and stop_event.is_set():
                     break
                 qs, qs_reason = quick_score(job, config)
-                update_job_quick_score(db, job["id"], qs)
+                snapshot_status = _snapshot_status(job)
+                if update_job_quick_score(
+                    db, job["id"], qs, expected_status=snapshot_status
+                ) is False:
+                    # Status moved on since selection; do not touch the job.
+                    _notify(
+                        config,
+                        f"已跳过 {job['company']}｜{job['title']}：岗位状态在评分期间已变化，评分结果未保存。",
+                    )
+                    processed += 1
+                    mark_completed(str(job["id"]))
+                    continue
                 if qs == 0:
-                    update_job_score(db, job["id"], qs, f"预筛不通过: {qs_reason}")
-                    update_job_status(db, job["id"], "filtered")
+                    if update_job_score(
+                        db, job["id"], qs, f"预筛不通过: {qs_reason}",
+                        expected_status=snapshot_status, target_status="filtered",
+                    ) is False:
+                        _notify(
+                            config,
+                            f"已跳过 {job['company']}｜{job['title']}：岗位状态在评分期间已变化，评分结果未保存。",
+                        )
+                        processed += 1
+                        mark_completed(str(job["id"]))
+                        continue
                     filtered += 1
                     prefiltered += 1
                     processed += 1
@@ -868,37 +907,56 @@ def score_jobs(
                     result = outcome.result
                     completed_job = False
                     if result is not None:
+                        # CAS against the status captured at selection: if the
+                        # job was sent/replied/etc. while the AI call ran, the
+                        # score must not overwrite that newer state (which
+                        # could resurrect it as "ready" and re-deliver).
+                        target_status = "ready" if result.score >= threshold else "filtered"
                         job_missing = False
+                        persisted = True
                         if result.structured:
                             try:
-                                persist_job_score_and_trace(
+                                persisted = persist_job_score_and_trace(
                                     db,
                                     job["id"],
                                     result.score,
                                     result.reason,
                                     build_score_trace(result),
-                                )
+                                    expected_status=_snapshot_status(job),
+                                    target_status=target_status,
+                                ) is not False
                             except ValueError:
                                 job_missing = True
                         else:
-                            update_job_score(db, job["id"], result.score, result.reason)
+                            persisted = update_job_score(
+                                db, job["id"], result.score, result.reason,
+                                expected_status=_snapshot_status(job),
+                                target_status=target_status,
+                            ) is not False
                         if job_missing:
                             _notify(
                                 config,
                                 f"已跳过 {job['company']}｜{job['title']}：岗位在评分期间被删除，评分结果未保存。",
                             )
+                        elif not persisted:
+                            _notify(
+                                config,
+                                f"已跳过 {job['company']}｜{job['title']}：岗位状态在评分期间已变化，评分结果未保存。",
+                            )
+                        elif target_status == "ready":
+                            scored += 1
                         else:
-                            if result.score >= threshold:
-                                update_job_status(db, job["id"], "ready")
-                                scored += 1
-                            else:
-                                update_job_status(db, job["id"], "filtered")
-                                filtered += 1
+                            filtered += 1
                         completed_job = True
                     elif outcome.failure_detail:
-                        failed += 1
-                        _record_score_failure(db, job, outcome.failure_detail)
-                        _notify(config, f"已跳过 {job['company']}｜{job['title']}：{outcome.failure_detail}。")
+                        if _record_score_failure(db, job, outcome.failure_detail):
+                            failed += 1
+                            _notify(config, f"已跳过 {job['company']}｜{job['title']}：{outcome.failure_detail}。")
+                        else:
+                            _notify(
+                                config,
+                                f"已跳过 {job['company']}｜{job['title']}：岗位状态在评分期间已变化，评分结果未保存。",
+                            )
                         completed_job = True
 
                     if completed_job:
