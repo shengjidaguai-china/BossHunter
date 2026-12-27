@@ -48,12 +48,24 @@ SORT_OPTIONS = {
 }
 
 
+def _scalar_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float) and value == value and value not in (float("inf"), float("-inf")):
+        return str(value)
+    return ""
+
+
 def _clean_strings(values: Any) -> list[str]:
     if not isinstance(values, list):
         return []
     result: list[str] = []
     for value in values:
-        cleaned = str(value or "").strip()
+        cleaned = _scalar_text(value)
         if cleaned and cleaned not in result:
             result.append(cleaned)
     return result
@@ -102,9 +114,9 @@ def normalize_collection_options(config: dict[str, Any], raw_options: dict[str, 
             "keywords": _clean_strings(base.get("keywords")),
             "cities": _clean_strings(base.get("cities")),
             "city_codes": {
-                str(key).strip(): str(value).strip()
+                _scalar_text(key): _scalar_text(value)
                 for key, value in (base.get("city_codes") or {}).items()
-                if str(key).strip() and str(value).strip()
+                if _scalar_text(key) and _scalar_text(value)
             } if isinstance(base.get("city_codes"), dict) else {},
             "max_pages": base.get("max_pages", 3 if platform == "boss" else 1),
             "sort": str(base.get("sort") or ("newest" if platform == "boss" else "default")),
@@ -189,7 +201,7 @@ def validate_collection_options(options: dict[str, Any]) -> dict[str, Any]:
         if not cities:
             raise ValueError(f"{platform} 至少需要一个城市")
         city_codes = value.get("city_codes") if isinstance(value.get("city_codes"), dict) else {}
-        city_codes = {str(key).strip(): str(code).strip() for key, code in city_codes.items() if str(key).strip()}
+        city_codes = {_scalar_text(key): _scalar_text(code) for key, code in city_codes.items() if _scalar_text(key)}
         if platform == "yupao":
             city_codes = {}
             for city in cities:
