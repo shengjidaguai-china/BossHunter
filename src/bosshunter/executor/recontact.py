@@ -60,7 +60,15 @@ def _get_recontact_jobs(conn, min_hours: Any, job_ids: list[str] | None, *, sent
     if sent_today:
         timing = "AND c.sent_today_at IS NOT NULL"
     else:
-        timing = "AND c.sent_today_at IS NULL AND c.last_contact_at <= datetime('now', ?)"
+        # MIN/MAX silently ignore unparseable timestamps, so a contact row
+        # with a NULL/malformed created_at would otherwise look like it
+        # never happened and bypass the cooldown. Its real age is unknown:
+        # fail closed and keep the job out of the candidate list.
+        timing = (
+            "AND c.sent_today_at IS NULL AND c.last_contact_at <= datetime('now', ?) "
+            "AND NOT EXISTS (SELECT 1 FROM history bad WHERE bad.job_id=j.id "
+            "AND bad.action IN ('sent', 'follow_up_sent') AND datetime(bad.created_at) IS NULL)"
+        )
         params.append(f"-{hours} hours")
     selection = ""
     if job_ids is not None:
