@@ -230,9 +230,12 @@ def validate_collection_options(options: dict[str, Any]) -> dict[str, Any]:
             if unsupported_cities:
                 names = "、".join(unsupported_cities)
                 raise ValueError(f"猎聘当前只开放已验证城市：{names} 尚未支持；不会猜测城市编码")
+        raw_max_pages = value.get("max_pages", 1 if platform == "yupao" else 3)
         try:
-            max_pages = int(value.get("max_pages", 1 if platform == "yupao" else 3))
-        except (TypeError, ValueError) as exc:
+            if isinstance(raw_max_pages, bool):
+                raise ValueError("boolean is not a page count")
+            max_pages = int(raw_max_pages)
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"{platform} 最大页数必须是整数") from exc
         if not 1 <= max_pages <= 10:
             raise ValueError(f"{platform} 最大页数范围为 1-10")
