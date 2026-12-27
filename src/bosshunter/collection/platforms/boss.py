@@ -414,13 +414,24 @@ JS_DETECT_COLLECTION_RISK = """
         '.geetest_panel, .captcha, [class*="captcha"], [id*="captcha"], iframe[src*="captcha"], iframe[src*="verify"]'
     );
     if (captcha) return JSON.stringify({risk: 'captcha', evidence: 'captcha_element'});
-    if (/captcha|security-check|\\/verify/i.test(url)) return JSON.stringify({risk: 'captcha', evidence: 'captcha_url'});
+    // Search terms may legitimately contain captcha/verify words (query=captcha),
+    // and filters may contain 403 or other error words. Only explicit error
+    // paths and status parameters indicate a captcha or blocked URL.
+    let pageUrl = null;
+    try { pageUrl = new URL(url); } catch (e) { pageUrl = null; }
+    const captchaPath = pageUrl
+        && /(?:^|\\/)(?:captcha|security-check|verify)(?:[-._\\/]|$)/i.test(pageUrl.pathname);
+    const captchaStatus = pageUrl && Array.from(pageUrl.searchParams).some(([key, value]) =>
+        /^(?:code|status|error|error_code|status_code)$/i.test(key)
+        && /^(?:captcha|security-check|verify)$/i.test(value)
+    );
+    if (captchaPath || captchaStatus) {
+        return JSON.stringify({risk: 'captcha', evidence: 'captcha_url'});
+    }
     if (/\\/web\\/user\\/(?:login|\\?ka=header-login)/i.test(url)) return JSON.stringify({risk: 'login_required', evidence: 'login_url'});
-    // Search filters may legitimately contain 403 or other error words.
-    // Only explicit error paths and status parameters indicate a blocked URL.
-    const pageUrl = new URL(url);
-    const blockedPath = /(?:^|\\/)(?:403|forbidden|access-denied)(?:\\/|$)/i.test(pageUrl.pathname);
-    const blockedStatus = Array.from(pageUrl.searchParams).some(([key, value]) =>
+    const blockedPath = pageUrl
+        && /(?:^|\\/)(?:403|forbidden|access-denied)(?:\\/|$)/i.test(pageUrl.pathname);
+    const blockedStatus = pageUrl && Array.from(pageUrl.searchParams).some(([key, value]) =>
         /^(?:code|status|error|error_code|status_code)$/i.test(key)
         && /^(?:403|forbidden|access-denied)$/i.test(value)
     );
