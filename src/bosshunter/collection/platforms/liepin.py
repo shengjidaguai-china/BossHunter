@@ -64,27 +64,28 @@ WAVE_MEDIUM_PROB = 0.85
 
 # Liepin city codes: municipalities use 3 digits, other cities 6 digits. Only codes
 # verified live are bundled; unknown cities are rejected instead of guessing.
+# Fallback codes below must match data/liepin_cities.json exactly.
 CITY_SNAPSHOT_PATH = Path(__file__).resolve().parents[2] / "data" / "liepin_cities.json"
 
 CITY_SNAPSHOT_FALLBACK = (
     {"name": "北京", "code": "010"},
     {"name": "上海", "code": "020"},
-    {"name": "广州", "code": "050"},
-    {"name": "深圳", "code": "060"},
-    {"name": "杭州", "code": "070"},
-    {"name": "成都", "code": "080"},
-    {"name": "南京", "code": "090"},
-    {"name": "苏州", "code": "100"},
-    {"name": "武汉", "code": "110"},
-    {"name": "天津", "code": "130"},
-    {"name": "西安", "code": "270"},
+    {"name": "广州", "code": "050020"},
+    {"name": "深圳", "code": "050090"},
+    {"name": "杭州", "code": "070020"},
+    {"name": "成都", "code": "280020"},
+    {"name": "南京", "code": "060020"},
+    {"name": "苏州", "code": "060080"},
+    {"name": "武汉", "code": "170020"},
+    {"name": "天津", "code": "030"},
+    {"name": "西安", "code": "270020"},
     {"name": "重庆", "code": "040"},
-    {"name": "长沙", "code": "190"},
-    {"name": "郑州", "code": "170"},
-    {"name": "青岛", "code": "200"},
-    {"name": "厦门", "code": "230"},
-    {"name": "合肥", "code": "250"},
-    {"name": "大连", "code": "210"},
+    {"name": "长沙", "code": "180020"},
+    {"name": "郑州", "code": "150020"},
+    {"name": "青岛", "code": "250070"},
+    {"name": "厦门", "code": "090040"},
+    {"name": "合肥", "code": "080020"},
+    {"name": "大连", "code": "210040"},
 )
 
 
@@ -128,7 +129,7 @@ def load_liepin_city_snapshot() -> dict[str, Any]:
         "schema": "bosshunter.liepin_cities.v1",
         "source": str(payload.get("source") or "verified_snapshot") if isinstance(payload, dict) else "verified_snapshot",
         "fetched_at": payload.get("fetched_at") if isinstance(payload, dict) else None,
-        "note": payload.get("note", "猎聘 3 位城市编码（dqs 参数）") if isinstance(payload, dict) else "猎聘 3 位城市编码（dqs 参数）",
+        "note": payload.get("note", "猎聘城市编码（dqs 参数）") if isinstance(payload, dict) else "猎聘城市编码（dqs 参数）",
         "cities": cities,
     }
 
