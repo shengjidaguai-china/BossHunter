@@ -21,9 +21,17 @@ _PUA_MAX = 0xF8FF
 _ASCII_DIGITS = "0123456789"
 
 # BOSS lists obfuscated glyphs inside the private use area block.
-_RANGE_CODE = re.compile(r"[Uu]\+([0-9A-Fa-f]{4})")
+# One unicode-range token: a single codepoint (U+E031), an interval
+# (U+E031-E03A, also written U+E031-U+E03A), or a wildcard (U+E03?). The
+# trailing lookahead keeps an over-long token such as U+00E0312 from being
+# truncated into a PUA codepoint it does not name.
+_RANGE_TOKEN = re.compile(
+	r"[Uu]\+([0-9A-Fa-f?]{1,6})(?:\s*-\s*(?:[Uu]\+)?([0-9A-Fa-f]{1,6}))?(?![0-9A-Fa-f?])"
+)
+_UNICODE_RANGE_DECL = re.compile(r"unicode-range\s*:([^;}]+)", re.IGNORECASE)
 _FONT_URL = re.compile(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)")
 _STYLESHEET_URL = re.compile(r"^https?://")
+_MAX_CODEPOINT = 0x10FFFF
 
 JS_COLLECT_FONT_SOURCES = """
 (() => {
@@ -46,34 +54,94 @@ JS_COLLECT_FONT_SOURCES = """
 """
 
 
+def _range_interval(start_text: str, end_text: str) -> tuple[int, int] | None:
+	"""The codepoint interval one unicode-range token names, or None if invalid."""
+	if "?" in start_text:
+		# Wildcards replace trailing digits only and take no interval end.
+		if end_text or not re.fullmatch(r"[0-9A-Fa-f]*\?+", start_text):
+			return None
+		low = int(start_text.replace("?", "0"), 16)
+		high = min(int(start_text.replace("?", "F"), 16), _MAX_CODEPOINT)
+	else:
+		low = int(start_text, 16)
+		high = int(end_text, 16) if end_text else low
+	if low > _MAX_CODEPOINT or high > _MAX_CODEPOINT or high < low:
+		return None
+	return low, high
+
+
+def _private_use_coverage(range_text: str) -> int:
+	"""2 for a range inside the PUA block, 1 for a wider range spanning it, else 0.
+
+	Checking only whether an endpoint lands in the block misses intervals
+	that cover it from outside (U+0000-FFFF), wildcards (U+E03?) and the
+	U+0-10FFFF a browser reports for a face with no declared range; each
+	miss leaves decoding on the stale static digit table. The wider forms
+	rank below an explicit PUA range so they cannot crowd it out of the
+	caller's download cap.
+	"""
+	coverage = 0
+	for start_text, end_text in _RANGE_TOKEN.findall(range_text or ""):
+		interval = _range_interval(start_text, end_text)
+		if interval is None:
+			continue
+		low, high = interval
+		if high < _PUA_MIN or low > _PUA_MAX:
+			continue
+		if _PUA_MIN <= low and high <= _PUA_MAX:
+			return 2
+		coverage = 1
+	return coverage
+
+
 def _covers_private_use(range_text: str) -> bool:
-	for hex_code in _RANGE_CODE.findall(range_text or ""):
-		if _PUA_MIN <= int(hex_code, 16) <= _PUA_MAX:
-			return True
-	return False
+	return _private_use_coverage(range_text) > 0
+
+
+def _ranked_font_urls(candidates: list[tuple[int, str]]) -> list[str]:
+	"""Deduplicated URLs, explicit-PUA ranges before merely spanning ones."""
+	best: dict[str, int] = {}
+	for coverage, url in candidates:
+		if coverage > best.get(url, 0):
+			best[url] = coverage
+	return [url for rank in (2, 1) for url, coverage in best.items() if coverage == rank]
 
 
 def _face_font_urls(faces: Any) -> list[str]:
-	urls: list[str] = []
+	candidates: list[tuple[int, str]] = []
 	for face in faces if isinstance(faces, list) else []:
-		if not isinstance(face, dict) or not _covers_private_use(str(face.get("range") or "")):
+		if not isinstance(face, dict):
+			continue
+		coverage = _private_use_coverage(str(face.get("range") or ""))
+		if not coverage:
 			continue
 		match = _FONT_URL.search(str(face.get("src") or ""))
-		if match and match.group(1) not in urls:
-			urls.append(match.group(1))
-	return urls
+		if match:
+			candidates.append((coverage, match.group(1)))
+	return _ranked_font_urls(candidates)
 
 
 def parse_font_face_urls(css: str) -> list[str]:
-	"""Font URLs from @font-face rules whose unicode-range covers the PUA block."""
-	urls: list[str] = []
+	"""Font URLs from @font-face rules whose unicode-range covers the PUA block.
+
+	A rule with no unicode-range declaration defaults to U+0-10FFFF, so it
+	covers the block too, but ranks below rules that target it explicitly.
+	Only the declaration value counts: a PUA-looking string elsewhere in the
+	rule (say, in the font URL) does not widen a latin-only range.
+	"""
+	candidates: list[tuple[int, str]] = []
 	for block in re.findall(r"@font-face\s*\{[^}]*\}", css or ""):
-		if not _covers_private_use(block):
+		declarations = _UNICODE_RANGE_DECL.findall(block)
+		if declarations:
+			coverage = max(_private_use_coverage(value) for value in declarations)
+		else:
+			coverage = 1
+		if not coverage:
 			continue
 		match = _FONT_URL.search(block)
-		if match and match.group(1) not in urls:
-			urls.append(match.group(1))
-	return urls
+		if match:
+			candidates.append((coverage, match.group(1)))
+	return _ranked_font_urls(candidates)
 
 
 def collect_font_sources(evaluate_result: Any) -> tuple[list[str], list[str]]:
