@@ -184,7 +184,9 @@ def _build_daily_panel(daily: list[dict]) -> Panel:
     lines = []
     for day in sorted(day_counts.keys(), reverse=True)[:7]:
         actions = day_counts[day]
-        sent = actions.get("sent", 0)
+        # External-platform jobs marked sent record "manual_sent" instead of
+        # "sent"; the funnel and web trend already count both as sends.
+        sent = actions.get("sent", 0) + actions.get("manual_sent", 0)
         total_actions = sum(actions.values())
         bar = "■" * min(total_actions, 20)
         lines.append(f"{day[5:]} {bar} ({total_actions}条, 发送{sent})")
