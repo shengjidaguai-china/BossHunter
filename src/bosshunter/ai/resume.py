@@ -608,9 +608,11 @@ def _resume_max_chars_from_config(config: dict, max_pages: int) -> int:
 
 
 def _positive_int(value: object, default: int) -> int:
+    if isinstance(value, bool):
+        return default
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return number if number > 0 else default
 
@@ -642,7 +644,7 @@ def _call_claude(prompt: str, config: dict) -> str | None:
     _last_resume_api_error = ""
     try:
         ai_cfg = config.get("ai", {}) if isinstance(config, dict) else {}
-        max_tokens = int(ai_cfg.get("resume_max_tokens") or 8000)
+        max_tokens = _positive_int(ai_cfg.get("resume_max_tokens"), 8000)
         return run_cancellable(
             lambda: call_anthropic_text(prompt, config, max_tokens),
             config,
@@ -715,10 +717,18 @@ def _resume_html(markdown_text: str, *, image_mode: bool = False) -> str:
         f'<main data-resume-sheet>{html_body}<span data-resume-end aria-hidden="true"></span></main>'
         if image_mode else html_body
     )
+    # This HTML is opened as file:// in the user's logged-in Chrome for
+    # PDF/PNG rendering. The CSP blocks every subresource load except
+    # data: images, so a Markdown image pointing at a tracker or an
+    # intranet address is never fetched. The template needs no network:
+    # styles are the inline <style> below ('unsafe-inline') and fonts are
+    # local system families, so rendering is unchanged. CDP evaluation
+    # used for pagination is not page script and is unaffected.
     return f"""<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 <style>
     {page_rule}
     * {{ box-sizing: border-box; }}
@@ -866,12 +876,16 @@ def _render_pdf(markdown_text: str, output_path: Path) -> bool:
     If Chrome is unavailable, keep the UTF-8 Markdown instead of producing a
     PDF with missing CJK glyphs through a font-less fallback renderer.
     """
-    full_html = _resume_html(markdown_text)
-
-    # Strategy 1: Use Chrome CDP to print PDF (preferred, no extra deps)
-    if _render_pdf_via_cdp(full_html, output_path):
-        return True
-    return False
+    try:
+        full_html = _resume_html(markdown_text)
+        # Strategy 1: Use Chrome CDP to print PDF (preferred, no extra deps)
+        return _render_pdf_via_cdp(full_html, output_path)
+    except Exception:
+        # _save_resume_artifacts already wrote the Markdown and degrades to
+        # it when this returns False. Letting an HTML/temp-file failure
+        # escape instead aborted the save after the .md was overwritten but
+        # before the DB update, leaving DB paths pointing at stale files.
+        return False
 
 
 def _png_dimensions(path: Path) -> tuple[int, int] | None:
@@ -887,7 +901,12 @@ def _png_dimensions(path: Path) -> tuple[int, int] | None:
 
 def _render_png(markdown_text: str, output_path: Path) -> bool:
     """Render an A4 PNG from the same editable Markdown source."""
-    return _render_png_via_cdp(_resume_html(markdown_text, image_mode=True), output_path)
+    try:
+        return _render_png_via_cdp(_resume_html(markdown_text, image_mode=True), output_path)
+    except Exception:
+        # Same contract as _render_pdf: False means render_error in the DB,
+        # not an aborted save with the Markdown already overwritten.
+        return False
 
 
 def _render_png_via_cdp(html_content: str, output_path: Path) -> bool:
