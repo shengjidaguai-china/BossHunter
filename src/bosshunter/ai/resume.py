@@ -3,6 +3,7 @@
 import json
 import math
 import re
+import unicodedata
 from collections import Counter
 from difflib import SequenceMatcher
 from html import unescape
@@ -514,6 +515,28 @@ def _strip_completion_marker(markdown_text: str) -> tuple[str | None, str | None
     return f"{body}\n", marker_issue
 
 
+def _normalize_role_keyword_text(text: str) -> str:
+    """Fold full-width/case variants so ＡＩ, ai and AI match alike."""
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
+def _role_keyword_present(normalized_text: str, token: str) -> bool:
+    """Match a role keyword in already-normalized text.
+
+    Pure ASCII tokens (AI, PR, AIGC) must not be flanked by ASCII letters
+    or digits, so PRODUCT/MAINTENANCE do not count as PR/AI roles while
+    AI产品经理 and PR经理 still match. Chinese tokens keep substring
+    matching, as before.
+    """
+    normalized_token = _normalize_role_keyword_text(token)
+    if normalized_token.isascii() and normalized_token.isalnum():
+        return re.search(
+            rf"(?<![a-z0-9]){re.escape(normalized_token)}(?![a-z0-9])",
+            normalized_text,
+        ) is not None
+    return normalized_token in normalized_text
+
+
 def _find_resume_quality_issues(
     markdown_text: str,
     base_resume: str,
@@ -546,10 +569,13 @@ def _find_resume_quality_issues(
         issues.append("生成结果与原始简历几乎一致，定制化不足")
 
     if job:
-        job_text = " ".join(str(job.get(key) or "") for key in ("title", "company", "company_industry", "jd"))
+        job_text = _normalize_role_keyword_text(
+            " ".join(str(job.get(key) or "") for key in ("title", "company", "company_industry", "jd"))
+        )
+        resume_text = _normalize_role_keyword_text(markdown_text)
         for group in ROLE_KEYWORD_GROUPS:
-            if any(token in job_text for token in group["triggers"]):
-                if not any(token in markdown_text for token in group["required"]):
+            if any(_role_keyword_present(job_text, token) for token in group["triggers"]):
+                if not any(_role_keyword_present(resume_text, token) for token in group["required"]):
                     issues.append(f"未体现岗位关键词方向：{group['name']}")
 
     return issues
