@@ -707,6 +707,23 @@ class FetchPageTests(TestCase):
         self.assertEqual(result["signal"], "ok")
 
 
+class Job51HostTabHostnameTests(TestCase):
+    def test_lookalike_tabs_are_not_reused_as_fetch_host(self):
+        from bosshunter.collection.platforms.job51 import _is_51job_host_tab
+
+        self.assertTrue(_is_51job_host_tab("https://we.51job.com/pc/search"))
+        for url in (
+            "https://we.51job.com.evil.example/pc/search",
+            "https://evil.example/?next=we.51job.com",
+            "https://notwe.51job.com.evil.example/",
+            "http://we.51job.com/pc/search",
+            "https://[::1",
+            "about:blank",
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(_is_51job_host_tab(url))
+
+
 class EnsureHostTabTests(TestCase):
     """_ensure_host_tab — 宿主页管理。"""
 
@@ -1105,18 +1122,30 @@ class Job51ResumeTTLAndStitchGapTests(TestCase):
         self.assertIn(2, fetched_pages)
 
 
-class Job51HostTabHostnameTests(TestCase):
-    def test_lookalike_tabs_are_not_reused_as_fetch_host(self):
-        from bosshunter.collection.platforms.job51 import _is_51job_host_tab
+class MalformedItemTests(TestCase):
+    def test_non_dict_item_returns_none(self):
+        for item in (None, "x", 123, ["jobId"]):
+            self.assertIsNone(Job51Collector._item_to_candidate(item, "上海", "020000", "AI"))
 
-        self.assertTrue(_is_51job_host_tab("https://we.51job.com/pc/search"))
-        for url in (
-            "https://we.51job.com.evil.example/pc/search",
-            "https://evil.example/?next=we.51job.com",
-            "https://notwe.51job.com.evil.example/",
-            "http://we.51job.com/pc/search",
-            "https://[::1",
-            "about:blank",
-        ):
-            with self.subTest(url=url):
-                self.assertFalse(_is_51job_host_tab(url))
+    def test_non_string_fields_do_not_crash(self):
+        item = {
+            "jobId": "1", "jobName": 123, "fullCompanyName": ["x"],
+            "jobDescribe": {"text": "jd"}, "provideSalaryString": 15000,
+        }
+        self.assertIsNone(Job51Collector._item_to_candidate(item, "上海", "020000", "AI"))
+
+    def test_non_string_optional_fields_degrade_to_empty(self):
+        item = {
+            "jobId": "1", "jobName": "工程师", "fullCompanyName": ["x"],
+            "companyName": "示例公司", "jobDescribe": {"text": "jd"},
+            "provideSalaryString": 15000, "workYearString": 3,
+            "degreeString": None, "jobHref": 42, "hrName": ["hr"],
+        }
+        candidate = Job51Collector._item_to_candidate(item, "上海", "020000", "AI")
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate.title, "工程师")
+        self.assertEqual(candidate.company, "示例公司")
+        self.assertEqual(candidate.jd, "")
+        self.assertEqual(candidate.salary, "")
+        self.assertEqual(candidate.url, "")
+        self.assertEqual(candidate.hr_name, "")

@@ -999,6 +999,24 @@ class ZhilianItemToCandidateTests(TestCase):
         self.assertIsNone(ZhilianCollector._item_to_candidate(None, "北京", "530", "AI"))
 
 
+class ZhilianHostTabHostnameTests(TestCase):
+    def test_lookalike_tabs_are_not_reused_as_fetch_host(self):
+        from bosshunter.collection.platforms.zhilian import _is_zhilian_host_tab
+
+        self.assertTrue(_is_zhilian_host_tab("https://www.zhaopin.com/sou/jl530/"))
+        self.assertTrue(_is_zhilian_host_tab("https://zhaopin.com/"))
+        for url in (
+            "https://evilzhaopin.com/sou/",
+            "https://zhaopin.com.evil.example/sou/",
+            "https://evil.example/?next=zhaopin.com",
+            "http://www.zhaopin.com/sou/",
+            "https://[::1",
+            "about:blank",
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(_is_zhilian_host_tab(url))
+
+
 class ZhilianApiFetchEnabledTests(TestCase):
     """_api_fetch_enabled 配置开关测试。"""
 
@@ -1287,21 +1305,3 @@ class ZhilianSplitPaneAndTTLRegressionTests(TestCase):
                 mark_done.assert_not_called()
             finally:
                 conn.close()
-
-
-class ZhilianHostTabHostnameTests(TestCase):
-    def test_lookalike_tabs_are_not_reused_as_fetch_host(self):
-        from bosshunter.collection.platforms.zhilian import _is_zhilian_host_tab
-
-        self.assertTrue(_is_zhilian_host_tab("https://www.zhaopin.com/sou/jl530/"))
-        self.assertTrue(_is_zhilian_host_tab("https://zhaopin.com/"))
-        for url in (
-            "https://evilzhaopin.com/sou/",
-            "https://zhaopin.com.evil.example/sou/",
-            "https://evil.example/?next=zhaopin.com",
-            "http://www.zhaopin.com/sou/",
-            "https://[::1",
-            "about:blank",
-        ):
-            with self.subTest(url=url):
-                self.assertFalse(_is_zhilian_host_tab(url))
