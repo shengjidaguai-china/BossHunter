@@ -296,5 +296,25 @@ class CityMatchClauseTests(unittest.TestCase):
         self.assertEqual(self._query_cities(stored, ["a\\b"]), ["a\\b·测试区"])
 
 
+class MalformedRuleConfigTests(unittest.TestCase):
+    """Hand-edited YAML can produce scalar/null/non-string rule values."""
+
+    def test_scalar_string_is_one_rule_not_characters(self):
+        self.assertIsNone(matching_deal_breaker("海外岗位", "外包"))
+        self.assertEqual(matching_deal_breaker("外包岗位", "外包"), "外包")
+        self.assertIsNone(matching_blocked_company("某公司", "某外包公司"))
+        self.assertEqual(matching_blocked_company("某外包公司", "某外包公司"), "某外包公司")
+
+    def test_null_rules_mean_no_rules(self):
+        self.assertIsNone(matching_deal_breaker("需要996", None))
+        self.assertIsNone(matching_blocked_company("某公司", None))
+
+    def test_non_string_items_do_not_crash(self):
+        # YAML `deal_breakers: [996]` parses the item as int.
+        self.assertEqual(matching_deal_breaker("需要996加班", [996]), "996")
+        self.assertIsNone(matching_deal_breaker("正常工作制", [996, None, ["外包"], {"k": "v"}]))
+        self.assertIsNone(matching_blocked_company("正常公司", [None, ["某公司"]]))
+
+
 if __name__ == "__main__":
     unittest.main()
