@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import unicodedata
 from pathlib import Path
 
 
 def upload_keeps_original_pdf(raw_filename: str) -> bool:
-	"""Return True when the uploaded file should keep a companion PDF. Pure."""
-	return Path(str(raw_filename)).suffix.lower() == ".pdf"
+	"""Return True when the uploaded file should keep a companion PDF. Pure.
+
+	Mirror the filename normalization in ``safe_resume_filename`` (basename,
+	control-character removal, trailing dot/space stripping) so a PDF upload
+	that sanitization accepts -- e.g. ``resume.pdf.`` or ``resume.pdf `` --
+	also keeps its companion original instead of silently dropping it.
+	"""
+	name = unicodedata.normalize("NFC", str(raw_filename))
+	name = name.replace("\\", "/").rsplit("/", 1)[-1]
+	name = "".join(char for char in name if char >= " " and char != "\x7f")
+	name = name.strip().strip(".")
+	return Path(name).suffix.lower() == ".pdf"
 
 
 def companion_pdf_path(markdown_path: Path) -> Path:
