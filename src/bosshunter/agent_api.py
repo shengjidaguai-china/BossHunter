@@ -275,13 +275,19 @@ def _validated_optional_text(field: str, value: Any) -> str:
 
 def _validated_number(field: str, value: Any, minimum: int, maximum: int) -> int:
     if isinstance(value, bool):
-        raise AgentRequestError(f"{field} 必须是数字")
+        raise AgentRequestError(f"{field} 必须是整数")
     if isinstance(value, float) and not math.isfinite(value):
         raise AgentRequestError(f"{field} 必须是数字")
-    try:
+    # Only accept integers (and integral floats such as JSON 71.0). int()
+    # truncation would silently turn salary.max=0.9 into 0 (no upper bound)
+    # and let fractional values slip past the range check; numeric strings
+    # are outside the structured agent contract.
+    if isinstance(value, int):
+        result = value
+    elif isinstance(value, float) and value.is_integer():
         result = int(value)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise AgentRequestError(f"{field} 必须是数字") from exc
+    else:
+        raise AgentRequestError(f"{field} 必须是整数")
     if not minimum <= result <= maximum:
         raise AgentRequestError(f"{field} 必须在 {minimum}-{maximum} 之间")
     return result
