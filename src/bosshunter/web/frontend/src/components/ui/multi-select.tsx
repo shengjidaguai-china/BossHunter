@@ -18,7 +18,8 @@ interface MultiSelectProps {
 export function MultiSelect({ value, options, placeholder, onChange, className, compact = false }: MultiSelectProps) {
   const detailsRef = useRef<HTMLDetailsElement>(null)
   const triggerRef = useRef<HTMLElement>(null)
-  const selectedLabels = options.filter(option => value.includes(option.value)).map(option => option.label)
+  const labelByValue = new Map(options.map(option => [option.value, option.label]))
+  const selectedLabels = value.map(item => labelByValue.get(item) ?? item)
   const summary = selectedLabels.length === 0
     ? placeholder
     : selectedLabels.join('、')
@@ -26,8 +27,9 @@ export function MultiSelect({ value, options, placeholder, onChange, className, 
 
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !detailsRef.current?.open) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !detailsRef.current?.open) return
       event.preventDefault()
+      event.stopPropagation()
       detailsRef.current.open = false
       triggerRef.current?.focus()
     }
@@ -36,11 +38,18 @@ export function MultiSelect({ value, options, placeholder, onChange, className, 
         detailsRef.current.open = false
       }
     }
+    const closeOnOutsideFocus = (event: FocusEvent) => {
+      if (detailsRef.current?.open && event.target instanceof Node && !detailsRef.current.contains(event.target)) {
+        detailsRef.current.open = false
+      }
+    }
     document.addEventListener('keydown', closeOnEscape)
     document.addEventListener('pointerdown', closeOnOutsideClick)
+    document.addEventListener('focusin', closeOnOutsideFocus)
     return () => {
       document.removeEventListener('keydown', closeOnEscape)
       document.removeEventListener('pointerdown', closeOnOutsideClick)
+      document.removeEventListener('focusin', closeOnOutsideFocus)
     }
   }, [])
 
@@ -63,12 +72,16 @@ export function MultiSelect({ value, options, placeholder, onChange, className, 
             <input
               type="checkbox"
               checked={allSelected}
-              onChange={() => onChange(allSelected ? [] : options.map(option => option.value))}
+              disabled={options.length === 0}
+              onChange={() => {
+                if (options.length === 0) return
+                onChange(allSelected ? [] : options.map(option => option.value))
+              }}
               className="h-3.5 w-3.5 accent-primary"
             />
             <span>全选</span>
           </label>
-          {selectedLabels.length > 0 && (
+          {value.length > 0 && (
             <button type="button" className="ml-auto font-normal text-muted hover:text-primary" onClick={() => onChange([])}>清空</button>
           )}
         </div>

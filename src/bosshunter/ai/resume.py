@@ -715,10 +715,18 @@ def _resume_html(markdown_text: str, *, image_mode: bool = False) -> str:
         f'<main data-resume-sheet>{html_body}<span data-resume-end aria-hidden="true"></span></main>'
         if image_mode else html_body
     )
+    # This HTML is opened as file:// in the user's logged-in Chrome for
+    # PDF/PNG rendering. The CSP blocks every subresource load except
+    # data: images, so a Markdown image pointing at a tracker or an
+    # intranet address is never fetched. The template needs no network:
+    # styles are the inline <style> below ('unsafe-inline') and fonts are
+    # local system families, so rendering is unchanged. CDP evaluation
+    # used for pagination is not page script and is unaffected.
     return f"""<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 <style>
     {page_rule}
     * {{ box-sizing: border-box; }}

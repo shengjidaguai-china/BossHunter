@@ -26,9 +26,10 @@ export function CityMultiSelect({
   tourTarget?: string
 }) {
   const [query, setQuery] = useState('')
-  const visible = useMemo(() => {
+  const { visible, total } = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    return options.filter(city => !needle || city.name.toLowerCase().includes(needle) || city.code.includes(needle)).slice(0, 80)
+    const matched = options.filter(city => !needle || city.name.toLowerCase().includes(needle) || city.code.includes(needle))
+    return { visible: matched.slice(0, 80), total: matched.length }
   }, [options, query])
   const toggle = (name: string) => onChange(value.includes(name) ? value.filter(item => item !== name) : [...value, name])
   return (
@@ -43,6 +44,7 @@ export function CityMultiSelect({
           return <button key={city.code} type="button" onClick={() => toggle(city.name)} className={`rounded-lg border px-2 py-1 text-xs transition-colors ${selected ? 'border-primary/50 bg-primary/20 text-primary' : 'border-card-border bg-card text-muted hover:border-primary/40 hover:text-foreground'}`}>{city.name} · {city.code}</button>
         })}
         {!visible.length && <span className="p-2 text-xs text-muted">没有匹配的城市。</span>}
+        {total > visible.length && <span className="w-full px-2 pt-1 text-xs text-muted">仅显示前 {visible.length} / {total} 个匹配城市，请输入关键词缩小范围。</span>}
       </div>
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
         <span>已选 {value.length} 个</span>

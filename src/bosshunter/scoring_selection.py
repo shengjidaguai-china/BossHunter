@@ -20,12 +20,15 @@ def validate_options(
 	scope = str(scope or "pending").strip().lower()
 	if scope not in SCORE_SCOPES:
 		raise ValueError("评分范围无效")
+	if not isinstance(force_rescore, bool):
+		# bool("false") is True: a malformed confirmation must not rescore.
+		raise ValueError("force_rescore 必须是布尔值")
 	if limit is not None:
-		if isinstance(limit, bool):
+		if isinstance(limit, bool) or (isinstance(limit, float) and not limit.is_integer()):
 			raise ValueError("评分数量必须是正整数或全部")
 		try:
 			limit = int(limit)
-		except (TypeError, ValueError) as exc:
+		except (TypeError, ValueError, OverflowError) as exc:
 			raise ValueError("评分数量必须是正整数或全部") from exc
 		if limit <= 0 or limit > 10000:
 			raise ValueError("评分数量必须在 1 到 10000 之间")
@@ -40,13 +43,17 @@ def validate_options(
 			ids.append(job_id)
 	if scope == "selected" and not ids:
 		raise ValueError("岗位池已选评分必须提供岗位 ID")
+	if scope != "selected" and ids:
+		# Silently ignoring job_ids here would score the whole scope when the
+		# caller asked for specific jobs; fail loudly instead.
+		raise ValueError("只有岗位池已选评分（scope=selected）可以指定岗位 ID")
 	if scope == "all_scored" and not force_rescore:
 		raise ValueError("重新评分已有结果需要明确确认 force_rescore=true")
 	return {
 		"scope": scope,
 		"limit": limit,
 		"job_ids": ids,
-		"force_rescore": bool(force_rescore),
+		"force_rescore": force_rescore,
 	}
 
 
@@ -123,7 +130,7 @@ def preview_scoring(
 		skipped = max(int(row["cnt"] or 0) - len(selected), 0)
 	try:
 		attempts = max(1, min(int(max_attempts_per_job or 2), 3))
-	except (TypeError, ValueError):
+	except (TypeError, ValueError, OverflowError):
 		attempts = 2
 	return {
 		"scope": options["scope"],

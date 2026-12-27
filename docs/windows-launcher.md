@@ -7,6 +7,8 @@ BossHunter includes optional PowerShell helpers for Windows users who want a des
 Install BossHunter first:
 
 ```powershell
+npm.cmd --prefix src/bosshunter/web/frontend ci
+npm.cmd --prefix src/bosshunter/web/frontend run build
 pip install -e .
 ```
 
@@ -16,7 +18,7 @@ From the repository root, run:
 powershell -ExecutionPolicy Bypass -File .\scripts\windows\install_desktop_shortcut.ps1
 ```
 
-This creates a `BossHunter.lnk` shortcut on the current user's desktop. The shortcut uses repository-relative paths and does not store API keys, passwords, or recruitment-platform credentials.
+This creates a `BossHunter.lnk` shortcut on the current user's desktop. The shortcut writes absolute paths to this repository checkout (re-run the installer if you move the repository) and does not store API keys, passwords, or recruitment-platform credentials.
 
 During normal use, the shortcut keeps the PowerShell launcher and local web process hidden in the background, so no terminal window needs to remain open. Running the launcher script directly still shows diagnostics.
 
