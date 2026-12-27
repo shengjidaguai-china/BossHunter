@@ -12,10 +12,11 @@ import sqlite3
 from typing import Any, Iterable
 
 from bosshunter.cities import get_city_code
-from bosshunter.job_filters import city_match_clause, job_keyword_match_clause, matches_hr_activity, parse_monthly_salary_k, validate_hr_activity_filter
+from bosshunter.job_filters import _escape_like, city_match_clause, job_keyword_match_clause, matches_hr_activity, parse_monthly_salary_k, validate_hr_activity_filter
 
 
 MAX_EXPORT_JOB_IDS = 1000
+MAX_EXPORT_FILTER_VALUES = 1000
 
 
 EXPORT_COLUMNS = [
@@ -95,10 +96,24 @@ def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = No
 		conditions.append(keyword_clause)
 		params.extend(keyword_params)
 	def values(name: str) -> list[str]:
+		# Filter lists become SQL placeholders / LIKE clauses, so bound and
+		# deduplicate them instead of building an unbounded query from the
+		# request body. Non-string items are rejected rather than silently
+		# stringified (a dict item used to become its repr as a filter).
 		value = filters.get(name)
-		if isinstance(value, list):
-			return [str(item).strip() for item in value if str(item).strip()]
-		return [str(value).strip()] if str(value or "").strip() else []
+		if value is None or value == "":
+			return []
+		items = value if isinstance(value, list) else [value]
+		seen: dict[str, None] = {}
+		for item in items:
+			if not isinstance(item, str):
+				raise ValueError(f"{name} 筛选值必须是字符串")
+			cleaned = item.strip()
+			if cleaned:
+				seen.setdefault(cleaned, None)
+				if len(seen) > MAX_EXPORT_FILTER_VALUES:
+					raise ValueError(f"{name} 筛选值一次最多 {MAX_EXPORT_FILTER_VALUES} 个")
+		return list(seen)
 
 	cities = values("city")
 	if cities:
@@ -132,8 +147,8 @@ def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = No
 			if value == "unknown":
 				education_conditions.append("COALESCE(TRIM(education), '') = ''")
 			else:
-				education_conditions.append("education LIKE ?")
-				params.append(f"%{value}%")
+				education_conditions.append("education LIKE ? ESCAPE '\\'")
+				params.append(f"%{_escape_like(value)}%")
 		conditions.append(f"({' OR '.join(education_conditions)})")
 	minimum_score = filters.get("min_score")
 	if minimum_score not in (None, ""):
