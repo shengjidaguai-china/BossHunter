@@ -9,6 +9,7 @@ import random
 import re
 import socket
 import time
+import unicodedata
 from ipaddress import IPv6Address, IPv6Network, ip_address
 from dataclasses import dataclass, replace
 from typing import Any, Callable
@@ -273,6 +274,22 @@ def _filter_values(value: Any) -> list[str]:
     return result
 
 
+# Range separators people actually type/copy for labels like "100-499人":
+# en/em dashes, tildes, minus signs and 至/到 between digits. Without folding
+# these (plus full-width digits and stray spaces from a Chinese IME) to the
+# documented label, the filter was silently dropped and the search ran
+# unfiltered.
+_FILTER_RANGE_SEPARATOR = re.compile(r"[‐‑‒–—―−~～]|(?<=[0-9])[至到](?=[0-9])")
+_FILTER_INVISIBLE = re.compile(r"[\u200b-\u200f\ufeff]")
+
+
+def _canonical_filter_label(value: str) -> str:
+    folded = unicodedata.normalize("NFKC", value)
+    folded = _FILTER_INVISIBLE.sub("", folded)
+    folded = _FILTER_RANGE_SEPARATOR.sub("-", folded)
+    return re.sub(r"\s+", "", folded).casefold()
+
+
 def normalize_boss_search_filters(filters: Any) -> dict[str, list[str]]:
     """Keep only documented BOSS filter labels and numeric industry codes."""
     if not isinstance(filters, dict):
@@ -281,9 +298,25 @@ def normalize_boss_search_filters(filters: Any) -> dict[str, list[str]]:
     for key in BOSS_FILTER_PARAMS:
         values = _filter_values(filters.get(key))
         if key == "industry":
-            values = [value for value in values if re.fullmatch(r"\d{1,12}", value)]
+            # NFKC turns full-width digits into the real ASCII code; the
+            # [0-9] class then rejects other Unicode digits that \d would
+            # have passed through to be percent-encoded as garbage codes.
+            values = [
+                code for code in (unicodedata.normalize("NFKC", value) for value in values)
+                if re.fullmatch(r"[0-9]{1,12}", code)
+            ]
         else:
-            values = [value for value in values if value in BOSS_FILTER_OPTIONS[key]]
+            lookup = {
+                _canonical_filter_label(label): label
+                for label in BOSS_FILTER_OPTIONS[key]
+            }
+            values = [
+                lookup[canonical]
+                for value in values
+                if (canonical := _canonical_filter_label(value)) in lookup
+            ]
+        # Variants of one label/code collapse to a single entry.
+        values = list(dict.fromkeys(values))
         if values:
             normalized[key] = values
     return normalized
