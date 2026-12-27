@@ -193,12 +193,12 @@ _NON_MONTHLY_UNIT_RE = re.compile(
 )
 _YEARLY_RE = re.compile(r"[/／]\s*(?:年|12\s*个月)|年薪")
 _K_RANGE_RE = re.compile(
-    r"(\d+(?:\.\d+)?)\s*[kK]?\s*[-~～—至]\s*(\d+(?:\.\d+)?)\s*[kK](?![A-Za-z0-9_])"
+    r"(\d+(?:\.\d+)?)\s*[kK]?\s*[-~～—–−至]\s*(\d+(?:\.\d+)?)\s*[kK](?![A-Za-z0-9_])"
 )
 _K_SINGLE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[kK](?![A-Za-z0-9_])")
 _CN_RANGE_RE = re.compile(
     r"(\d+(?:\.\d+)?)\s*(千|万|[wW](?![A-Za-z0-9_]))?\s*(元)?"
-    r"\s*[-~～—至]\s*"
+    r"\s*[-~～—–−至]\s*"
     r"(\d+(?:\.\d+)?)\s*(千|万|[wW](?![A-Za-z0-9_]))?\s*(元)?"
 )
 _CN_SINGLE_RE = re.compile(

@@ -242,6 +242,13 @@ class SalaryParseEdgeCaseTests(unittest.TestCase):
         self.assertEqual(parse_monthly_salary_k("年薪30万"), (25.0, 25.0))
         self.assertEqual(parse_monthly_salary_k("240-360K/年"), (20.0, 30.0))
 
+    def test_en_dash_and_minus_sign_range_separators(self):
+        # 排版/复制文本常用 en dash（–）或减号（−）作区间分隔，不能误解析为单值。
+        self.assertEqual(parse_monthly_salary_k("15–25K"), (15.0, 25.0))
+        self.assertEqual(parse_monthly_salary_k("15−25K"), (15.0, 25.0))
+        self.assertEqual(parse_monthly_salary_k("1.5–2.5万"), (15.0, 25.0))
+        self.assertEqual(parse_monthly_salary_k("8000–15000元"), (8.0, 15.0))
+
     def test_non_monthly_and_ambiguous_salary_formats_return_none(self):
         for value in (
             "1.5k/天",
