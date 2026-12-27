@@ -240,11 +240,19 @@ def get_city_code(
 	*,
 	cache_path: Path | str | None = None,
 ) -> str | None:
-	needle = str(name or "").strip()
+	# Platform labels qualify the city with its district (北京·朝阳区); only
+	# the city segment can be in the catalog, so resolve that segment.
+	needle = str(name or "").strip().split("·")[0].strip()
 	if not needle:
 		return None
 	city_map = get_city_map(base_dir, cache_path=cache_path)
-	return city_map.get(needle) or city_map.get(needle.removesuffix("市"))
+	# 市 is an alias in both directions: 北京市 means 北京, while a few
+	# catalog names keep the suffix (北屯市) and are typed without it.
+	return (
+		city_map.get(needle)
+		or city_map.get(needle.removesuffix("市"))
+		or city_map.get(f"{needle}市")
+	)
 
 
 def _response_json(response: Any) -> Any:
