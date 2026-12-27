@@ -21,6 +21,9 @@ from bosshunter.cancellation import OperationCancelled, stop_requested
 
 LOCAL_SERVICES = {"codex_cli": "codex", "claude_cli": "claude"}
 PROBE_REPLY = "BOSSHUNTER_AI_OK"
+# A final AI message is far smaller than this; cap the read so a malfunctioning
+# CLI cannot make BossHunter load an unbounded answer file into memory.
+_MAX_ANSWER_BYTES = 16 * 1024 * 1024
 
 # Only inherit what is needed to start the program and locate its own login.
 # Do not forward provider credentials, endpoint overrides, proxies, cloud SDK
@@ -71,7 +74,7 @@ def _process_error(stdout: str, stderr: str):
     terminal = [line for line in stderr.splitlines() if re.match(r"^error:", line, re.IGNORECASE)]
     detail = "\n".join(terminal) if terminal else stderr[-2000:]
     try:
-        payload = json.loads(stdout)
+        payload = json.loads(stdout.lstrip(" \t\r\n\ufeff"))
         if isinstance(payload, dict) and payload.get("is_error"):
             detail = str(payload.get("result") or detail)
     except ValueError:
@@ -181,6 +184,28 @@ def local_ai_authorized(config: dict) -> bool:
     return _authorized_launch(config) is not None
 
 
+def _read_answer(output: Path) -> str:
+    """Read Codex's answer file leniently, like the piped stdout decoding.
+
+    A BOM or stray invalid bytes (e.g. from a Windows console code page) must
+    not crash the call or poison downstream JSON parsing, and an oversized or
+    unreadable file degrades to a typed error instead of an unbounded read or
+    a raw OSError escaping past the AIRequestError handling upstream.
+    """
+    from bosshunter.ai.credentials import AIRequestError
+
+    try:
+        with output.open("rb") as source:
+            raw = source.read(_MAX_ANSWER_BYTES + 1)
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        raise AIRequestError("local_tool", "本机 AI 返回内容无法读取，请在终端检查工具后重试") from None
+    if len(raw) > _MAX_ANSWER_BYTES:
+        raise AIRequestError("local_tool", "本机 AI 返回内容过大，已放弃本次调用，请重试")
+    return raw.decode("utf-8-sig", errors="replace").strip()
+
+
 def _invoke(prompt: str, config: dict, launch: _Launch, timeout: float) -> str:
     from bosshunter.ai.credentials import AIRequestError
 
@@ -236,10 +261,10 @@ def _invoke(prompt: str, config: dict, launch: _Launch, timeout: float) -> str:
         if process.returncode:
             raise _process_error(stdout, stderr)
         if service == "codex_cli":
-            text = output.read_text(encoding="utf-8").strip() if output.is_file() else ""
+            text = _read_answer(output)
         else:
             try:
-                payload = json.loads(stdout)
+                payload = json.loads(stdout.lstrip(" \t\r\n\ufeff"))
             except ValueError:
                 payload = {}
             if isinstance(payload, dict) and payload.get("is_error"):
