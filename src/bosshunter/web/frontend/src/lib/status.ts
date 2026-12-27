@@ -36,6 +36,18 @@ export const ACTION_LABELS: Record<string, string> = {
   follow_up_sent: '已跟进',
   rejected: '拒绝',
   error: '错误',
+  // 招呼语与评分链路（greeter/scorer/db）
+  greeting_selected: '已选招呼语',
+  greeting_edited: '已编辑招呼语',
+  greeting_failed: '招呼语生成失败',
+  agent_evaluated: 'Agent 评估',
+  score_failed: '评分失败',
+  // 回收站（db.py 软删除/恢复）
+  soft_deleted: '移入回收站',
+  restored: '已恢复',
+  // 图片简历外发（web/server.py）
+  outreach_resume_edited: '已保存图片简历',
+  outreach_resume_reviewed: '已确认图片简历',
 }
 
 export function getStatusLabel(status: string | null | undefined): string {

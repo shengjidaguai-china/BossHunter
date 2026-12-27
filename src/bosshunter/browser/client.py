@@ -17,7 +17,8 @@ class RuntimeClient:
         self.base_url = get_runtime_url(config)
 
     def health(self) -> dict[str, Any] | None:
-        return self._get_json("/health", timeout=3)
+        data = self._get_json("/health", timeout=3)
+        return data if isinstance(data, dict) else None
 
     def targets(self) -> list[dict[str, Any]]:
         data = self._get_json("/targets", timeout=5)
