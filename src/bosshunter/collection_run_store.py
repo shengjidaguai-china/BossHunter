@@ -97,7 +97,8 @@ def update_collection_run(
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT collected_job_ids_json FROM collection_runs WHERE id = ?", (run_id,)).fetchone()
             if row:
-                existing = _decode(row[0], [])
+                decoded = _decode(row[0], [])
+                existing = decoded if isinstance(decoded, list) else []
                 index = assignments.index("collected_job_ids_json = ?") - 1
                 values[index] = _serialize(list(dict.fromkeys([*existing, *collected_job_ids])))
         conn.execute(
@@ -213,7 +214,9 @@ def append_run_job(conn: sqlite3.Connection, run_id: str, job_id: str) -> None:
     row = conn.execute("SELECT collected_job_ids_json FROM collection_runs WHERE id = ?", (run_id,)).fetchone()
     if not row:
         raise RuntimeError("Collection run disappeared")
-    ids = list(dict.fromkeys([*_decode(row[0], []), job_id]))
+    decoded = _decode(row[0], [])
+    existing = decoded if isinstance(decoded, list) else []
+    ids = list(dict.fromkeys([*existing, job_id]))
     conn.execute("UPDATE collection_runs SET collected_job_ids_json = ? WHERE id = ?", (_serialize(ids), run_id))
 
 

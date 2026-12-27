@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import random
 import re
+import socket
 import time
+from ipaddress import IPv6Address, IPv6Network, ip_address
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
@@ -81,6 +84,94 @@ _FONT_FETCH_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
     "Referer": "https://www.zhipin.com/",
 }
+# Stylesheet/font URLs come from page JS, so they are untrusted input: cap how
+# much a single fetch may pull into memory (real BOSS CSS/fonts are far below
+# these limits) and only fetch public https URLs (see _is_public_https_url).
+_FONT_CSS_MAX_BYTES = 1 * 1024 * 1024
+_FONT_MAX_BYTES = 4 * 1024 * 1024
+# inet_aton-style numeric hosts ("127.1", "2130706433", "0x7f000001",
+# "0177.0.0.1") resolve to IPs even though ip_address() rejects them.
+_NUMERIC_HOST = re.compile(r"(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:\.(?:0[xX][0-9a-fA-F]+|[0-9]+))*")
+
+
+def _is_public_https_url(url: str) -> bool:
+    """True only for https URLs whose host is not loopback/private/reserved.
+
+    The URLs are collected from page JS, so a hostile or compromised page must
+    not be able to aim this fetch at local services (blind SSRF). No domain
+    allowlist: BOSS serves fonts from CDN hosts that may change. This checks
+    the literal host only; a public hostname that resolves (or rebinds) to a
+    private address at connect time is a residual DNS-rebinding TOCTOU risk
+    that would need resolve-then-pin to close fully.
+    """
+    try:
+        parsed = urlsplit(str(url or ""))
+        host = (parsed.hostname or "").rstrip(".").lower()
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https" or not host:
+        return False
+    # Reject non-ASCII and percent-encoded hosts outright: httpx applies
+    # UTS46/IDNA normalization, so e.g. full-width digits or U+3002 dots
+    # would be folded back to "127.0.0.1"/"localhost" after this check.
+    # Real CDN font hosts are plain ASCII, and failure degrades gracefully.
+    if not host.isascii() or "%" in host:
+        return False
+    if host == "localhost" or host.endswith((".localhost", ".local")):
+        return False
+    try:
+        address = ip_address(host)
+    except ValueError:
+        if not _NUMERIC_HOST.fullmatch(host):
+            return True  # Ordinary hostname; see the rebinding note above.
+        try:
+            address = ip_address(socket.inet_ntoa(socket.inet_aton(host)))
+        except (OSError, ValueError):
+            return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
+    # Transition prefixes embed an IPv4 address (NAT64/6to4/Teredo) and some
+    # report is_global even when the embedded address is private; a font CDN
+    # is never reached via a literal transition address, so reject them.
+    if isinstance(address, IPv6Address) and any(
+        address in network
+        for network in (
+            IPv6Network("64:ff9b::/96"),
+            IPv6Network("64:ff9b:1::/48"),
+            IPv6Network("2002::/16"),
+            IPv6Network("2001::/32"),
+        )
+    ):
+        return False
+    return address.is_global and not address.is_multicast
+
+
+def _fetch_font_asset(url: str, max_bytes: int) -> bytes | None:
+    """GET a page-supplied CSS/font URL with a hard size cap; None on failure.
+
+    Streams the body and abandons the fetch as soon as it exceeds max_bytes,
+    so an oversized response never lands in memory whole. Redirects are not
+    followed (httpx default), so a public URL cannot bounce the fetch to a
+    private one. Every failure returns None and the caller keeps the previous
+    graceful-degradation behavior.
+    """
+    if not _is_public_https_url(url):
+        return None
+    try:
+        with httpx.stream(
+            "GET", url, timeout=10, trust_env=False, follow_redirects=False, headers=_FONT_FETCH_HEADERS
+        ) as response:
+            if response.status_code != 200:
+                return None
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                if len(body) + len(chunk) > max_bytes:
+                    return None
+                body.extend(chunk)
+            return bytes(body)
+    except (httpx.HTTPError, httpx.InvalidURL):
+        return None
 
 
 def install_boss_digit_map(mapping: dict[str, str]) -> bool:
@@ -360,6 +451,27 @@ def generate_boss_job_id(url: str) -> str:
     return hashlib.md5(str(url or "").encode()).hexdigest()[:16]
 
 
+def _normalize_job_url(url: str) -> str:
+    """Return the site-relative /job_detail/... path, or "" if not a BOSS job link.
+
+    List extraction reads the literal href attribute, which may be relative,
+    protocol-relative, or absolute; callers build the detail URL by prefixing
+    the host, so anything else (foreign host, non-job path, other scheme)
+    must be rejected instead of producing a malformed double-host URL.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    if parts.scheme and parts.scheme not in ("http", "https"):
+        return ""
+    if parts.netloc and parts.netloc != "www.zhipin.com":
+        return ""
+    if not parts.path.startswith("/job_detail/"):
+        return ""
+    return parts.path + (f"?{parts.query}" if parts.query else "")
+
+
 def _wait_or_stop(stop_event, seconds: float, sleep: Callable[[float], None] = time.sleep) -> bool:
     seconds = max(0.0, float(seconds))
     if stop_event is not None:
@@ -370,16 +482,23 @@ def _wait_or_stop(stop_event, seconds: float, sleep: Callable[[float], None] = t
 
 def _positive_int(value: object, default: int) -> int:
     try:
+        # YAML .inf/.nan are legal literals in hand-edited config;
+        # int(inf) raises OverflowError, int(nan) raises ValueError.
         return max(int(value), 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
 def _bounded_float(value: object, default: float, minimum: float, maximum: float) -> float:
     try:
-        return min(max(float(value), minimum), maximum)
-    except (TypeError, ValueError):
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
         return default
+    # NaN slips through min/max unchanged and would silently disable the
+    # delay multiplier; infinities still clamp to the bounds.
+    if math.isnan(number):
+        return default
+    return min(max(number, minimum), maximum)
 
 
 @dataclass
@@ -1047,20 +1166,14 @@ class BossCollector:
             urls, css_sources = collect_font_sources(self.browser.evaluate(target_id, JS_COLLECT_FONT_SOURCES))
             css = chr(10).join(source for source in css_sources if not source.startswith("http"))
             for href in [source for source in css_sources if source.startswith("http")][:3]:
-                try:
-                    response = httpx.get(href, timeout=10, trust_env=False, headers=_FONT_FETCH_HEADERS)
-                    if response.status_code == 200:
-                        css += chr(10) + response.text
-                except httpx.HTTPError:
-                    continue
+                content = _fetch_font_asset(href, _FONT_CSS_MAX_BYTES)
+                if content:
+                    css += chr(10) + content.decode("utf-8", errors="replace")
             for url in (urls + [found for found in parse_font_face_urls(css) if found not in urls])[:3]:
-                try:
-                    response = httpx.get(url, timeout=10, trust_env=False, headers=_FONT_FETCH_HEADERS)
-                except httpx.HTTPError:
+                content = _fetch_font_asset(url, _FONT_MAX_BYTES)
+                if not content:
                     continue
-                if response.status_code != 200 or not response.content:
-                    continue
-                if install_boss_digit_map(build_boss_digit_map(response.content)):
+                if install_boss_digit_map(build_boss_digit_map(content)):
                     return True
         except Exception:
             return False
@@ -1071,7 +1184,7 @@ class BossCollector:
         if not isinstance(raw, dict):
             return None
         raw = _decode_fields(raw)
-        url = str(raw.get("url") or "").strip()
+        url = _normalize_job_url(str(raw.get("url") or "").strip())
         if not url:
             return None
         return JobCandidate(

@@ -12,8 +12,11 @@ from bosshunter.job_filters import (
 )
 
 _INTERNSHIP_KEYWORDS = ("实习", "intern", "internship", "管培")
+# ".*" (not ".+") so the bare placeholders 某公司/某企业/某集团 and
+# city-prefixed forms like 北京某公司 also match; real company names do not
+# place 某 directly before 公司/企业/集团.
 _ANONYMOUS_COMPANY_PATTERN = re.compile(
-    r"^(?:[\u4e00-\u9fff]{2,4})?某.+(?:公司|企业|集团)$"
+    r"^(?:[\u4e00-\u9fff]{2,4})?某.*(?:公司|企业|集团)$"
 )
 
 

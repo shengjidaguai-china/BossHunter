@@ -15,7 +15,7 @@
 | 文件 | 改动 |
 |------|------|
 | `collection/platforms/job51.py` | 核心重写（API 抓取 + 组合式采样 + 主动末页判定 + 风控分级 + 自适应速率） |
-| `db.py` | 追加两级断点续采（2 张表 + 8 个辅助函数） |
+| `db.py` | 追加两级断点续采（2 张表 + 9 个辅助函数） |
 | `collection/orchestrator.py` | +2 行，向默认 registry 的 `Job51Collector` 注入 `config` 与 `safety_conn` |
 
 ---
@@ -117,7 +117,7 @@ return min(fallback, max(1, total_pages))
 - **词级**（表 `collect_progress`）：某「城市 + 关键词」组合完成采集即标记，默认 24h 内整词跳过，避免重复高频抓同一个词。
 - **页级**（表 `collect_progress_page`）：记录每个词已采到的页码，续采从 `N+1` 开始，而不是从 0 重来。
 
-新增函数（共 8 个）：
+新增函数（共 9 个）：
 
 | 词级 | 页级 |
 |------|------|
@@ -144,7 +144,7 @@ collector = (
 )
 ```
 
-否则断点检查点拿不到 DB 连接，续采逻辑会静默失效。
+后续接入的 `ZhilianCollector` 与 `LiepinCollector` 同样复用该注入模式；否则断点检查点拿不到 DB 连接，续采逻辑会静默失效。
 
 ---
 

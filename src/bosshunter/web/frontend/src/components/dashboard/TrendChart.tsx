@@ -24,7 +24,7 @@ export function TrendChart({ data }: TrendChartProps) {
     data.forEach(item => {
       const point = dayMap.get(item.day)
       if (!point) return
-      if (item.action === 'sent') point.send += item.cnt
+      if (item.action === 'sent' || item.action === 'manual_sent') point.send += item.cnt
       else if (item.action === 'replied' || item.action === 'auto_replied') point.reply += item.cnt
     })
 
