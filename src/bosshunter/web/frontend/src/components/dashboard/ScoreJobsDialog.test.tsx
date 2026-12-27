@@ -103,6 +103,36 @@ describe('ScoreJobsDialog progress polling', () => {
     expect(screen.getByText('刷新评分进度超时，请检查服务连接。')).toBeTruthy()
   })
 
+  it('forces a fresh runs fetch after runAction even when a poll is in flight', async () => {
+    let runCalls = 0
+    let status = 'running'
+    let resolveFirstPoll!: (value: Response) => void
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/scoring/runs') {
+        runCalls += 1
+        if (runCalls === 2) {
+          return new Promise<Response>(resolve => { resolveFirstPoll = resolve })
+        }
+        return Promise.resolve(new Response(JSON.stringify([{ id: 'run-1', status, remaining_job_ids: ['a'], progress: {} }]), { status: 200 }))
+      }
+      if (url.endsWith('/pause')) {
+        status = 'paused'
+        return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+      }
+      return Promise.resolve(new Response(JSON.stringify({ eligible_jobs: 0 }), { status: 200 }))
+    }))
+    vi.useFakeTimers()
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(runCalls).toBe(2)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '暂停' })) })
+    expect(runCalls).toBe(3)
+    await act(async () => { resolveFirstPoll(new Response(JSON.stringify([{ id: 'run-1', status: 'running', remaining_job_ids: ['a'], progress: {} }]), { status: 200 })) })
+    expect(screen.getByText('已暂停 · 剩余 1 个岗位')).toBeTruthy()
+  })
+
 })
 
 
