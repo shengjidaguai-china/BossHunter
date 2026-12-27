@@ -305,3 +305,16 @@ def test_stopping_run_protects_finished_at_and_diagnostics_from_late_updates(tmp
     assert after_running["status"] == "stopping"
     assert after_running["pause_reason"] == "用户结束"
     assert after_running["error"] == "keep-me"
+
+
+def test_terminal_scoring_run_rejects_partial_update_without_status(tmp_path):
+    path = tmp_path / "immutable-terminal.db"
+    get_db(path).close()
+    create_scoring_run(path, run_id="done", options={}, job_ids=["one"])
+    update_scoring_run(path, "done", status="stopped", progress={"scored": 0}, error="orig")
+
+    update_scoring_run(path, "done", error="late overwrite", progress={"corrupted": True})
+    run = get_scoring_run(path, "done")
+    assert run["status"] == "stopped"
+    assert run["error"] == "orig"
+    assert run["progress"] == {"scored": 0}

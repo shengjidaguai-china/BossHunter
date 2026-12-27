@@ -105,10 +105,8 @@ def update_scoring_run(
 			"error = CASE WHEN status = 'stopping' THEN error ELSE NULL END",
 		])
 	params.append(run_id)
-	where = "id = ?"
-	if status is not None:
-		# Terminal records are immutable to late worker callbacks; retain history.
-		where += " AND status NOT IN ('completed', 'completed_with_errors', 'failed', 'stopped')"
+	# Terminal records are immutable to late worker callbacks; retain history.
+	where = "id = ? AND status NOT IN ('completed', 'completed_with_errors', 'failed', 'stopped')"
 	db = get_db(db_path)
 	try:
 		db.execute(f"UPDATE scoring_runs SET {', '.join(sets)} WHERE {where}", params)
