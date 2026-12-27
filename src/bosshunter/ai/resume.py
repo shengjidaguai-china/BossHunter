@@ -1,5 +1,6 @@
 """AI Resume - Generate tailored resume for specific jobs."""
 
+import hashlib
 import json
 import math
 import re
@@ -991,10 +992,33 @@ def _resume_generation_source(config: dict, fallback: str = "configured_ai") -> 
     return "deepseek" if "deepseek" in identity else fallback
 
 
+def _safe_resume_job_id(job_id: object) -> str:
+    """Encode a job id for use in an artifact filename.
+
+    Non-BOSS storage ids look like ``zhilian:123`` and platform-supplied ids
+    may contain path separators, so the raw id cannot go into a filename
+    (illegal on Windows, or escaping the output directory). Percent-encoding
+    keeps distinct ids on distinct stems, unlike stripping/replacing the
+    unsafe characters. Overlong ids are truncated with a digest of the full
+    id so the filename stays within filesystem limits without merging jobs
+    that differ only past the truncation point; the ``%~`` marker never
+    appears in a plain percent-encoding, so a truncated form cannot collide
+    with another job's literal encoded id.
+    """
+    from urllib.parse import quote
+
+    raw = str(job_id)
+    encoded = quote(raw, safe="-_", errors="surrogatepass")
+    if len(encoded) <= 64:
+        return encoded
+    digest = hashlib.sha256(raw.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
+    return f"{encoded[:45]}%~{digest}"
+
+
 def _safe_resume_basename(job: dict) -> str:
     safe_company = "".join(c for c in str(job.get("company") or "") if c not in r'\/:*?"<>|')[:20]
     safe_title = "".join(c for c in str(job.get("title") or "") if c not in r'\/:*?"<>|')[:20]
-    return f"{safe_company}_{safe_title}_{job['id']}"
+    return f"{safe_company}_{safe_title}_{_safe_resume_job_id(job['id'])}"
 
 
 def _save_resume_artifacts(
