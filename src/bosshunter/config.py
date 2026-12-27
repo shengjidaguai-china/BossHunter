@@ -1,5 +1,6 @@
 """Configuration loader for BossHunter."""
 
+import math
 import os
 import re
 import tempfile
@@ -458,7 +459,38 @@ def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
 
     _normalize_internship_salary_filter(config)
     _normalize_legacy_send_windows(config)
+    _normalize_delivery_cooldown(config)
     return remove_retired_collection_settings(config)
+
+
+def _normalize_delivery_cooldown(config: dict[str, Any]) -> None:
+    """Fall back to defaults for malformed delivery-cooldown minutes.
+
+    Hand-edited YAML can hold .inf/.nan, booleans, containers or integers too
+    large for float(); downstream float() + random.uniform + Event.wait would
+    crash on inf/huge values and silently skip the safety cooldown on nan.
+    Finite values keep working (numeric strings included) and are clamped to
+    the 0-240 minute range declared in the config schema.
+    """
+    collection = config.get("collection")
+    if not isinstance(collection, dict):
+        return
+    for field in ("delivery_cooldown_min_minutes", "delivery_cooldown_max_minutes"):
+        default = DEFAULTS["collection"][field]
+        value = collection.get(field, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            collection[field] = default
+            continue
+        try:
+            number = float(value)
+        except (ValueError, OverflowError):
+            collection[field] = default
+            continue
+        if not math.isfinite(number):
+            collection[field] = default
+            continue
+        clamped = min(max(number, 0.0), 240.0)
+        collection[field] = int(clamped) if clamped.is_integer() else clamped
 
 
 def _normalize_legacy_send_windows(config: dict[str, Any]) -> None:
