@@ -2133,45 +2133,58 @@ class WebApiRouteTests(unittest.TestCase):
             try:
                 insert_job(db, _job("ready-job"))
                 update_job_status(db, "ready-job", "ready")
+                insert_job(db, _job("ready-job-2"))
+                update_job_status(db, "ready-job-2", "ready")
             finally:
                 db.close()
             server.set_base_dir(base_dir)
 
-            body = json.dumps({"job_ids": ["ready-job"]}).encode("utf-8")
-            status_headers = {}
+            def deliver(job_ids):
+                body = json.dumps({"job_ids": job_ids}).encode("utf-8")
+                status_headers = {}
 
-            def start_response(status, headers, exc_info=None):
-                status_headers["status"] = status
-                status_headers["headers"] = dict(headers)
+                def start_response(status, headers, exc_info=None):
+                    status_headers["status"] = status
+                    status_headers["headers"] = dict(headers)
 
-            environ = {
-                "REQUEST_METHOD": "POST",
-                "PATH_INFO": "/api/workbench/deliver",
-                "QUERY_STRING": "",
-                "CONTENT_LENGTH": str(len(body)),
-                "CONTENT_TYPE": "application/json",
-                "SERVER_NAME": "127.0.0.1",
-                "SERVER_PORT": "8686",
-                "wsgi.version": (1, 0),
-                "wsgi.url_scheme": "http",
-                "wsgi.input": io.BytesIO(body),
-                "wsgi.errors": io.StringIO(),
-                "wsgi.multithread": False,
-                "wsgi.multiprocess": False,
-                "wsgi.run_once": False,
-            }
+                environ = {
+                    "REQUEST_METHOD": "POST",
+                    "PATH_INFO": "/api/workbench/deliver",
+                    "QUERY_STRING": "",
+                    "CONTENT_LENGTH": str(len(body)),
+                    "CONTENT_TYPE": "application/json",
+                    "SERVER_NAME": "127.0.0.1",
+                    "SERVER_PORT": "8686",
+                    "wsgi.version": (1, 0),
+                    "wsgi.url_scheme": "http",
+                    "wsgi.input": io.BytesIO(body),
+                    "wsgi.errors": io.StringIO(),
+                    "wsgi.multithread": False,
+                    "wsgi.multiprocess": False,
+                    "wsgi.run_once": False,
+                }
+                with patch.object(server, "task_runner", runner):
+                    response_body = b"".join(
+                        chunk if isinstance(chunk, bytes) else chunk.encode("utf-8")
+                        for chunk in server.app(environ, start_response)
+                    ).decode("utf-8")
+                self.assertTrue(status_headers["status"].startswith("200"), response_body)
+                return response_body
 
-            # Act
-            with patch.object(server, "task_runner", runner):
-                response_body = b"".join(
-                    chunk if isinstance(chunk, bytes) else chunk.encode("utf-8")
-                    for chunk in server.app(environ, start_response)
-                ).decode("utf-8")
+            # Act: confirm one job, then confirm another before the
+            # waiting task wakes up and reads the list; a repeat
+            # confirmation of the same job must not duplicate it.
+            response_body = deliver(["ready-job"])
+            self.assertEqual(full_task.context["confirmed_job_ids"], ["ready-job"])
+            deliver(["ready-job-2"])
+            deliver(["ready-job-2"])
 
-        # Assert
-        self.assertTrue(status_headers["status"].startswith("200"), response_body)
+        # Assert: the second confirmation merges instead of overwriting,
+        # so the first batch is not silently dropped after approval.
         self.assertTrue(confirmation_event.is_set())
-        self.assertEqual(full_task.context["confirmed_job_ids"], ["ready-job"])
+        self.assertEqual(
+            full_task.context["confirmed_job_ids"], ["ready-job", "ready-job-2"]
+        )
         self.assertEqual(json.loads(response_body)["id"], "full-task")
 
     def test_web_api_deliver_batch_continues_send_when_some_greetings_fail(self):
