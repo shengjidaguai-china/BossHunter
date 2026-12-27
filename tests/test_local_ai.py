@@ -27,6 +27,23 @@ if prompt == "fail":
 if prompt == "wait":
     time.sleep(30)
 reply = "BOSSHUNTER_AI_OK" if "Reply with exactly" in prompt else prompt
+if prompt == "bad-encoding":
+    Path(args[args.index("--output-last-message") + 1]).write_bytes(b"\\xef\\xbb\\xbf{\\"score\\": 90}\\xff")
+    sys.exit(0)
+if prompt == "huge-answer":
+    Path(args[args.index("--output-last-message") + 1]).write_bytes(b"x" * (16 * 1024 * 1024 + 1))
+    sys.exit(0)
+if prompt == "unreadable-answer":
+    answer = Path(args[args.index("--output-last-message") + 1])
+    answer.write_text("ok", encoding="utf-8")
+    answer.chmod(0)
+    sys.exit(0)
+if prompt == "bom-json":
+    if "--output-last-message" in args:
+        Path(args[args.index("--output-last-message") + 1]).write_bytes(b"\\xef\\xbb\\xbfok")
+    else:
+        sys.stdout.buffer.write(b"\\xef\\xbb\\xbf" + json.dumps({"result": "ok"}).encode())
+    sys.exit(0)
 if "--output-last-message" in args:
     Path(args[args.index("--output-last-message") + 1]).write_text(reply, encoding="utf-8")
 else:
@@ -348,6 +365,33 @@ class LocalAiTests(unittest.TestCase):
         error = local_cli._process_error('{"is_error":true,"result":"not logged in secret-value"}', "unrelated warning")
         self.assertEqual(error.kind, "local_auth")
         self.assertNotIn("secret-value", error.user_message)
+
+    def test_codex_answer_with_bom_and_invalid_bytes_is_decoded_leniently(self):
+        result = local_cli._invoke("bad-encoding", self.config,
+                                   local_cli._prepare_launch(self.config), 5)
+        self.assertTrue(result.startswith('{"score": 90}'), result)
+
+    def test_oversized_codex_answer_is_rejected_instead_of_loaded_wholesale(self):
+        with self.assertRaises(AIRequestError):
+            local_cli._invoke("huge-answer", self.config,
+                              local_cli._prepare_launch(self.config), 5)
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "chmod 0 does not block reads here")
+    def test_unreadable_codex_answer_becomes_typed_error(self):
+        with self.assertRaises(AIRequestError):
+            local_cli._invoke("unreadable-answer", self.config,
+                              local_cli._prepare_launch(self.config), 5)
+
+    def test_bom_prefixed_output_is_not_treated_as_empty(self):
+        for service in local_cli.LOCAL_SERVICES:
+            with self.subTest(service=service):
+                self.config["ai"]["service"] = service
+                self.assertEqual(
+                    local_cli._invoke("bom-json", self.config,
+                                      local_cli._prepare_launch(self.config), 5),
+                    "ok",
+                )
 
     def test_local_service_without_model_uses_cli_default(self):
         save_config({"ai": {"service": "codex_cli"}}, server.CONFIG_PATH)
