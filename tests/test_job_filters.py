@@ -202,6 +202,40 @@ class BlockedCompanyEdgeCaseTests(unittest.TestCase):
 
         self.assertEqual(result, "abc")
 
+    def test_fullwidth_and_whitespace_variants_match(self):
+        # 平台展示名与手写黑名单常在全/半角、内部空格上不一致，不能因此漏判。
+        cases = [
+            ("ABC科技有限公司", "ＡＢＣ科技"),
+            ("ＡＢＣ科技有限公司", "ABC科技"),
+            ("某 科技 有限公司", "某科技有限公司"),
+            ("某　科技有限公司", "某科技"),
+            ("某科技(成都)有限公司", "某科技（成都）有限公司"),
+            ("某\u200b科技有限公司", "某科技"),
+        ]
+        for company, rule in cases:
+            with self.subTest(company=company, rule=rule):
+                self.assertEqual(matching_blocked_company(company, [rule]), rule)
+
+    def test_legal_suffix_full_name_matches_short_platform_name(self):
+        # 黑名单抄的是营业执照全称、平台只显示简称时，子串方向相反也会漏判。
+        cases = [
+            ("某科技", "某科技有限公司"),
+            ("某科技公司", "某科技有限公司"),
+            ("某科技（成都分公司）", "某科技有限公司"),
+            ("某集团", "某集团有限公司"),
+            ("Acme", "Acme Inc."),
+            ("Acme Corp", "Acme Corporation"),
+        ]
+        for company, rule in cases:
+            with self.subTest(company=company, rule=rule):
+                self.assertEqual(matching_blocked_company(company, [rule]), rule)
+
+    def test_legal_suffix_core_does_not_block_different_companies(self):
+        # 核心名只做相等比较，不做子串扩张，避免误伤名称相近的其它公司。
+        self.assertIsNone(matching_blocked_company("某科技园运营有限公司", ["某科技有限公司"]))
+        self.assertIsNone(matching_blocked_company("某科技控股有限公司", ["某科技有限公司"]))
+        self.assertIsNone(matching_blocked_company("正常公司", ["某科技有限公司"]))
+
 
 class SalaryParseEdgeCaseTests(unittest.TestCase):
     def test_none_returns_none(self):
