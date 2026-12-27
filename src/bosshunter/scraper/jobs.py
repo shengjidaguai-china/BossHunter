@@ -60,12 +60,21 @@ def _clean_string_list(value: object) -> list[str]:
     string would search one character at a time (``北``/``京``, ``P``/``y``…),
     so treat a bare string as the single intended entry. Other non-list
     scalars are not iterable config and yield no entries instead of raising.
+    Duplicate entries (a common copy-paste slip in hand-edited config) are
+    dropped after stripping, preserving order: a repeated keyword would
+    otherwise rebuild the identical city+keyword search combo and re-read
+    the same pages against the daily search-page guardrail.
     """
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, (list, tuple)):
         return []
-    return [str(item).strip() for item in value if str(item).strip()]
+    cleaned: list[str] = []
+    for item in value:
+        entry = str(item).strip()
+        if entry and entry not in cleaned:
+            cleaned.append(entry)
+    return cleaned
 
 
 def _legacy_request(config: dict, keywords: list[str]) -> PlatformCollectionRequest:
