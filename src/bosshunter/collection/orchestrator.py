@@ -28,7 +28,13 @@ from bosshunter.collection_run_store import (
     boss_combo_key, boss_resume_options, claim_boss_resume, create_collection_run,
     save_boss_checkpoint, save_city_state, append_run_job, update_collection_run,
 )
-from bosshunter.db import get_db, insert_job_if_new, job_identity_exists, recompute_outsourcing
+from bosshunter.db import (
+    cross_platform_delivered_duplicate_exists,
+    get_db,
+    insert_job_if_new,
+    job_identity_exists,
+    recompute_outsourcing,
+)
 from bosshunter.employment import internship_config_error
 from bosshunter.job_filters import (
     hr_activity_filter_reason,
@@ -366,6 +372,18 @@ class _SharedProcessor:
             candidate.source_job_id,
             legacy_job_id=candidate.storage_id,
         ):
+            self.progress.duplicate += 1
+            self.event()
+            return False
+        if cross_platform_delivered_duplicate_exists(
+            self.conn,
+            source_platform=candidate.platform,
+            company=candidate.company,
+            title=candidate.title,
+            city=candidate.city,
+        ):
+            # Same company/title already delivered via another platform;
+            # collecting it again would lead to a duplicate application.
             self.progress.duplicate += 1
             self.event()
             return False
