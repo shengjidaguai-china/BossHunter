@@ -5,6 +5,8 @@ from typing import Any
 
 import httpx
 
+from bosshunter.cities import valid_boss_city_code
+
 
 CITY_CATALOG_URL = "https://www.zhipin.com/wapi/zpCommon/data/city.json"
 
@@ -47,7 +49,9 @@ def lookup_city(name: str) -> dict[str, str]:
         entries = _iter_city_entries(payload.get("zpData", {}))
         for entry in entries:
             if _normalize_name(entry.get("name")) == normalized_name:
-                return {"name": str(entry["name"]).strip(), "code": str(entry["code"])}
+                code = valid_boss_city_code(entry.get("code"))
+                if code:
+                    return {"name": str(entry["name"]).strip(), "code": code}
     except httpx.TimeoutException as exc:
         raise CityLookupError("城市目录查询超时，请稍后重试") from exc
     except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:

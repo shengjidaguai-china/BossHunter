@@ -8,7 +8,7 @@ from threading import Event
 from typing import Any, Callable
 from uuid import uuid4
 
-from bosshunter.cities import get_city_map
+from bosshunter.cities import get_city_map, valid_boss_city_code
 from bosshunter.collection.base import CollectionError, CollectorHooks
 from bosshunter.collection.capabilities import PLATFORM_LABELS
 from bosshunter.collection.platforms.yupao import YUPAO_CITIES, YupaoCollector
@@ -251,7 +251,11 @@ def validate_collection_options(options: dict[str, Any]) -> dict[str, Any]:
         }
         if platform == "boss":
             catalog = get_city_map()
-            resolved = [(city, str(city_codes.get(city) or catalog.get(city) or catalog.get(city.removesuffix("市")) or "")) for city in cities]
+            resolved = [
+                (city, valid_boss_city_code(city_codes.get(city))
+                 or catalog.get(city) or catalog.get(city.removesuffix("市")) or "")
+                for city in cities
+            ]
             if not any(code for _, code in resolved):
                 raise ValueError(f"BOSS 没有可采集的有效城市：{'、'.join(cities)}；请填写具体城市或提供已确认的 BOSS 地区编码")
             seen_codes = set()
