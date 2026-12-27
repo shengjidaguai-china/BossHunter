@@ -88,7 +88,7 @@ class RuntimeClient:
                 timeout=10,
                 trust_env=False,
             )
-            return response.status_code == 200
+            return self._response_ok(response)
         except httpx.HTTPError:
             return False
 
@@ -122,10 +122,32 @@ class RuntimeClient:
             return None
         return None
 
+    @staticmethod
+    def _response_ok(response: httpx.Response) -> bool:
+        if response.status_code != 200:
+            return False
+        # Several runtime endpoints relay the raw CDP result with HTTP 200
+        # even when the operation failed: Target.closeTarget reports
+        # {"success": false}, Page.navigate reports {"errorText": ...}, and
+        # a throwing Runtime.evaluate (e.g. click) carries
+        # "exceptionDetails". Trusting the status code alone would report
+        # those as success, so honor explicit failure markers in the body.
+        # Bodies without such markers (including empty/non-JSON ones) keep
+        # the previous status-code-only behavior.
+        try:
+            data = response.json()
+        except (ValueError, RecursionError):
+            return True
+        if not isinstance(data, dict):
+            return True
+        if data.get("success") is False:
+            return False
+        return not (data.get("error") or data.get("errorText") or data.get("exceptionDetails"))
+
     def _get_ok(self, path: str, params: dict[str, Any] | None = None, timeout: float = 5) -> bool:
         try:
             response = httpx.get(f"{self.base_url}{path}", params=params, timeout=timeout, trust_env=False)
-            return response.status_code == 200
+            return self._response_ok(response)
         except httpx.HTTPError:
             return False
 
@@ -138,6 +160,6 @@ class RuntimeClient:
                 timeout=timeout,
                 trust_env=False,
             )
-            return response.status_code == 200
+            return self._response_ok(response)
         except httpx.HTTPError:
             return False
