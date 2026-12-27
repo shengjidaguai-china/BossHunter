@@ -181,7 +181,9 @@ def normalize_ai_error(exc: Exception, response: object | None = None) -> AIRequ
 def _coerce_int(value: object, default: int, minimum: int, maximum: int) -> int:
     try:
         parsed = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # YAML .inf/-.inf parse to float infinity; int() raises OverflowError,
+        # which must fall back to the default like other malformed values.
         parsed = default
     return max(minimum, min(parsed, maximum))
 
