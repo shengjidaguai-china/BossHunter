@@ -1,6 +1,7 @@
 """Database module - SQLite storage for jobs, history and state tracking."""
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -93,14 +94,60 @@ class JobManualSentConflictError(ValueError):
         self.not_found = not_found or []
 
 
+def _is_default_data_db(path: Path) -> bool:
+    """True only for the default ``data/bosshunter.db`` layout.
+
+    A user-chosen external database path keeps whatever permissions the
+    user set; only the default data directory (which also holds resumes
+    and reply history) is tightened. Symlinks are left alone so chmod
+    never follows a link onto a file outside the data directory.
+    """
+    return (
+        os.name != "nt"
+        and path.name == "bosshunter.db"
+        and path.parent.name == "data"
+        and not path.is_symlink()
+        and not path.parent.is_symlink()
+    )
+
+
+def _chmod_best_effort(path: Path, mode: int) -> None:
+    # Portable installs may live on filesystems without POSIX modes
+    # (FAT/exFAT, some network mounts); failing to tighten must not
+    # stop the workbench from opening its database.
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def get_db(db_path: Path | None = None) -> sqlite3.Connection:
     """Get a database connection, creating tables if needed."""
     path = db_path or DB_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
+    private = _is_default_data_db(path)
+    if private:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _chmod_best_effort(path.parent, 0o700)
+        if not path.exists():
+            # Pre-create owner-only so the file is never briefly
+            # group/world-readable between sqlite creating it and chmod.
+            try:
+                os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+            except OSError:
+                pass
+        _chmod_best_effort(path, 0o600)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     _init_tables(conn)
+    if private:
+        # WAL/SHM sidecars carry the same HR/reply data as the database.
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            sidecar = Path(f"{path}{suffix}")
+            if sidecar.exists() and not sidecar.is_symlink():
+                _chmod_best_effort(sidecar, 0o600)
     return conn
 
 
@@ -579,13 +626,39 @@ def insert_job(
     return insert_job_if_new(conn, job, rules=rules)
 
 
-def update_job_score(conn: sqlite3.Connection, job_id: str, score: int, reason: str) -> None:
-    """Update job matching score."""
-    conn.execute(
-        "UPDATE jobs SET score = ?, score_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL",
-        (score, reason, job_id)
+def update_job_score(
+    conn: sqlite3.Connection,
+    job_id: str,
+    score: int,
+    reason: str,
+    *,
+    expected_status: str | None = None,
+    target_status: str | None = None,
+) -> bool:
+    """Update job matching score, optionally as a status compare-and-swap.
+
+    With ``expected_status`` the write only lands while the job still has the
+    status captured when it was selected for scoring, so a job that moved on
+    meanwhile (e.g. already ``sent``) is never overwritten back to
+    ``ready``/``filtered``. ``target_status`` is written in the same UPDATE,
+    so score and status change atomically. Returns whether a row was updated.
+    """
+    assignments = "score = ?, score_reason = ?"
+    params: list[Any] = [score, reason]
+    if target_status is not None:
+        assignments += ", status = ?"
+        params.append(target_status)
+    where = "id = ? AND deleted_at IS NULL"
+    params.append(job_id)
+    if expected_status is not None:
+        where += " AND status = ?"
+        params.append(expected_status)
+    cursor = conn.execute(
+        f"UPDATE jobs SET {assignments}, updated_at = CURRENT_TIMESTAMP WHERE {where}",
+        params,
     )
     conn.commit()
+    return cursor.rowcount == 1
 
 
 def persist_job_score_and_trace(
@@ -594,17 +667,42 @@ def persist_job_score_and_trace(
     score: int,
     reason: str,
     trace: dict[str, Any],
-) -> None:
-    """Atomically persist a completed structured score and its safe explanation trace."""
+    *,
+    expected_status: str | None = None,
+    target_status: str | None = None,
+) -> bool:
+    """Atomically persist a completed structured score and its safe explanation trace.
+
+    With ``expected_status`` this is a compare-and-swap on the status captured
+    when the job was selected: if the job has since moved on (e.g. already
+    ``sent`` while the AI call was in flight), nothing is written and
+    ``False`` is returned instead of overwriting the newer status.
+    ``target_status`` is applied in the same UPDATE. A missing or recycled
+    job still raises ``ValueError``.
+    """
     trace_json = json.dumps(trace, ensure_ascii=False, separators=(",", ":"))
+    assignments = "score = ?, score_reason = ?"
+    params: list[Any] = [score, reason]
+    if target_status is not None:
+        assignments += ", status = ?"
+        params.append(target_status)
+    where = "id = ? AND deleted_at IS NULL"
+    params.append(job_id)
+    if expected_status is not None:
+        where += " AND status = ?"
+        params.append(expected_status)
     with conn:
         cursor = conn.execute(
-            "UPDATE jobs SET score = ?, score_reason = ?, updated_at = CURRENT_TIMESTAMP "
-            "WHERE id = ? AND deleted_at IS NULL",
-            (score, reason, job_id),
+            f"UPDATE jobs SET {assignments}, updated_at = CURRENT_TIMESTAMP WHERE {where}",
+            params,
         )
         if cursor.rowcount == 0:
-            raise ValueError("岗位不存在或已进入回收站，未保存评分追踪")
+            row = conn.execute(
+                "SELECT deleted_at FROM jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+            if row is None or row["deleted_at"] is not None:
+                raise ValueError("岗位不存在或已进入回收站，未保存评分追踪")
+            return False
         conn.execute(
             """
             INSERT INTO score_traces (job_id, schema_version, trace_json)
@@ -616,6 +714,7 @@ def persist_job_score_and_trace(
             """,
             (job_id, int(trace.get("schema_version", 1)), trace_json),
         )
+    return True
 
 
 def persist_agent_evaluations(conn: sqlite3.Connection, evaluations: list[dict[str, Any]]) -> dict[str, list[str]]:
@@ -1017,6 +1116,46 @@ def update_job_status(conn: sqlite3.Connection, job_id: str, status: str) -> Non
         (status, job_id)
     )
     conn.commit()
+
+
+def transition_job_status_if(
+    conn: sqlite3.Connection,
+    job_id: str,
+    status: str,
+    expected_status: str,
+    history_action: str,
+    history_detail: str = "",
+    greeting: str | None = None,
+) -> bool:
+    """CAS status transition for snapshot-based UIs (e.g. CLI confirmation).
+
+    The confirmation list is a snapshot: while the user reads it, the web
+    panel or monitor may advance a job to sent/replied. Writing the snapshot
+    decision unconditionally would revert that progress and could re-queue
+    an already-contacted job. Only write (status, optional greeting and
+    history, atomically) when the current status still equals the snapshot.
+    """
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if greeting is None:
+            cursor = conn.execute(
+                "UPDATE jobs SET status = ?, updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND deleted_at IS NULL AND COALESCE(status, '') = ?",
+                (status, job_id, expected_status),
+            )
+        else:
+            cursor = conn.execute(
+                "UPDATE jobs SET status = ?, greeting = ?, updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND deleted_at IS NULL AND COALESCE(status, '') = ?",
+                (status, greeting, job_id, expected_status),
+            )
+        if cursor.rowcount != 1:
+            return False
+        conn.execute(
+            "INSERT INTO history (job_id, action, detail) VALUES (?, ?, ?)",
+            (job_id, history_action, history_detail),
+        )
+    return True
 
 
 def update_jobs_manual_status(conn: sqlite3.Connection, job_ids: Any, status: str) -> dict[str, Any]:
@@ -1444,13 +1583,25 @@ def _init_score_traces(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def update_job_quick_score(conn: sqlite3.Connection, job_id: str, quick_score: int) -> None:
-    """Update job quick (pre-filter) score."""
-    conn.execute(
-        "UPDATE jobs SET quick_score = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL",
-        (quick_score, job_id)
+def update_job_quick_score(
+    conn: sqlite3.Connection,
+    job_id: str,
+    quick_score: int,
+    *,
+    expected_status: str | None = None,
+) -> bool:
+    """Update job quick (pre-filter) score; see update_job_score for the CAS contract."""
+    where = "id = ? AND deleted_at IS NULL"
+    params: list[Any] = [quick_score, job_id]
+    if expected_status is not None:
+        where += " AND status = ?"
+        params.append(expected_status)
+    cursor = conn.execute(
+        f"UPDATE jobs SET quick_score = ?, updated_at = CURRENT_TIMESTAMP WHERE {where}",
+        params,
     )
     conn.commit()
+    return cursor.rowcount == 1
 
 
 def reset_ai_filtered_jobs(conn: sqlite3.Connection) -> int:
@@ -1623,6 +1774,7 @@ def get_daily_activity(conn: sqlite3.Connection, days: int = 7) -> list[dict]:
         JOIN jobs j ON h.job_id = j.id
         WHERE h.created_at >= date('now', ?)
           AND h.created_at < date('now', '+1 day')
+          AND date(h.created_at) IS NOT NULL
           AND j.deleted_at IS NULL
         GROUP BY date(h.created_at), h.action
         ORDER BY day DESC

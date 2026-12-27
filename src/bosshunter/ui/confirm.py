@@ -4,7 +4,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.prompt import Prompt
 
-from bosshunter.db import get_db, get_jobs_pending_confirmation, serialize_job, update_job_status, add_history, recompute_outsourcing
+from bosshunter.db import get_db, get_jobs_pending_confirmation, serialize_job, transition_job_status_if, recompute_outsourcing
 from bosshunter.outsourcing import load_rules
 
 console = Console()
@@ -74,13 +74,20 @@ def show_confirmation(config: dict) -> bool:
         return False
 
     if choice == "a":
-        # Approve all
-        for job in jobs:
-            update_job_status(db, job["id"], "approved")
-            add_history(db, job["id"], "approved", "批量确认")
-        console.print(f"[green]✓ 已确认 {len(jobs)} 个岗位[/green]")
+        # Approve all; CAS on the snapshot status so a job advanced by the
+        # web panel/monitor while this list was open is not reverted.
+        approved = sum(
+            transition_job_status_if(
+                db, job["id"], "approved", str(job.get("status") or ""),
+                "approved", "批量确认",
+            )
+            for job in jobs
+        )
+        if approved < len(jobs):
+            console.print(f"[yellow]{len(jobs) - approved} 个岗位状态已变化，未覆盖，请刷新清单[/yellow]")
+        console.print(f"[green]✓ 已确认 {approved} 个岗位[/green]")
         db.close()
-        return True
+        return approved > 0
 
     # Individual selection mode
     approved_count = 0
@@ -94,21 +101,31 @@ def show_confirmation(config: dict) -> bool:
         if action == "q":
             break
         elif action == "y":
-            update_job_status(db, job["id"], "approved")
-            add_history(db, job["id"], "approved", "逐个确认")
-            approved_count += 1
+            if transition_job_status_if(
+                db, job["id"], "approved", str(job.get("status") or ""),
+                "approved", "逐个确认",
+            ):
+                approved_count += 1
+            else:
+                console.print("[yellow]该岗位状态已变化，未覆盖，请刷新清单[/yellow]")
         elif action == "e":
-            # Edit greeting
+            # Edit greeting; greeting + status + history land atomically
+            # only if the snapshot status is still current.
             new_greeting = Prompt.ask("  新招呼语")
-            if new_greeting:
-                from bosshunter.db import update_job_greeting
-                update_job_greeting(db, job["id"], new_greeting)
-            update_job_status(db, job["id"], "approved")
-            add_history(db, job["id"], "approved", "编辑后确认")
-            approved_count += 1
+            if transition_job_status_if(
+                db, job["id"], "approved", str(job.get("status") or ""),
+                "approved", "编辑后确认",
+                greeting=new_greeting or None,
+            ):
+                approved_count += 1
+            else:
+                console.print("[yellow]该岗位状态已变化，未覆盖，请刷新清单[/yellow]")
         else:
-            update_job_status(db, job["id"], "skipped")
-            add_history(db, job["id"], "skipped", "用户跳过")
+            if not transition_job_status_if(
+                db, job["id"], "skipped", str(job.get("status") or ""),
+                "skipped", "用户跳过",
+            ):
+                console.print("[yellow]该岗位状态已变化，未覆盖，请刷新清单[/yellow]")
 
     console.print(f"\n[green]✓ 已确认 {approved_count} 个岗位[/green]")
     db.close()
