@@ -10,7 +10,7 @@
 **解决**：
 - [x] 对外名称改为 `BossHunter`（中性名称）
 - [x] README 免责声明放在最顶部
-- [x] 代码中移除 "bosshunter" → 改为 "bosshunter"（包名、模块名）
+- [x] 已完成包名、模块名统一为 `bosshunter`
 - [ ] 注释和文档中仅以 "目标平台" 或功能描述指代
 
 ### Tiger 2: 敏感数据泄露
@@ -56,7 +56,7 @@
 ## 发布前 Checklist
 
 ### 代码层面
-- [x] 全局替换 `bosshunter` → `bosshunter`（包名、import、CLI 名）
+- [x] 已完成包名、import 与 CLI 名统一为 `bosshunter`
 - [ ] 移除所有硬编码的个人信息（简历内容、城市偏好等）
 - [ ] 确认 `config.py` DEFAULTS 中无个人偏好泄露
 - [ ] 搜索并移除所有 API Key / Token 硬编码
@@ -85,13 +85,7 @@
 
 ## 重命名映射表
 
-| 原名 | 新名 | 位置 |
-|------|------|------|
-| bosshunter | bosshunter | Python 包名 |
-| BossHunter | BossHunter | 项目显示名 |
-| bosshunter.db | bosshunter.db | 数据库文件名 |
-| `bosshunter` CLI | `bosshunter` CLI | 命令行入口 |
-| src/bosshunter/ | src/bosshunter/ | 源码目录 |
+*脱敏重命名已完成，当前对外统一使用 `bosshunter` / `BossHunter`。*
 
 ---
 
