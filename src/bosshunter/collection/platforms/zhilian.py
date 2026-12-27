@@ -253,7 +253,13 @@ JS_EXTRACT_LIST = """
   const hasListRegion = Boolean(document.querySelector('.positionlist__list, [class*="positionlist"], .job-list-panel'));
   const strongLoginWallText = /登录查看更多|登录查看全部|立即登录/.test(text);
   const loginWallText = /请先登录|请登录|登录后(?:查看|继续|获取)|登录失效|账号登录|扫码登录/.test(text);
-  const loginDialog = Boolean(document.querySelector('[role="dialog"], .login-dialog, [class*="login-modal"], [class*="login-dialog"]'));
+  // A generic dialog (cookie consent, app promo, ...) is not a login wall;
+  // only a login-classed dialog or one whose own text asks for login is.
+  const loginDialogPattern = /请先登录|请登录|登录后(?:查看|继续|获取)|登录失效|账号登录|扫码登录|登录查看更多|登录查看全部|立即登录|手机号登录|短信登录|密码登录/;
+  const loginDialog = Boolean(document.querySelector('.login-dialog, [class*="login-modal"], [class*="login-dialog"]'))
+    || Array.from(document.querySelectorAll('[role="dialog"]')).some(
+      (node) => loginDialogPattern.test(node.textContent || '')
+    );
   const loginPage = /(?:^|\\/)(?:passport|login)(?:\\/|$)/i.test(window.location.pathname);
   // A sidebar login CTA is not a wall when job cards remain readable.
   const loginRequired = loginPage || /登录失效/.test(text)
@@ -701,9 +707,18 @@ def parse_zhilian_list_html(html: str, *, city: str = "", source_keyword: str = 
     if blocked and (blocked[0] != "login_required" or "账号异常" in html or "登录失效" in html):
         raise CollectionBlockedError(*blocked)
     root = _parse_tree(html)
+    # A generic dialog (cookie consent, app promo, ...) is not a login wall;
+    # only a login-classed dialog or one whose own text asks for login is.
     login_dialog = any(
-        node.attrs.get("role") == "dialog"
-        or any(name in node.attrs.get("class", "") for name in ("login-dialog", "login-modal"))
+        any(name in node.attrs.get("class", "") for name in ("login-dialog", "login-modal"))
+        or (
+            node.attrs.get("role") == "dialog"
+            and re.search(
+                r"请(?:先)?登录|登录后(?:查看|继续|获取)|登录失效|账号登录|扫码登录"
+                r"|登录查看更多|登录查看全部|立即登录|手机号登录|短信登录|密码登录",
+                node.text(),
+            )
+        )
         for node in root.descendants()
     )
     if blocked and login_dialog:
