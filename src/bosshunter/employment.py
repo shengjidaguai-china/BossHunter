@@ -28,8 +28,19 @@ _EXCLUSIVE_FULL_TIME_JOB = re.compile(
 )
 # "本岗位为全职" / "岗位性质为全职" name the role. A candidate's 实习经验 does not cancel it.
 _DECLARED_FULL_TIME = re.compile(
-    r"(?:本岗位|该岗位|此岗位|此岗|岗位性质|岗位类型|工作性质|用工性质)"
+    r"(?:本岗位|该岗位|此岗位|此岗|本职位|该职位|此职位"
+    r"|(?:职位|岗位|工作|招聘|用工)(?:类型|性质))"
     r"(?<!不)(?:是|为)[\s　]*全职"
+)
+# The same 是/为 declaration for internship/part-time. Full-time stays on the
+# exclusive path above, which yields when the JD also accepts internship.
+# Candidate 实习经验 and mentor roles (实习生导师) do not name the role type.
+_DECLARED_TYPE = re.compile(
+    r"(?:本岗位|该岗位|此岗位|此岗|本职位|该职位|此职位"
+    r"|(?:职位|岗位|工作|招聘|用工)(?:类型|性质))"
+    r"[\s　]*(?:是|为)[\s　]*"
+    rf"(?:(?P<intern>实习)(?!{_CANDIDATE_INTERN_TAIL})(?!(?:生)?(?:导师|带教|指导))"
+    rf"|(?P<part>兼职)(?!{_CANDIDATE_INTERN_TAIL}))"
 )
 # Conjunctions that name internship as a role alongside another type.
 _JD_ALSO_INTERNSHIP = re.compile(
@@ -100,6 +111,10 @@ def classify_employment(job: Mapping[str, Any]) -> EmploymentType:
             and not denies_internship):
         signals.add("internship")
     signals.update(_TYPE_NAMES[match] for match in _EXPLICIT_TYPE.findall(jd))
+    signals.update(
+        "internship" if match.group("intern") else "part_time"
+        for match in _DECLARED_TYPE.finditer(jd)
+    )
     # Daily pay, campus recruitment and past internship experience are not proof.
     return next(iter(signals)) if len(signals) == 1 else "unknown"
 
