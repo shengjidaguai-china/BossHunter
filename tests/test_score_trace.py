@@ -375,3 +375,38 @@ def test_score_trace_api_exposes_safe_states_and_never_changes_job_list_payload(
     assert failed_status.startswith("200") and failed["state"] == "failed"
     assert corrupt_status.startswith("200") and corrupt["state"] == "unavailable"
     assert missing_status.startswith("404") and missing == {"error": "job_not_found"}
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        # Components sum to 82; a stored raw_score that disagrees would make
+        # the evidence drawer contradict its own component breakdown.
+        {"raw_score": 10, "final_score": 10},
+        {"raw_score": 100, "final_score": 55},
+        # technical_required caps at 55; final 82 claims the cap was applied
+        # while showing an uncapped score.
+        {"final_score": 82},
+        {"final_score": 54},
+        # Unknown caps were silently dropped, hiding that the stored trace
+        # does not match the v1 contract the drawer renders.
+        {"caps": ["unknown_cap"], "final_score": 82},
+        {"caps": [123], "final_score": 82},
+        {"caps": [], "final_score": 55},
+    ],
+)
+def test_trace_sanitizer_rejects_internally_inconsistent_scores(mutation):
+    trace = scorer.build_score_trace(_result())
+    trace.update(mutation)
+
+    assert scorer.sanitize_score_trace(trace) is None
+
+
+def test_trace_sanitizer_accepts_consistent_uncapped_trace():
+    trace = scorer.build_score_trace(_result(caps=[]))
+
+    sanitized = scorer.sanitize_score_trace(trace)
+
+    assert sanitized is not None
+    assert sanitized["raw_score"] == sanitized["final_score"] == 82
+    assert sanitized["caps"] == []
