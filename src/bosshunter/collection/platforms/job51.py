@@ -38,6 +38,7 @@ from bosshunter.browser import close_tab, evaluate, get_page_targets, new_tab
 from bosshunter.collection.base import CollectionBlockedError, CollectorHooks
 from bosshunter.collection.models import JobCandidate, PlatformCollectionRequest, PlatformCollectionResult
 from bosshunter.db import (
+    cross_platform_delivered_duplicate_exists,
     delete_page_progress,
     get_collected_combos,
     get_page_progress,
@@ -569,6 +570,14 @@ class Job51Collector:
         # 去重（官方 _SharedProcessor.inspect 会做；探针阶段自身先判断，口径一致）
         if self.safety_conn is not None and job_identity_exists(
             self.safety_conn, candidate.platform, candidate.source_job_id
+        ):
+            return False
+        if self.safety_conn is not None and cross_platform_delivered_duplicate_exists(
+            self.safety_conn,
+            source_platform=candidate.platform,
+            company=candidate.company,
+            title=candidate.title,
+            city=candidate.city,
         ):
             return False
         # 官方统一层：title deal_breakers / blocked_company（inspect）
