@@ -7,6 +7,7 @@ import json
 from threading import Event
 from urllib.parse import urljoin
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
 
 from bosshunter.browser import (
@@ -50,6 +51,32 @@ JOB_CLOSED_MARKERS = (
     "暂停招聘", "招聘已暂停", "该职位已招满", "职位已招满", "已招满",
     "该职位暂不招人", "暂不招人",
 )
+
+# 与 monitor 的 JS_DETECT_MONITOR_RISK 同口径的风控标记。岗位页若出现
+# 验证码/频率限制/账号异常，必须停批上锁，而不是当普通失败继续开页。
+# 刻意不含泛化的「安全验证」：安全类岗位 JD 里可能出现该词。
+_RISK_CAPTCHA_PHRASES = ("请完成验证", "拖动滑块", "点击完成验证")
+_RISK_RATE_PHRASES = ("操作过于频繁", "访问过于频繁", "请求过于频繁", "操作频繁，请稍后再试")
+_RISK_BLOCKED_PHRASES = ("账号存在异常", "账号已被限制", "当前账号异常", "访问被拒绝", "账号或请求被拦截")
+
+
+def _risk_js_fragment() -> str:
+    """JS statements (text/title/url in scope) setting `risk` to captcha/rate_limit/blocked/null."""
+    return f"""
+        const hasCaptchaElement = !!document.querySelector(
+            '.geetest_panel, .captcha, [class*="captcha"], [id*="captcha"], iframe[src*="captcha"], iframe[src*="verify"]'
+        );
+        const risk = (
+            hasCaptchaElement || /captcha|security-check|\\/verify/i.test(url) ||
+            {json.dumps(list(_RISK_CAPTCHA_PHRASES), ensure_ascii=False)}.some((m) => text.includes(m))
+        ) ? 'captcha' : (
+            {json.dumps(list(_RISK_RATE_PHRASES), ensure_ascii=False)}.some((m) => text.includes(m))
+        ) ? 'rate_limit' : (
+            {json.dumps(list(_RISK_BLOCKED_PHRASES), ensure_ascii=False)}.some((m) => text.includes(m)) ||
+            title.includes('账号异常') || title.includes('访问受限')
+        ) ? 'blocked' : null;
+    """
+
 
 CHAT_BUTTON_SCRIPT_FOR_TESTS = """
 (() => {
@@ -773,6 +800,9 @@ def _detect_job_closed_on_page(target_id: str) -> dict | None:
     (() => {{
         const text = document.body ? document.body.innerText : '';
         const title = document.title || '';
+        const url = window.location.href || '';
+        {_risk_js_fragment()}
+        if (risk) return JSON.stringify({{risk}});
         const markers = {json.dumps(markers, ensure_ascii=False)};
         const hit = title.includes('访问的页面不存在') || markers.some((m) => text.includes(m));
         if (!hit) return JSON.stringify({{closed: false}});
@@ -780,6 +810,12 @@ def _detect_job_closed_on_page(target_id: str) -> dict | None:
         return JSON.stringify({{closed: true, snippet}});
     }})()
     """))
+    if probe.get("risk") in {"captcha", "rate_limit", "blocked"}:
+        return {
+            "success": False,
+            "error": probe["risk"],
+            "history_detail": "检测到平台风控信号，已停止发送",
+        }
     if probe.get("closed"):
         return {
             "success": False,
@@ -897,6 +933,15 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
     (() => {{
         const text = document.body ? document.body.innerText : '';
         const title = document.title || '';
+        const url = window.location.href || '';
+        {_risk_js_fragment()}
+        if (risk) {{
+            return JSON.stringify({{
+                success: false,
+                error: risk,
+                history_detail: '检测到平台风控信号，已停止发送'
+            }});
+        }}
         const closedMarkers = {json.dumps(list(JOB_CLOSED_MARKERS), ensure_ascii=False)};
         if (
             title.includes('访问的页面不存在') ||
@@ -1274,7 +1319,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     if not force and not window_checker.is_active():
         info = window_checker.next_window_info()
         console.print("[yellow]⏰ 当前不在发送时间窗口内，暂不发送[/yellow]")
-        console.print(f"[dim]  {info}[/dim]")
+        console.print(f"[dim]  {escape(str(info))}[/dim]")
         add_risk_event(db, "outside_window", info)
         send_report["stop_reason"] = "outside_window"
         db.close()
@@ -1284,7 +1329,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     type_blocked = [job for job in jobs if internship_rejection(job, config)]
     send_report["employment_blocked_ids"] = [str(job["id"]) for job in type_blocked]
     for job in type_blocked:
-        console.print(f"[yellow]跳过岗位：{job.get('title', '')}（{internship_rejection(job, config)}）[/yellow]")
+        console.print(f"[yellow]跳过岗位：{escape(str(job.get('title', '')))}（{escape(str(internship_rejection(job, config)))}）[/yellow]")
     jobs = [job for job in jobs if not internship_rejection(job, config)]
     # Review choices made during generation require a separate send confirmation.
     pending_review_ids = config.get("_workbench_pending_review_ids", set())
@@ -1298,7 +1343,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     if unsupported_jobs:
         send_report["unsupported_platform_ids"] = [str(job["id"]) for job in unsupported_jobs]
         for job in unsupported_jobs:
-            console.print(f"[yellow]跳过岗位：{job.get('company', '')}｜{job.get('title', '')}（来源平台未提供发送适配器）[/yellow]")
+            console.print(f"[yellow]跳过岗位：{escape(str(job.get('company', '')))}｜{escape(str(job.get('title', '')))}（来源平台未提供发送适配器）[/yellow]")
         jobs = [job for job in jobs if job not in unsupported_jobs]
     send_report["eligible_count"] = len(jobs)
     send_report["deferred_count"] = len(workbench_job_ids) if workbench_job_ids else len(jobs)
@@ -1405,7 +1450,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                     workbench_log(
                         f"招呼语进度 {index + 1}/{len(jobs_to_send)}\n正在发送：{current_job}\n{next_label}"
                     )
-                progress.update(task, description=f"发送: {job['company'][:10]} - {job['title'][:15]}")
+                progress.update(task, description=f"发送: {escape(str(job['company'])[:10])} - {escape(str(job['title'])[:15])}")
 
                 result_data, failed_target_id = _send_greeting_once(job, greeting, throttle_config)
                 if result_data.get("error") == "outside_window":
@@ -1432,7 +1477,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                 send_report["attempted_count"] += 1
 
                 if not result_data.get("success"):
-                    console.print(f"[yellow]    ! 发送失败，已记录并关闭任务页面: {result_data.get('error', 'unknown')}[/yellow]")
+                    console.print(f"[yellow]    ! 发送失败，已记录并关闭任务页面: {escape(str(result_data.get('error', 'unknown')))}[/yellow]")
                     if failed_target_id:
                         close_tab(failed_target_id)
                         failed_target_id = None
@@ -1451,6 +1496,19 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                         send_report["stop_reason"] = error
                         console.print("[yellow]为了账户安全，已达到平台页面访问上限或仍处于风险冷却，停止投递[/yellow]")
                         break
+                    if error in ["captcha", "rate_limit", "blocked"]:
+                        # 风控不是岗位本身的失败：不上 error 状态（否则该岗
+                        # 不再自动重试），立即上安全锁并停批，不再开下一页。
+                        console.print(f"\n[red]⚠ 检测到风控信号: {escape(str(error))}，安全暂停[/red]")
+                        add_risk_event(db, error, f"触发风控: {error}")
+                        lock_minutes = config.get("safety", {}).get("risk_lock_minutes", 10)
+                        try:
+                            lock_minutes = max(int(lock_minutes), 1)
+                        except (TypeError, ValueError):
+                            lock_minutes = 10
+                        set_platform_safety_lock(db, error, minutes=lock_minutes)
+                        send_report["stop_reason"] = error
+                        break
                     send_report["failed_count"] += 1
                     history_detail = result_data.get("history_detail", f"发送失败: {error}")
                     update_job_status(db, job["id"], "error")
@@ -1465,19 +1523,6 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                     # Progressive backoff on errors
                     pause_duration = backoff.record_error()
                     add_risk_event(db, "send_error", f"{error} (连续{backoff._consecutive_errors}次)")
-
-                    # If we encounter rate limiting, stop immediately
-                    if error in ["captcha", "rate_limit", "blocked"]:
-                        console.print(f"\n[red]⚠ 检测到风控信号: {error}，安全暂停[/red]")
-                        add_risk_event(db, error, f"触发风控: {error}")
-                        lock_minutes = config.get("safety", {}).get("risk_lock_minutes", 10)
-                        try:
-                            lock_minutes = max(int(lock_minutes), 1)
-                        except (TypeError, ValueError):
-                            lock_minutes = 10
-                        set_platform_safety_lock(db, error, minutes=lock_minutes)
-                        send_report["stop_reason"] = error
-                        break
 
                     # If too many consecutive errors, pause
                     if backoff.should_pause_long:

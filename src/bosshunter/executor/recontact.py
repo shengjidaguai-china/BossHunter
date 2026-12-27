@@ -324,6 +324,8 @@ def send_recontacts(config: dict, *, db_path: Path | None = None) -> dict:
                         report["stop_reason"] = "send_unconfirmed"
                         break
                     if error in {"daily_platform_page_limit", "persistent_risk_lock", "captcha", "rate_limit", "blocked"}:
+                        if error in {"captcha", "rate_limit", "blocked"}:
+                            access.lock(error)
                         report["stop_reason"] = error
                         break
                     if error in {"conversation_unverified", "existing_chat_popup", "no_chat_button", "no_chat_input",
