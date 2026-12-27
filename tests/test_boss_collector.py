@@ -911,6 +911,70 @@ class BossEdgeCaseTests(TestCase):
         self.assertEqual(result.status, "stopped")
         self.assertEqual(result.reason_code, "user_stopped")
 
+    def test_close_tab_failure_still_recycles_both_tabs_and_keeps_result(self):
+        # Scroll-list mode owns two tabs (search + detail). Closing is
+        # best-effort cleanup: if closing the detail tab raises (e.g. the
+        # browser runtime died mid-run), the search tab must still be
+        # recycled and the finished collection result must not be replaced
+        # by the cleanup error.
+        from bosshunter.collection.platforms.boss import JS_IS_SCROLL_LIST
+
+        job = {
+            "title": "AI 工程师", "salary": "20-30K", "company": "测试公司",
+            "experience": "3-5年", "education": "本科",
+            "url": "/job_detail/test001.html",
+        }
+        detail = {"title": "AI 工程师", "company": "测试公司", "jd": "负责开发"}
+
+        def evaluate(_target, script):
+            if script == JS_DETECT_COLLECTION_RISK:
+                return json.dumps({"risk": None})
+            if script == JS_EXTRACT_LIST:
+                return json.dumps([job])
+            if script == JS_EXTRACT_DETAIL:
+                return json.dumps(detail)
+            if script == JS_IS_SCROLL_LIST:
+                return True
+            return "{}"
+
+        opened = iter(["search-tab", "detail-tab"])
+        closed = []
+
+        def close_tab(target):
+            closed.append(target)
+            raise RuntimeError("browser runtime gone")
+
+        browser = BossBrowser(
+            new_tab=lambda url, **_kw: next(opened),
+            close_tab=close_tab,
+            evaluate=evaluate,
+            navigate=lambda _t, _u: True,
+            scroll=lambda *_a, **_kw: True,
+            wait_for_load=lambda *_a, **_kw: True,
+        )
+        collected = []
+        hooks = CollectorHooks(
+            stop_event=None,
+            on_list_candidate=lambda _c: True,
+            on_candidate=lambda c: collected.append(c) or True,
+            on_parse_failed=lambda _r: None,
+            on_event=lambda **_kw: None,
+        )
+        throttle = MagicMock()
+        throttle.wait.return_value = False
+        result = BossCollector(
+            browser=browser,
+            sleep=lambda _: None,
+            throttle_factory=lambda **_kw: throttle,
+        ).collect(
+            PlatformCollectionRequest("boss", ["AI"], ["北京"], {"北京": "101010100"}, max_pages=1),
+            hooks,
+        )
+        self.assertEqual(closed, ["detail-tab", "search-tab"])
+        self.assertEqual(len(collected), 1)
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.reason_code, "search_exhausted")
+
 
 class BossDetailScriptTests(TestCase):
     def test_detail_script_reads_hr_card_before_company_attr(self):
