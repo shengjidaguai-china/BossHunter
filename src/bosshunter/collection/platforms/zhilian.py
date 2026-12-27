@@ -96,7 +96,7 @@ def load_zhilian_city_snapshot() -> dict[str, Any]:
     """Load the isolated, local-only 智联 city snapshot without network access."""
     try:
         payload = json.loads(CITY_SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (OSError, json.JSONDecodeError, TypeError, RecursionError):
         payload = {}
     cities = payload.get("cities") if isinstance(payload, dict) and isinstance(payload.get("cities"), list) else []
     return {
@@ -370,7 +370,7 @@ def _payload(raw: Any) -> dict[str, Any]:
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             return {}
     return raw if isinstance(raw, dict) else {}
 
@@ -404,7 +404,7 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
 
     try:
         data = json.loads(stripped)
-    except (json.JSONDecodeError, TypeError):
+    except (json.JSONDecodeError, TypeError, RecursionError):
         return {"ok": False, "level": 1, "signal": "parse_error",
                 "note": "JSON 解析失败", "jobs": [], "total": 0}
 
@@ -912,7 +912,7 @@ class ZhilianCollector:
         if isinstance(value, str):
             try:
                 value = json.loads(value)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, RecursionError):
                 return {}
         return value if isinstance(value, dict) else {}
 
@@ -1379,7 +1379,7 @@ class ZhilianCollector:
                                 raise CollectionError("selector_changed", "智联列表返回格式无效")
                         except CollectionBlockedError as exc:
                             return PlatformCollectionResult(self.platform, "blocked", exc.code, exc.message)
-                        except (CollectionError, json.JSONDecodeError, TypeError) as exc:
+                        except (CollectionError, json.JSONDecodeError, TypeError, RecursionError) as exc:
                             code = exc.code if isinstance(exc, CollectionError) else "selector_changed"
                             message = str(exc) or "智联列表解析失败，可能是页面结构变化"
                             return PlatformCollectionResult(self.platform, "blocked", code, message)
@@ -1439,7 +1439,7 @@ class ZhilianCollector:
                                     final = self._candidate_from_detail(detail, base)
                                     if not final.title or not final.company or not final.url or not final.jd:
                                         raise CollectionError("parse_failed", "智联侧栏详情缺少职位、公司、链接或 JD")
-                                except (CollectionError, json.JSONDecodeError, TypeError, ValueError) as exc:
+                                except (CollectionError, json.JSONDecodeError, TypeError, ValueError, RecursionError) as exc:
                                     hooks.on_parse_failed(str(exc) or "智联侧栏详情解析失败")
                                     continue
                                 salary_reason = self._salary_block_reason(final)
@@ -1524,7 +1524,7 @@ class ZhilianCollector:
                                     raise CollectionError("parse_failed", "智联详情缺少职位、公司、链接或 JD")
                             except CollectionBlockedError as exc:
                                 return PlatformCollectionResult(self.platform, "blocked", exc.code, exc.message)
-                            except (CollectionError, json.JSONDecodeError, TypeError) as exc:
+                            except (CollectionError, json.JSONDecodeError, TypeError, RecursionError) as exc:
                                 hooks.on_parse_failed(str(exc) or "智联详情解析失败")
                                 continue
                             if not hooks.on_candidate(final):

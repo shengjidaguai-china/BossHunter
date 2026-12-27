@@ -143,7 +143,7 @@ CITY_SNAPSHOT_PATH = Path(__file__).resolve().parents[2] / "data" / "51job_citie
 def load_51job_city_snapshot() -> dict[str, Any]:
     try:
         payload = json.loads(CITY_SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (OSError, json.JSONDecodeError, TypeError, RecursionError):
         payload = {}
     cities = payload.get("cities") if isinstance(payload, dict) and isinstance(payload.get("cities"), list) else []
     if not cities:
@@ -239,16 +239,6 @@ def _parse_salary_range(salary: str) -> tuple[float, float] | None:
         lo_k = float(cn_range_plain.group(1)) * 10
         hi_k = float(cn_range_plain.group(2)) * 10
         return (round(min(lo_k, hi_k), 1), round(max(lo_k, hi_k), 1))
-
-    # Single-value annual/daily salaries must not be read as monthly pay:
-    # convert 万/年 like the yearly range above, and treat 千/天 (or 万/天)
-    # as unparseable monthly salary, matching the prefilter's daily handling.
-    single_yearly = re.search(r"(\d+(?:\.\d+)?)\s*万\s*/\s*年", normalized)
-    if single_yearly:
-        value = round(float(single_yearly.group(1)) * 10000 / 12 / 1000, 1)
-        return value, value
-    if re.search(r"\d+(?:\.\d+)?\s*[千万]\s*/\s*天", normalized):
-        return None
 
     cn_single_wan = re.search(r"(\d+(?:\.\d+)?)\s*万", normalized)
     if cn_single_wan:
@@ -350,7 +340,7 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
 
     try:
         data = json.loads(stripped)
-    except (json.JSONDecodeError, TypeError):
+    except (json.JSONDecodeError, TypeError, RecursionError):
         return {"ok": False, "level": 1, "signal": "parse_error",
                 "note": "JSON 解析失败", "jobs": [], "total": 0}
 
@@ -498,7 +488,7 @@ def _payload(raw: Any) -> dict[str, Any]:
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             return {}
     return raw if isinstance(raw, dict) else {}
 
@@ -602,39 +592,30 @@ class Job51Collector:
         item: dict, city: str, code: str, keyword: str
     ) -> JobCandidate | None:
         """把 51job API item 转成平台中立的 JobCandidate（含 jobDescribe 作为 jd）。"""
-        if not isinstance(item, dict):
-            return None
-
-        def text(value: object) -> str:
-            # API field types can drift (numbers, lists, objects); a malformed
-            # optional field degrades to "" instead of crashing the whole run.
-            return value.strip() if isinstance(value, str) else ""
-
-        raw_id = item.get("jobId")
-        job_id = str(raw_id).strip() if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool) else ""
-        title = text(item.get("jobName"))
+        job_id = str(item.get("jobId") or "").strip()
+        title = (item.get("jobName") or "").strip()
         if not job_id or not title:
             return None
-        year = text(item.get("workYearString"))
-        degree = text(item.get("degreeString"))
+        year = (item.get("workYearString") or "").strip()
+        degree = (item.get("degreeString") or "").strip()
         experience = (year + "·" + degree) if (year and degree) else (year or degree)
-        area_str = text(item.get("jobAreaString"))
+        area_str = str(item.get("jobAreaString") or "").strip()
         resolved_city = (area_str.split("·")[0].strip() if area_str else city)
         return JobCandidate(
             platform="51job",
             source_job_id=job_id,
             title=title,
-            company=text(item.get("fullCompanyName")) or text(item.get("companyName")),
-            salary=text(item.get("provideSalaryString")),
+            company=(item.get("fullCompanyName") or item.get("companyName") or "").strip(),
+            salary=(item.get("provideSalaryString") or "").strip(),
             city=resolved_city,
             city_code=code,
             experience=experience,
-            jd=text(item.get("jobDescribe")),
-            hr_name=text(item.get("hrName")),
-            hr_title=text(item.get("hrPosition")),
-            company_size=text(item.get("companySizeString")),
-            company_industry=text(item.get("industryType1Str")),
-            url=text(item.get("jobHref")),
+            jd=(item.get("jobDescribe") or "").strip(),
+            hr_name=(item.get("hrName") or "").strip(),
+            hr_title=(item.get("hrPosition") or "").strip(),
+            company_size=(item.get("companySizeString") or "").strip(),
+            company_industry=(item.get("industryType1Str") or "").strip(),
+            url=(item.get("jobHref") or "").strip(),
             source_keyword=keyword,
         )
 
