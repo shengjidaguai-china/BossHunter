@@ -335,12 +335,18 @@ def _parse_total(value: object, fallback: int = 0) -> int:
     strings keep parsing as before; negatives clamp to 0; bools are not
     counts and also degrade to the fallback.
     """
+    parsed = _try_parse_total(value)
+    return parsed if parsed is not None else max(fallback, 0)
+
+
+def _try_parse_total(value: object) -> int | None:
+    """Parse a total count, or ``None`` when the value is not a usable count."""
     if isinstance(value, bool):
-        return max(fallback, 0)
+        return None
     try:
         return max(int(value), 0)  # type: ignore[arg-type]
     except (TypeError, ValueError, OverflowError):
-        return max(fallback, 0)
+        return None
 
 
 def _analyze_api_response(http_status: int, content_type: str, body: str) -> dict:
@@ -384,8 +390,12 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
     items = job_block.get("items")
     if not isinstance(items, list):
         items = []
-    total = job_block.get("totalCount") or job_block.get("total") or len(items)
-    total_value = _parse_total(total, len(items))
+    raw_total = job_block.get("totalCount") or job_block.get("total")
+    total_value = _parse_total(raw_total or len(items), len(items))
+    # total 缺失/畸形时 total_value 只是本页条数的降级值，不是全词总数：
+    # 标记不可信，_real_last_page 不得据此收窄有效页数（满页时会误判末页=1，
+    # 静默截断后续分页）。total 字段本身保持原降级语义不变。
+    total_known = bool(raw_total) and _try_parse_total(raw_total) is not None
 
     if status != "1":
         combined = (message + " " + str(resultbody)[:200]).lower()
@@ -394,19 +404,20 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
         signal = "hard_risk" if level == 3 else "api_limited"
         return {"ok": False, "level": level, "signal": signal,
                 "note": f"status={status} message={message or '(空)'}",
-                "jobs": [], "total": total_value}
+                "jobs": [], "total": total_value, "total_known": total_known}
 
     if not items:
         if total_value == 0:
             return {"ok": True, "level": 0, "signal": "no_results",
                     "note": "status=1 且搜索结果为空",
-                    "jobs": [], "total": 0}
+                    "jobs": [], "total": 0, "total_known": total_known}
         return {"ok": False, "level": 2, "signal": "empty_items",
                 "note": f"status=1 但 items 为空（total={total_value}）",
-                "jobs": [], "total": total_value}
+                "jobs": [], "total": total_value, "total_known": total_known}
 
     return {"ok": True, "level": 0, "signal": "ok",
-            "note": "正常", "jobs": items, "total": total_value}
+            "note": "正常", "jobs": items, "total": total_value,
+            "total_known": total_known}
 
 
 def _reason_code_for(analysis: dict) -> str:
@@ -1076,7 +1087,11 @@ class Job51Collector:
         这是「设定 50 页、实际只 30 页」场景的第一道防线：把热区 ±3 外扩收窄到
         真实末页内，避免翻到「不存在的页」时拿到 HTML → 被误判 non_json（L3）→
         误停整个平台任务。fallback 为拿不到 total 时的兜底页数（保持原上限）。
+        total 缺失/畸形时 analysis["total"] 只是本页条数的降级值
+        （total_known=False），同样保持原上限，不得反推末页。
         """
+        if analysis.get("total_known") is False:
+            return fallback
         total = _parse_total(analysis.get("total"), 0)
         if total <= 0:
             return fallback
