@@ -47,6 +47,8 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
   const [message, setMessage] = useState('')
   const runsRequestRef = useRef<AbortController | null>(null)
   const runsRequestRevisionRef = useRef(0)
+  const previewRequestRef = useRef<AbortController | null>(null)
+  const previewRevisionRef = useRef(0)
 
   const normalizedLimit = limitText.trim()
   const limitValid = normalizedLimit === ''
@@ -59,11 +61,17 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
   }, [limitText])
 
   const loadPreview = async () => {
+    previewRequestRef.current?.abort()
+    const revision = ++previewRevisionRef.current
     if (!limitValid) {
+      previewRequestRef.current = null
       setPreview(null)
+      setLoading(false)
       setMessage('评分数量请输入 1 到 10000 的整数，或输入“全部”。')
       return
     }
+    const controller = new AbortController()
+    previewRequestRef.current = controller
     setLoading(true)
     setMessage('')
     try {
@@ -72,16 +80,20 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
       const res = await fetch('/api/scoring/preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({ options: { scope, limit, job_ids: jobIds, force_rescore: forceRescore } }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || '无法生成评分预览')
-      setPreview(data)
+      if (!controller.signal.aborted && revision === previewRevisionRef.current) setPreview(data)
     } catch (err) {
-      setPreview(null)
-      setMessage(err instanceof Error ? err.message : '无法生成评分预览')
+      if (!controller.signal.aborted && revision === previewRevisionRef.current) {
+        setPreview(null)
+        setMessage(err instanceof Error ? err.message : '无法生成评分预览')
+      }
     } finally {
-      setLoading(false)
+      if (previewRequestRef.current === controller) previewRequestRef.current = null
+      if (revision === previewRevisionRef.current) setLoading(false)
     }
   }
 
@@ -96,7 +108,8 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
     const controller = new AbortController()
     const revision = ++runsRequestRevisionRef.current
     runsRequestRef.current = controller
-    const timeout = window.setTimeout(() => controller.abort(), 15000)
+    let timedOut = false
+    const timeout = window.setTimeout(() => { timedOut = true; controller.abort() }, 15000)
     try {
       const res = await fetch('/api/scoring/runs', { cache: 'no-store', signal: controller.signal })
       if (!res.ok) throw new Error('无法刷新评分进度，请检查服务连接。')
@@ -107,8 +120,8 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
         setRunsError('')
       }
     } catch {
-      if (!controller.signal.aborted && runsRequestRef.current === controller && revision === runsRequestRevisionRef.current) {
-        setRunsError('无法刷新评分进度，请检查服务连接。')
+      if ((timedOut || !controller.signal.aborted) && runsRequestRef.current === controller && revision === runsRequestRevisionRef.current) {
+        setRunsError(timedOut ? '刷新评分进度超时，请检查服务连接。' : '无法刷新评分进度，请检查服务连接。')
       }
     } finally {
       window.clearTimeout(timeout)
@@ -129,10 +142,23 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
   }, [open, loadRuns])
 
   useEffect(() => {
-    if (open) {
-      void loadPreview()
+    if (!open) return
+    void loadPreview()
+    return () => {
+      previewRevisionRef.current += 1
+      previewRequestRef.current?.abort()
+      previewRequestRef.current = null
     }
   }, [open, scope, limit, selectedJobIds.join(',')])
+
+  useEffect(() => {
+    if (!open || loading) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) onClose()
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [open, loading, onClose])
 
   if (!open) return null
 
@@ -157,6 +183,7 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
   }
 
   const runAction = async (run: ScoringRun, action: 'pause' | 'resume' | 'end') => {
+    if (loading) return
     setLoading(true)
     setMessage('')
     try {
@@ -176,12 +203,12 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
   const activeRun = runs.find(run => ['running', 'stopping', 'paused'].includes(run.status))
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-5">
+    <div role="dialog" aria-modal="true" aria-labelledby="score-jobs-dialog-title" className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-5">
       <div className="w-full max-w-xl rounded-3xl border border-card-border bg-card p-6 shadow-2xl">
         <div className="flex items-start justify-between gap-4">
           <div>
             <div className="text-xs font-black tracking-[0.18em] text-primary">AI SCORING</div>
-            <h3 className="mt-1 text-2xl font-black">单独 AI 评分</h3>
+            <h3 id="score-jobs-dialog-title" className="mt-1 text-2xl font-black">单独 AI 评分</h3>
             <p className="mt-1 text-sm leading-6 text-muted">复用当前岗位池，不重新采集岗位；进入投递链路的岗位不会重评。</p>
           </div>
           <Button variant="secondary" size="sm" onClick={onClose}>关闭</Button>
@@ -211,7 +238,7 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
           </div>
           {runs.filter(run => ['running', 'stopping', 'paused'].includes(run.status)).slice(0, 3).map(run => (
             <div key={run.id} className="rounded-2xl border border-card-border bg-surface p-3 text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-black">{run.status === 'running' ? '评分中' : run.status === 'stopping' ? '正在结束' : '已暂停'} · 剩余 {run.remaining_job_ids.length} 个岗位</span><div className="flex gap-2">{run.status === 'running' && <Button variant="secondary" size="sm" onClick={() => void runAction(run, 'pause')}>暂停</Button>}{run.recoverable && <Button size="sm" onClick={() => void runAction(run, 'resume')}>继续</Button>}<Button variant="ghost" size="sm" disabled={loading || run.status === 'stopping'} onClick={() => void runAction(run, 'end')}>结束</Button></div></div>
+              <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-black">{run.status === 'running' ? '评分中' : run.status === 'stopping' ? '正在结束' : '已暂停'} · 剩余 {run.remaining_job_ids.length} 个岗位</span><div className="flex gap-2">{run.status === 'running' && <Button variant="secondary" size="sm" disabled={loading} onClick={() => void runAction(run, 'pause')}>暂停</Button>}{run.recoverable && <Button size="sm" disabled={loading} onClick={() => void runAction(run, 'resume')}>继续</Button>}<Button variant="ghost" size="sm" disabled={loading || run.status === 'stopping'} onClick={() => void runAction(run, 'end')}>结束</Button></div></div>
               <ScoringProgress metrics={run.progress} status={run.status} />
               {run.pause_reason && <p className="mt-1 text-xs text-muted">{run.pause_reason}</p>}
             </div>

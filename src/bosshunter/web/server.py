@@ -448,7 +448,7 @@ def _preflight_messages(mode: str, config: dict, options: dict | None = None) ->
 			return messages
 		if collection_options.get("auto_score"):
 			resume_path = config.get("profile", {}).get("resume_path", "")
-			if not resume_path or not Path(str(resume_path)).exists():
+			if not resume_path or not Path(str(resume_path)).is_file():
 				messages.append("自动评分前请先在配置页上传 .md、.docx 或 .pdf 简历。")
 			if not (get_ai_api_key(config) or ai_uses_no_auth(config) or local_ai_authorized(config)):
 				messages.append("选择自动评分后，请先配置 AI API Key 或验证授权本机 AI 工具。")
@@ -456,7 +456,7 @@ def _preflight_messages(mode: str, config: dict, options: dict | None = None) ->
 
 	profile = config.get("profile", {})
 	resume_path = profile.get("resume_path", "")
-	if mode in {"full", "rescore"} and (not resume_path or not Path(str(resume_path)).exists()):
+	if mode in {"full", "rescore"} and (not resume_path or not Path(str(resume_path)).is_file()):
 		messages.append("请先在配置页上传 .md、.docx 或 .pdf 简历。")
 
 	if mode == "full":
@@ -487,7 +487,7 @@ def _task_config(extra: dict | None = None) -> dict:
 
 
 def _log(task: WorkbenchTask, message: str) -> None:
-	task.logs.append(message)
+	task.append_log(message)
 
 
 def _record_collect_progress(task: WorkbenchTask, state: dict) -> None:
@@ -1875,17 +1875,29 @@ def _api_scoring_resume(run_id):
 	if not remaining:
 		completed = update_scoring_run(db_path, run_id, status="completed", remaining_job_ids=[])
 		return _json_response(completed)
+	task_started = False
 	try:
 		update_scoring_run(db_path, run_id, status="running", remaining_job_ids=remaining)
 		task = task_runner.start("score", _task_config({
 			"_score_run_id": run_id,
 			"_score_options": {"job_ids": remaining, "force_rescore": force_rescore},
 		}))
+		task_started = True
 		update_scoring_run(db_path, run_id, task_id=str(task["id"]))
 		return _json_response({"run": get_scoring_run(db_path, run_id), "task": task})
 	except TaskAlreadyRunningError as exc:
 		update_scoring_run(db_path, run_id, status="paused", pause_reason=str(exc))
 		return _json_response({"error": str(exc)}, 409)
+	except Exception as exc:
+		if not task_started:
+			# The run was already flipped to running; without a worker it
+			# would stay running forever and block new scoring runs.
+			update_scoring_run(
+				db_path, run_id, status="paused",
+				pause_reason="恢复评分失败，可继续或结束剩余任务",
+				error=str(exc)[:1000],
+			)
+		return _json_response({"error": "恢复评分失败"}, 500)
 
 
 @app.route("/api/scoring/runs/<run_id>/end", method="POST")
@@ -2538,18 +2550,38 @@ def api_job_score_trace(job_id):
 
 @app.route("/api/jobs/<job_id>/mark-resume-sent", method="POST")
 def api_job_mark_resume_sent(job_id):
-	db = _get_web_db()
-	try:
-		row = db.execute("SELECT source_platform FROM jobs WHERE id = ? AND deleted_at IS NULL", (job_id,)).fetchone()
-		if not row:
-			return _json_response({"error": "岗位不存在或已进入回收站"}, 404)
-		if not platform_supports(str(row["source_platform"] or "boss"), "deliver"):
-			return _json_response({"error": "该岗位来源平台当前不支持投递或简历发送链路"}, 403)
-		update_job_status(db, job_id, "resume_sent")
-		add_history(db, job_id, "resume_sent", "Web Dashboard 标记定制简历已发送")
-		return _json_response({"success": True})
-	finally:
-		db.close()
+	# The dashboard only offers this action from the needs_resume todo list
+	# (HR asked for the resume and the tailored file is waiting to be sent by
+	# hand), so that is the only state it may be marked from. Guard it like
+	# the other job mutations: under the mutation lock, not while a
+	# background task is running, and idempotently for repeat clicks.
+	with job_mutation_lock:
+		conflict = _active_task_mutation_error()
+		if conflict is not None:
+			return conflict
+		db = _get_web_db()
+		try:
+			row = db.execute(
+				"SELECT status, source_platform FROM jobs WHERE id = ? AND deleted_at IS NULL",
+				(job_id,),
+			).fetchone()
+			if not row:
+				return _json_response({"error": "岗位不存在或已进入回收站"}, 404)
+			if not platform_supports(str(row["source_platform"] or "boss"), "deliver"):
+				return _json_response({"error": "该岗位来源平台当前不支持投递或简历发送链路"}, 403)
+			status = str(row["status"] or "")
+			if status == "resume_sent":
+				return _json_response({"success": True, "already_marked": True})
+			if status != "needs_resume":
+				return _json_response({
+					"error": "只有待手动发简历的岗位才能标记简历已发送",
+					"code": "resume_sent_status_blocked",
+				}, 409)
+			update_job_status(db, job_id, "resume_sent")
+			add_history(db, job_id, "resume_sent", "Web Dashboard 标记定制简历已发送")
+			return _json_response({"success": True})
+		finally:
+			db.close()
 
 
 @app.route("/api/jobs/<job_id>/resume/download")
@@ -2852,6 +2884,11 @@ def api_history_resume_retry(history_id):
 
 @app.route("/api/history/<history_id>/resume-dismiss", method="POST")
 def api_history_resume_dismiss(history_id):
+	with job_mutation_lock:
+		return _api_history_resume_dismiss_locked(history_id)
+
+
+def _api_history_resume_dismiss_locked(history_id):
 	db = _get_web_db()
 	try:
 		row = db.execute(
@@ -2862,6 +2899,27 @@ def api_history_resume_dismiss(history_id):
 			return _json_response({"error": "简历失败记录不存在"}, 404)
 		if row["action"] != "resume_failed":
 			return _json_response({"error": "只能忽略简历生成失败记录"}, 400)
+		latest_failure = db.execute(
+			"SELECT MAX(id) AS id FROM history WHERE job_id = ? AND action = 'resume_failed'",
+			(row["job_id"],),
+		).fetchone()
+		if not latest_failure or int(latest_failure["id"] or 0) != int(row["id"]):
+			# Dismissing a stale failure would also resolve the newer one,
+			# because resolution is keyed on any later dismissed row.
+			return _json_response({"error": "这条失败记录已不是最新一轮，请刷新后处理最新记录"}, 409)
+		already_resolved = db.execute(
+			"""
+			SELECT 1
+			FROM history
+			WHERE job_id = ?
+			  AND id > ?
+			  AND action IN ('needs_resume', 'resume_sent', 'resume_failed_dismissed')
+			LIMIT 1
+			""",
+			(row["job_id"], row["id"]),
+		).fetchone()
+		if already_resolved:
+			return _json_response({"success": True, "already_resolved": True, "message": "这轮简历失败已处理。"})
 
 		add_history(
 			db,
@@ -3720,14 +3778,15 @@ def api_resume_upload():
 			config.get("profile", {}).get("resume_path") or None,
 			BASE_DIR,
 		)
+		original_pdf_bytes = content if upload_keeps_original_pdf(raw_name) else None
 		final_name = select_resume_markdown_filename(
 			RESUME_DIR,
 			safe_name,
 			stored_content,
 			active_path,
+			original_pdf_bytes=original_pdf_bytes,
 		)
 		dest = RESUME_DIR / final_name
-		original_pdf_bytes = content if upload_keeps_original_pdf(raw_name) else None
 		write_resume_artifacts(dest, stored_content, original_pdf_bytes=original_pdf_bytes)
 
 		# Always store an absolute path so AI/preflight can Path(...).exists() directly.

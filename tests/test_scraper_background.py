@@ -6,12 +6,30 @@ from threading import Event
 from unittest.mock import MagicMock, call, patch
 
 from bosshunter.db import get_db
-from bosshunter.scraper.jobs import scrape_jobs
+from bosshunter.scraper.jobs import _legacy_request, scrape_jobs
 from bosshunter.web.server import _execute_collect
 from bosshunter.web.tasks import WorkbenchTask
 from bosshunter.collection.models import JobCandidate, PlatformCollectionResult
 from bosshunter.collection.orchestrator import CollectionOrchestrator
 from bosshunter.collection.registry import CollectorRegistry
+
+
+class LegacyRequestStringConfigTests(unittest.TestCase):
+    def test_scalar_keyword_and_city_are_single_entries_not_characters(self):
+        request = _legacy_request({"search": {"cities": "北京"}}, "Python工程师")
+        self.assertEqual(request.keywords, ["Python工程师"])
+        self.assertEqual(request.cities, ["北京"])
+
+    def test_scalar_target_cities_fallback_is_single_entry(self):
+        request = _legacy_request({"profile": {"target_cities": "上海"}}, ["AI"])
+        self.assertEqual(request.cities, ["上海"])
+
+    def test_non_list_scalars_do_not_raise_or_split(self):
+        request = _legacy_request(
+            {"search": {"cities": 123}, "profile": {"target_cities": ["杭州"]}}, 456
+        )
+        self.assertEqual(request.keywords, [])
+        self.assertEqual(request.cities, ["杭州"])
 
 
 class ScraperBackgroundTests(unittest.TestCase):
