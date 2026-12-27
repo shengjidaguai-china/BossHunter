@@ -76,11 +76,14 @@ def update_scoring_run(
 ) -> dict[str, Any] | None:
 	sets = ["updated_at = CURRENT_TIMESTAMP"]
 	params: list[Any] = []
+	protect_stopping = status is not None and status != "stopped"
 	for column, value in (("status", status), ("task_id", task_id), ("pause_reason", pause_reason), ("error", error)):
 		if value is not None:
 			# A late checkpoint must not undo an explicit request to end the run.
 			if column == "status" and value != "stopped":
 				sets.append("status = CASE WHEN status = 'stopping' THEN status ELSE ? END")
+			elif column in {"pause_reason", "error"} and protect_stopping:
+				sets.append(f"{column} = CASE WHEN status = 'stopping' THEN {column} ELSE ? END")
 			else:
 				sets.append(f"{column} = ?")
 			params.append(str(value)[:1000])
@@ -91,9 +94,16 @@ def update_scoring_run(
 		sets.append("progress_json = ?")
 		params.append(_json_text(progress, {}))
 	if status in TERMINAL_RUN_STATUSES:
-		sets.append("finished_at = CURRENT_TIMESTAMP")
+		if status != "stopped":
+			sets.append("finished_at = CASE WHEN status = 'stopping' THEN finished_at ELSE CURRENT_TIMESTAMP END")
+		else:
+			sets.append("finished_at = CURRENT_TIMESTAMP")
 	elif status == "running":
-		sets.extend(["finished_at = NULL", "pause_reason = NULL", "error = NULL"])
+		sets.extend([
+			"finished_at = CASE WHEN status = 'stopping' THEN finished_at ELSE NULL END",
+			"pause_reason = CASE WHEN status = 'stopping' THEN pause_reason ELSE NULL END",
+			"error = CASE WHEN status = 'stopping' THEN error ELSE NULL END",
+		])
 	params.append(run_id)
 	where = "id = ?"
 	if status is not None:
