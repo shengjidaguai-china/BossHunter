@@ -31,6 +31,29 @@ describe('ScoreJobsDialog progress polling', () => {
     expect(fetchMock.mock.calls.length).toBe(calls)
   })
 
+  it('ignores stale preview responses when scope changes rapidly', async () => {
+    let resolveFirst!: (value: Response) => void
+    let previewCall = 0
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      if (String(input) === '/api/scoring/preview') {
+        previewCall += 1
+        if (previewCall === 1) {
+          return new Promise<Response>(resolve => { resolveFirst = resolve })
+        }
+        return Promise.resolve(new Response(JSON.stringify({ eligible_jobs: 2, skipped_jobs: 0, first_attempt_requests: 2, max_possible_requests: 4 }), { status: 200 }))
+      }
+      return Promise.resolve(new Response(JSON.stringify([]), { status: 200 }))
+    }))
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('评分范围'), { target: { value: 'all_scored' } })
+    expect(await screen.findByText('4')).toBeTruthy()
+    await act(async () => {
+      resolveFirst(new Response(JSON.stringify({ eligible_jobs: 500, skipped_jobs: 0, first_attempt_requests: 500, max_possible_requests: 1000 }), { status: 200 }))
+    })
+    expect(screen.queryByText('1000')).toBeNull()
+    expect(screen.getByText('4')).toBeTruthy()
+  })
+
   it('does not start an overlapping poll while the previous run response is slow', async () => {
     vi.useFakeTimers()
     let resolveFirst!: (value: Response) => void
