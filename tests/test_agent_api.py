@@ -78,6 +78,37 @@ class AgentPreferencesTests(unittest.TestCase):
         updated, _ = apply_preferences(config, {"keywords": ["AI"]})
         self.assertEqual(updated["platforms"]["boss"]["search"]["keywords"], ["AI"])
 
+    def test_fractional_and_string_numbers_are_not_silently_truncated_or_coerced(self):
+        # int() truncation used to turn salary.max=0.9 into 0 (no upper
+        # bound), let 100.9/-0.9 slip past the range check, and accept
+        # numeric strings such as "1_0" from a structured agent request.
+        for patch in (
+            {"salary": {"min": 0, "max": 0.9}},
+            {"salary": {"min": -0.5, "max": 20}},
+            {"score_threshold": 71.9},
+            {"score_threshold": 100.9},
+            {"score_threshold": -0.9},
+            {"score_threshold": "71"},
+            {"score_threshold": "1_0"},
+            {"max_pages": 2.9},
+            {"max_pages": {"boss": 2.9}},
+            {"max_pages": "3"},
+        ):
+            with self.subTest(patch=patch):
+                with self.assertRaisesRegex(AgentRequestError, "必须是整数"):
+                    apply_preferences(load_config(), patch)
+
+        # Integral JSON numbers (71.0) and plain ints stay accepted.
+        updated, _ = apply_preferences(load_config(), {
+            "salary": {"min": 20.0, "max": 35},
+            "score_threshold": 71.0,
+            "max_pages": 2.0,
+        })
+        self.assertEqual(updated["profile"]["salary_min"], 20)
+        self.assertEqual(updated["profile"]["salary_max"], 35)
+        self.assertEqual(updated["scoring"]["threshold"], 71)
+        self.assertEqual(updated["search"]["max_pages"], 2)
+
     def test_non_finite_numbers_are_rejected_as_request_errors(self):
         # JSON parsers may decode Infinity/-Infinity/NaN literals to floats;
         # int(inf) raises OverflowError, which must not escape as a 500.
