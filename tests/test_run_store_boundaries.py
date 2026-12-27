@@ -190,6 +190,24 @@ def test_collected_job_ids_merge_ignores_non_list_json():
     assert get_collection_run(db, "bad-json")["collected_job_ids"] == ["j2"]
 
 
+def test_checkpoint_helpers_round_trip_with_immediate_tx():
+    from bosshunter.collection_run_store import save_boss_checkpoint, save_city_state
+    from bosshunter.db import get_db
+
+    db = _tmp_db()
+    create_collection_run(db, run_id="cp-1", options={}, platform_states={})
+    conn = get_db(db)
+    try:
+        save_boss_checkpoint(conn, "cp-1", {"[\"北京\", \"AI\"]": 2})
+        save_city_state(conn, "cp-1", "北京", {"status": "completed_scope"})
+    finally:
+        conn.close()
+    cp = get_collection_run(db, "cp-1")["boss_checkpoint"]
+    assert cp["version"] == 2
+    assert cp["pages"] == {"[\"北京\", \"AI\"]": 2}
+    assert cp["cities"]["北京"] == {"status": "completed_scope"}
+
+
 def test_terminal_run_statuses_are_consistent():
     # 防御性测试：确保 TERMINAL_RUN_STATUSES 与 update 逻辑认知一致，
     # 后续若有人改动常量不会破坏终态判断。
