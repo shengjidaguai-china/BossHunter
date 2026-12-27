@@ -471,14 +471,29 @@ def _detect_rejection(messages: list[dict]) -> bool:
     """Check if HR is rejecting in messages AFTER user's last reply."""
     rejection_keywords = ["不合适", "不匹配", "不太合适", "暂时没有", "不符合", "不太符合",
                           "很遗憾", "无法推进", "不考虑", "已招满", "岗位已关闭", "对不起"]
+    # Apologies for a late reply and "no problem for now" reuse rejection
+    # keywords without rejecting anyone; strip those phrases before scanning
+    # so they cannot mask a real rejection elsewhere in the same message.
+    benign_phrases = [
+        "暂时没有其他问题", "暂时没有问题", "暂时没有疑问",
+        "对不起回复晚了", "对不起回复迟了", "对不起回复慢了",
+        "对不起让您久等了", "对不起让你久等了", "对不起久等了",
+        "对不起没及时回复", "对不起未能及时回复",
+        "对不起刚才在开会", "对不起刚才在忙",
+        "很遗憾没能及时回复", "很遗憾未能及时回复", "很遗憾回复晚了",
+    ]
     # Only check HR messages after my last reply
     hr_msgs_after = _get_hr_messages_after_last_reply(messages)
     for msg in hr_msgs_after:
         text = msg["text"]
         if _looks_like_non_rejection_action_card(text):
             continue
+        remaining = str(text or "")
+        for phrase in benign_phrases:
+            pattern = r"[\s，,。.!！~～…]*".join(re.escape(char) for char in phrase)
+            remaining = re.sub(pattern, "", remaining)
         for kw in rejection_keywords:
-            if kw in text:
+            if kw in remaining:
                 return True
     return False
 
