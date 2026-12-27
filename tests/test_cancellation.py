@@ -57,6 +57,41 @@ class CancellationTests(unittest.TestCase):
 
         operation.assert_not_called()
 
+    def test_base_exception_from_operation_propagates_instead_of_hanging(self):
+        # SystemExit/KeyboardInterrupt are not Exception subclasses: if the
+        # worker swallows them by dying silently, the polling loop waits
+        # forever and the failure is masked as a user cancellation.
+        for error in (SystemExit(3), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                stop_event = Event()
+                captured = []
+
+                def operation(error=error):
+                    raise error
+
+                def invoke():
+                    try:
+                        run_cancellable(
+                            operation,
+                            {"_workbench_stop_event": stop_event},
+                            poll_seconds=0.02,
+                        )
+                    except BaseException as exc:  # noqa: BLE001 - assert below
+                        captured.append(exc)
+
+                thread = Thread(target=invoke, daemon=True)
+                thread.start()
+                thread.join(timeout=2)
+                if thread.is_alive():
+                    # Unblock the pre-fix polling loop so the test can fail
+                    # cleanly instead of hanging the suite.
+                    stop_event.set()
+                    thread.join(timeout=2)
+
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(len(captured), 1)
+                self.assertIs(captured[0], error)
+
     def test_monitor_discards_cancelled_ai_reply_without_sending_or_recording(self):
         from bosshunter.executor import monitor
 
