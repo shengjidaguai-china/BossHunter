@@ -1597,8 +1597,8 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
 
     Returns action taken: 'stopped', 'recorded_user_reply', 'skipped_user_replied',
     'recorded_resume_sent', 'skipped_unverified_resume_notice',
-    'skipped_existing_resume', 'rejected', 'needs_resume', 'auto_replied',
-    or 'failed'.
+    'skipped_no_new_hr_message', 'skipped_existing_resume', 'rejected',
+    'needs_resume', 'auto_replied', or 'failed'.
     """
     if stop_requested(config):
         return "stopped"
@@ -1703,6 +1703,16 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
         _record_resume_notice_check(job["id"], conversation)
         close_tab(target_id)
         return "skipped_unverified_resume_notice"
+
+    # A chat-list preview (or an unread badge) is only a candidate signal.
+    # If the full thread has no HR message after our last reply -- an empty
+    # extraction, system cards only, or bubbles whose direction could not be
+    # confirmed -- there is nothing to answer. Never invent a reply (let
+    # alone auto-send one) to a message that was never verified.
+    if not _get_hr_messages_after_last_reply(messages):
+        console.print("[dim]    完整会话中无HR新消息，跳过回复生成[/dim]")
+        close_tab(target_id)
+        return "skipped_no_new_hr_message"
 
     db = get_db()
     existing_pending_reply = _has_existing_pending_reply(db, job["id"], messages)
@@ -2320,6 +2330,7 @@ def monitor_and_send_resumes(config: dict) -> dict:
                 "recorded_user_reply",
                 "recorded_resume_sent",
                 "skipped_unverified_resume_notice",
+                "skipped_no_new_hr_message",
                 "skipped_user_replied",
                 "skipped_existing_resume",
                 "skipped_existing_pending",
