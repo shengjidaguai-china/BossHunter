@@ -105,6 +105,44 @@ class BossCollectorUnitTests(TestCase):
         })
         self.assertNotIn("sortType", build_boss_filter_query(normalized))
 
+    def test_boss_filter_range_label_variants_are_not_silently_dropped(self):
+        # Hand-edited config copied from the site / typed with a Chinese IME
+        # commonly carries en/em dashes, 至/到 range separators, spaces or
+        # full-width digits. Those spellings of a documented scale label must
+        # still apply the filter instead of silently searching unfiltered,
+        # and variants of the same label must deduplicate to one code.
+        normalized = normalize_boss_search_filters({
+            "scale": [
+                "100–499人", "100—499人", "100~499人", "100至499人",
+                "100 - 499 人", "１００-４９９人", "500-999人", "任意规模",
+            ],
+            "experience": ["1－3年"],
+            "salary": ["10-20k"],
+        })
+
+        self.assertEqual(normalized, {
+            "scale": ["100-499人", "500-999人"],
+            "experience": ["1-3年"],
+            "salary": ["10-20K"],
+        })
+        query = parse_qs(build_boss_filter_query(normalized))
+        self.assertEqual(query["scale"], ["303,304"])
+
+    def test_boss_filter_industry_codes_reject_non_ascii_digits(self):
+        # Python's \d matches full-width and Arabic-Indic digits, so those
+        # used to pass validation and be percent-encoded into the query as
+        # garbage codes. Full-width digits normalize to the real code;
+        # other Unicode digits are rejected, and duplicates collapse.
+        normalized = normalize_boss_search_filters({
+            "industry": ["１００００１", "100001", "١٠٠٠٠٢", "200002"],
+        })
+
+        self.assertEqual(normalized, {"industry": ["100001", "200002"]})
+        self.assertEqual(
+            parse_qs(build_boss_filter_query(normalized))["industry"],
+            ["100001,200002"],
+        )
+
     def test_list_script_targets_job_card_wrap(self):
         self.assertIn(".job-card-wrap", JS_EXTRACT_LIST)
         self.assertIn(".job-name", JS_EXTRACT_LIST)
