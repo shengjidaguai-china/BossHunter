@@ -3,6 +3,7 @@
 import json
 import os
 import sqlite3
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -252,6 +253,22 @@ def job_exists(conn: sqlite3.Connection, job_id: str) -> bool:
     return row is not None
 
 
+def _normalize_source_platform(value: Any) -> str:
+    """Canonical platform key: scraped spellings such as ``" BOSS "`` or the
+    full-width ``"ＢＯＳＳ"`` name the same platform as ``"boss"``.  The write
+    path (``insert_job_if_new``) and the dedup lookup must agree on this, or a
+    row stored under a malformed spelling is never recognised as a duplicate.
+    """
+    normalized = unicodedata.normalize("NFKC", str(value or "boss")).strip().lower()
+    return normalized or "boss"
+
+
+def _normalize_source_job_id(value: Any) -> str:
+    """Canonical source id: surrounding whitespace is scrape noise, but case
+    is preserved because platform id tokens may be case-sensitive."""
+    return str(value or "").strip()
+
+
 def job_identity_exists(
     conn: sqlite3.Connection,
     source_platform: str,
@@ -260,10 +277,11 @@ def job_identity_exists(
     legacy_job_id: str | None = None,
 ) -> bool:
     """Check a platform identity while retaining old BOSS id compatibility."""
-    source_platform = str(source_platform or "boss").strip() or "boss"
-    source_job_id = str(source_job_id or "").strip()
+    source_platform = _normalize_source_platform(source_platform)
+    source_job_id = _normalize_source_job_id(source_job_id)
+    legacy_id = str(legacy_job_id or "").strip()
     if not source_job_id:
-        return bool(legacy_job_id and job_exists(conn, str(legacy_job_id)))
+        return bool(legacy_id and job_exists(conn, legacy_id))
     row = conn.execute(
         "SELECT 1 FROM jobs WHERE source_platform = ? AND source_job_id = ? LIMIT 1",
         (source_platform, source_job_id),
@@ -271,8 +289,7 @@ def job_identity_exists(
     if row is not None:
         return True
     if source_platform == "boss":
-        fallback_id = str(legacy_job_id or source_job_id)
-        return job_exists(conn, fallback_id)
+        return job_exists(conn, legacy_id or source_job_id)
     return False
 
 
@@ -553,8 +570,9 @@ def insert_job_if_new(
     table consistent without forcing every caller to plumb a Rules
     instance.
     """
+    source_platform = _normalize_source_platform(job.get("source_platform"))
     values = {
-        "id": str(job.get("id") or ""),
+        "id": str(job.get("id") or "").strip(),
         "title": str(job.get("title") or ""),
         "company": str(job.get("company") or ""),
         "salary": job.get("salary", ""),
@@ -573,13 +591,16 @@ def insert_job_if_new(
         "company_size": job.get("company_size", ""),
         "company_industry": job.get("company_industry", ""),
         "url": job.get("url", ""),
-        "source_platform": str(job.get("source_platform") or "boss"),
-        "source_job_id": str(job.get("source_job_id") or "") or None,
+        "source_platform": source_platform,
+        # A whitespace-only id is missing, not a dedup key: storing it
+        # verbatim would both evade the identity lookup and sit outside the
+        # unique index (which excludes TRIM(source_job_id) = '').
+        "source_job_id": _normalize_source_job_id(job.get("source_job_id")) or None,
         "source_keyword": job.get("source_keyword", ""),
         "source_city_code": job.get("source_city_code", ""),
         "employment_source": (
             BOSS_INTERNSHIP_CARD
-            if str(job.get("source_platform") or "boss") == "boss"
+            if source_platform == "boss"
             and job.get("employment_source") == BOSS_INTERNSHIP_CARD
             else None
         ),
