@@ -106,13 +106,20 @@ def section(body: str, heading: str, end: str) -> str:
 
 _DEGREE = r"(?:博士后|博士|硕士|本科|大专)"
 # Degree mentions the JD explicitly rejects must not become the requirement:
-# 「大专及以下勿投，需本科」is a 本科 job, 「谢绝博士后，本科即可」likewise.
+# 「大专及以下勿投，需本科」is a 本科 job, 「谢绝博士后，本科即可」likewise,
+# as is the postposed form 「大专学历不接受，需本科」/「硕士不要求，本科即可」.
 # 无/非 are deliberately absent: 「无本科勿投」「非本科勿投」require the degree.
+# A postposed verb followed by another object (「本科不接受应届生」
+# 「本科学历不要求工作经验」) negates that object, not the degree, so it
+# only counts at a clause boundary.
 _NEGATED_DEGREE = re.compile(
     r"(?<!不)(?:谢绝|拒绝|不招|不接受|不要|不要求|无需|不需要)\s*"
     + _DEGREE + r"(?:\s*[/、和及]\s*" + _DEGREE + r")*"
     + r"|(?<!非)(?<!无)" + _DEGREE
-    + r"(?:及以下|以下)?\s*(?:学历)?\s*(?:勿投|请勿投递|不予考虑)"
+    + r"(?:及以下|以下)?\s*(?:学历|学位)?\s*者?\s*"
+    + r"(?:勿投|请勿投递|不予考虑|不作要求|不做要求"
+    + r"|(?:不予接受|不接受|不招收|不招|不要求|不考虑)(?:投递|应聘)?"
+    + r"(?=[，。；;、\s]|$))"
 )
 
 
