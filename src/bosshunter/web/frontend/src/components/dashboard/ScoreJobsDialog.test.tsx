@@ -64,28 +64,6 @@ describe('ScoreJobsDialog progress polling', () => {
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50')
   })
 
-})
-
-
-describe('ScoreJobsDialog cooperative end', () => {
-  it('keeps an ending run visible and blocks another start until it exits', async () => {
-    let status = 'running'
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url.endsWith('/end')) status = 'stopping'
-      const run = { id: 'run-1', status, remaining_job_ids: ['a'], progress: {} }
-      return new Response(JSON.stringify(
-        url === '/api/scoring/runs' ? [run] : url.endsWith('/end') ? run : { eligible_jobs: 1 }
-      ), { status: url.endsWith('/end') ? 202 : 200 })
-    }))
-    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
-    fireEvent.click(await screen.findByRole('button', { name: '结束' }))
-    expect(await screen.findByText('正在结束 · 剩余 1 个岗位')).toBeTruthy()
-    expect(await screen.findByText('已请求结束，正在等待评分处理退出。')).toBeTruthy()
-    expect((screen.getByRole('button', { name: '结束' }) as HTMLButtonElement).disabled).toBe(true)
-    expect((screen.getByRole('button', { name: '确认开始评分' }) as HTMLButtonElement).disabled).toBe(true)
-  })
-
   it('forces a fresh runs fetch after runAction even when a poll is in flight', async () => {
     let runCalls = 0
     let status = 'running'
@@ -114,5 +92,35 @@ describe('ScoreJobsDialog cooperative end', () => {
     expect(runCalls).toBe(3)
     await act(async () => { resolveFirstPoll(new Response(JSON.stringify([{ id: 'run-1', status: 'running', remaining_job_ids: ['a'], progress: {} }]), { status: 200 })) })
     expect(screen.getByText('已暂停 · 剩余 1 个岗位')).toBeTruthy()
+  })
+
+})
+
+
+describe('ScoreJobsDialog cooperative end', () => {
+  it('keeps an ending run visible and blocks another start until it exits', async () => {
+    let status = 'running'
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/end')) status = 'stopping'
+      const run = { id: 'run-1', status, remaining_job_ids: ['a'], progress: {} }
+      return new Response(JSON.stringify(
+        url === '/api/scoring/runs' ? [run] : url.endsWith('/end') ? run : { eligible_jobs: 1 }
+      ), { status: url.endsWith('/end') ? 202 : 200 })
+    }))
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: '结束' }))
+    expect(await screen.findByText('正在结束 · 剩余 1 个岗位')).toBeTruthy()
+    expect(await screen.findByText('已请求结束，正在等待评分处理退出。')).toBeTruthy()
+    expect((screen.getByRole('button', { name: '结束' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '确认开始评分' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('shows an error instead of crashing when /api/scoring/runs returns a non-array', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+      String(input) === '/api/scoring/runs' ? { unexpected: true } : { eligible_jobs: 0 }
+    ), { status: 200 })))
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
+    expect(await screen.findByText('无法刷新评分进度，请检查服务连接。')).toBeTruthy()
   })
 })

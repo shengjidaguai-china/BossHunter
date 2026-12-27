@@ -186,6 +186,17 @@ def _restrict_agent_to_local_requests():
 		)
 
 
+@app.hook("after_request")
+def _set_nosniff_header():
+	"""Forbid MIME sniffing on every panel response (API, static, PDF).
+
+	Content types are already set explicitly (JSON, the static MIME map,
+	application/pdf for the resume preview); nosniff is defense in depth
+	so a browser never reinterprets a response as another type.
+	"""
+	response.set_header("X-Content-Type-Options", "nosniff")
+
+
 class ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
 	"""Handle Chrome preconnect sockets without blocking other requests."""
 
@@ -2184,7 +2195,17 @@ def api_workbench_deliver():
 				return _json_response(queued_payload)
 
 			if waiting_task:
-				waiting_task.context["confirmed_job_ids"] = job_ids
+				# Merge instead of overwrite: a second confirmation landing
+				# before the waiting task wakes must not drop the first
+				# batch, whose jobs are already marked approved above.
+				existing_ids = [
+					str(job_id)
+					for job_id in waiting_task.context.get("confirmed_job_ids") or []
+					if str(job_id)
+				]
+				waiting_task.context["confirmed_job_ids"] = list(
+					dict.fromkeys([*existing_ids, *job_ids])
+				)
 				waiting_task.context["delivery_requested"] = True
 				confirmation_event = waiting_task.context.get("confirmation_event")
 				if isinstance(confirmation_event, Event):
@@ -3825,6 +3846,9 @@ def error404(error):
 
 @app.error(500)
 def error500(error):
+	# Bottle builds this HTTPError after after_request ran and overwrites
+	# response headers, so re-apply the nosniff header here.
+	_set_nosniff_header()
 	response.content_type = "application/json; charset=utf-8"
 	return json.dumps({"error": str(error.body)}, ensure_ascii=False)
 
