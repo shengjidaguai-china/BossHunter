@@ -120,6 +120,47 @@ class AnalyzeApiResponseTests(TestCase):
         self.assertTrue(r["ok"])
         self.assertEqual(r["total"], 2)
 
+    def test_non_numeric_total_with_items_falls_back_to_len(self):
+        for bad in ("abc", "1,234", "12.0", ["x"], {"n": 1}, True):
+            with self.subTest(total=bad):
+                r = _analyze_api_response(
+                    200, "application/json",
+                    _ok_body([{"jobName": "a"}, {"jobName": "b"}], total=bad))
+                self.assertTrue(r["ok"])
+                self.assertEqual(r["total"], 2)
+
+    def test_non_numeric_total_empty_items_is_no_results(self):
+        r = _analyze_api_response(200, "application/json", _ok_body([], total="1,234"))
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["signal"], "no_results")
+        self.assertEqual(r["total"], 0)
+
+    def test_non_numeric_total_on_error_status_does_not_raise(self):
+        body = json.dumps({
+            "status": "0", "message": "rate limited",
+            "resultbody": {"job": {"items": [], "totalCount": "abc"}},
+        }, ensure_ascii=False)
+        r = _analyze_api_response(200, "application/json", body)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["signal"], "api_limited")
+        self.assertEqual(r["total"], 0)
+
+    def test_negative_total_clamped_to_zero(self):
+        r = _analyze_api_response(200, "application/json", _ok_body([], total=-5))
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["signal"], "no_results")
+        self.assertEqual(r["total"], 0)
+
+    def test_numeric_string_total_still_parsed(self):
+        r = _analyze_api_response(200, "application/json", _ok_body([], total="42"))
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["signal"], "empty_items")
+        self.assertEqual(r["total"], 42)
+
+    def test_rate_limiter_tolerates_non_numeric_total_requests(self):
+        limiter = _ApiRateLimiter(total_requests="abc")
+        self.assertEqual(limiter.per_min_limit, 30)
+
     def test_reason_code_mapping(self):
         parse_err = {"signal": "parse_error"}
         self.assertEqual(_reason_code_for(parse_err), "selector_changed")
@@ -156,6 +197,12 @@ class RealLastPageTests(TestCase):
     def test_partial_last_page_rounds_up(self):
         analysis = {"total": 21}
         self.assertEqual(Job51Collector._real_last_page(analysis, 50), 2)
+
+    def test_returns_fallback_when_total_non_numeric(self):
+        for bad in ("abc", "1,234", ["x"], None):
+            with self.subTest(total=bad):
+                self.assertEqual(
+                    Job51Collector._real_last_page({"total": bad}, 50), 50)
 
 
 class PlanProbePagesTests(TestCase):
