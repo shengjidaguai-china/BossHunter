@@ -160,3 +160,35 @@ def test_education_content_and_dates_cannot_disappear():
 def test_empty_education_heading_is_not_complete():
     candidate = BASE.split("## 教育背景")[0] + "## 教育经历\n"
     assert any("缺少或清空教育经历" in issue for issue in resume._find_blocking_integrity_issues(candidate, BASE))
+
+
+def test_chinese_glued_quantified_facts_cannot_be_invented_or_changed():
+    # Chinese prose glues numbers to surrounding characters (5年经验 /
+    # 带领10人团队 / 增长91%至…); those facts must still be validated.
+    base = "有5年经验，带领10人团队，转化率增长91%至新高。"
+    candidate = "有10年经验，带领50人团队，转化率增长99%至新高。"
+    assert set(resume._find_new_fact_tokens(candidate, base)) == {"10年", "50人", "99%"}
+    assert any("新增" in issue for issue in resume._find_blocking_integrity_issues(candidate, base))
+
+
+def test_chinese_glued_years_in_basic_info_cannot_disappear():
+    base = "## 基本信息\n张三，5年经验\n"
+    candidate = "## 基本信息\n张三\n"
+    assert resume._find_missing_core_facts(candidate, base) == ["5年"]
+
+
+def test_plus_years_fact_is_validated_and_spacing_is_equivalent():
+    assert resume._find_new_fact_tokens("10+年经验", "5+年经验") == ["10+年"]
+    assert resume._find_new_fact_tokens("5 + 年经验", "5+年经验") == []
+    assert resume._find_missing_core_facts("## 基本信息\n5 + 年经验", "## 基本信息\n5+年经验") == []
+
+
+def test_unchanged_chinese_glued_facts_still_pass():
+    base = "有5年经验，带领10人团队，转化率增长91%至新高。"
+    candidate = "5年经验，带领10人团队，实现转化率增长91%至新高。"
+    assert resume._find_new_fact_tokens(candidate, base) == []
+
+
+def test_ascii_identifier_numbers_are_not_quantified_facts():
+    # Relaxing the CJK boundary must not turn identifiers into facts.
+    assert resume._find_new_fact_tokens("负责15KPI指标与Python3年项目", "负责指标与项目") == []
