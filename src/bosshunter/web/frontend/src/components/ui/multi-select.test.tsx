@@ -17,6 +17,16 @@ describe('MultiSelect', () => {
     expect(screen.getByText('待确认、已过滤')).toBeTruthy()
   })
 
+  it('keeps selected values visible and clearable when missing from options', () => {
+    const onChange = vi.fn()
+    render(<MultiSelect value={['杭州']} options={[{ value: '北京', label: '北京' }]} placeholder="城市：全部" onChange={onChange} />)
+
+    expect(screen.getByText('杭州')).toBeTruthy()
+    fireEvent.click(screen.getByText('杭州').closest('summary')!)
+    fireEvent.click(screen.getByRole('button', { name: '清空' }))
+    expect(onChange).toHaveBeenCalledWith([])
+  })
+
   it('supports select-all and clear actions', () => {
     const onChange = vi.fn()
     render(<MultiSelect value={['ready']} options={options} placeholder="全部状态" onChange={onChange} />)
@@ -59,13 +69,11 @@ describe('MultiSelect', () => {
     expect(screen.getByRole('group', { name: '全部状态选项' })).toBeTruthy()
   })
 
-  it('keeps selected values visible and clearable when missing from options', () => {
+  it('disables select-all when options are empty so existing selections are preserved', () => {
     const onChange = vi.fn()
-    render(<MultiSelect value={['杭州']} options={[{ value: '北京', label: '北京' }]} placeholder="城市：全部" onChange={onChange} />)
-
-    expect(screen.getByText('杭州')).toBeTruthy()
-    fireEvent.click(screen.getByText('杭州').closest('summary')!)
-    fireEvent.click(screen.getByRole('button', { name: '清空' }))
-    expect(onChange).toHaveBeenCalledWith([])
+    render(<MultiSelect value={['杭州']} options={[]} placeholder="城市：全部" onChange={onChange} />)
+    const checkbox = screen.getByRole('checkbox', { name: '全选' }) as HTMLInputElement
+    expect(checkbox.disabled).toBe(true)
+    expect(onChange).not.toHaveBeenCalled()
   })
 })

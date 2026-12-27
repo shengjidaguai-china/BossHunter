@@ -276,19 +276,25 @@ def ensure_runtime(config: dict[str, Any] | None = None, wait_seconds: float = 1
     needs_fallback = (health is not None and health.get("runtime") != "bosshunter") or (
         health is None and not _is_port_available(host, port)
     )
+    candidate_browser = browser
+    fallback_port: int | None = None
     if needs_fallback:
         fallback_port = _find_available_runtime_port(browser)
         if fallback_port is None:
             return False
-        _switch_runtime_port(config, browser, fallback_port)
+        candidate_browser = dict(browser)
+        candidate_browser["proxy_port"] = fallback_port
 
-    start_runtime(browser, str(node.get("executable") or "node"))
+    start_runtime(candidate_browser, str(node.get("executable") or "node"))
     deadline = time.time() + wait_seconds
     # Probe at least once even when a short startup window has just expired.
     # Selected from #227; no change to runtime identity or port validation.
     while True:
-        if runtime_targets(browser) is not None:
-            set_browser_config(browser)
+        if runtime_targets(candidate_browser) is not None:
+            if fallback_port is not None:
+                _switch_runtime_port(config, browser, fallback_port)
+            else:
+                set_browser_config(browser)
             return True
         if time.time() >= deadline:
             break

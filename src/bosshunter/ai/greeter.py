@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from bosshunter.ai.credentials import AIRequestError, call_anthropic_text
@@ -228,7 +229,7 @@ def _has_untrusted_greeting_url(greeting: str, resume_text: str, config: dict) -
 
 
 def _notify(config: dict, message: str, *, error: bool = False) -> None:
-    console.print(f"[{'red' if error else 'yellow'}]{message}[/{'red' if error else 'yellow'}]")
+    console.print(f"[{'red' if error else 'yellow'}]{escape(message)}[/{'red' if error else 'yellow'}]")
     callback = config.get("_workbench_log")
     if callable(callback):
         callback(message)

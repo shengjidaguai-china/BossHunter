@@ -8,6 +8,7 @@ credentials, delivery settings, or platform safety limits.
 from __future__ import annotations
 
 from copy import deepcopy
+import math
 import re
 from typing import Any
 
@@ -262,9 +263,11 @@ def _validated_optional_text(field: str, value: Any) -> str:
 def _validated_number(field: str, value: Any, minimum: int, maximum: int) -> int:
     if isinstance(value, bool):
         raise AgentRequestError(f"{field} 必须是数字")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise AgentRequestError(f"{field} 必须是数字")
     try:
         result = int(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise AgentRequestError(f"{field} 必须是数字") from exc
     if not minimum <= result <= maximum:
         raise AgentRequestError(f"{field} 必须在 {minimum}-{maximum} 之间")
