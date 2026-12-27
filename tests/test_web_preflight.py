@@ -43,6 +43,38 @@ class AiPreflightTests(unittest.TestCase):
 		self.assertFalse(http_get.call_args.kwargs["follow_redirects"])
 
 	@patch("bosshunter.web.preflight.httpx.get")
+	def test_preflight_sends_scoped_gateway_headers_like_real_calls(self, http_get):
+		"""网关靠租户头路由时，预检漏带该头会把可用配置误报为凭证失败。
+
+		模型列表与生成调用都带 get_ai_extra_headers，预检必须一致，
+		且配置头仍不得遮蔽真实凭证。
+		"""
+		http_get.return_value = Mock(status_code=200)
+		for provider in ("openai_compatible", "anthropic"):
+			with self.subTest(provider=provider):
+				http_get.reset_mock()
+				config = {"ai": {
+					"service": "custom",
+					"provider": provider,
+					"base_url": "https://gateway.example/v1",
+					"api_key": "real-key",
+					"model": "gateway-model",
+					"extra_headers_for": {"service": "custom", "base_url": "https://gateway.example/v1"},
+					"extra_headers": {"x-tenant-id": "team", "Authorization": "Bearer attacker"},
+				}}
+
+				checks = check_ai_connection(config, required=True)
+
+				self.assertEqual(checks[0]["status"], "pass")
+				headers = http_get.call_args.kwargs["headers"]
+				self.assertEqual(headers.get("x-tenant-id"), "team")
+				if provider == "openai_compatible":
+					self.assertEqual(headers.get("Authorization"), "Bearer real-key")
+				else:
+					self.assertEqual(headers.get("x-api-key"), "real-key")
+					self.assertNotIn("Authorization", headers)
+
+	@patch("bosshunter.web.preflight.httpx.get")
 	def test_redirect_response_is_rejected_without_following(self, http_get):
 		http_get.return_value = Mock(status_code=307)
 		config = {"ai": {"api_key": "secret-key", "model": "claude-sonnet-4-6"}}
