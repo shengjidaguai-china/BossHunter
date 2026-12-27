@@ -12,8 +12,15 @@ export type HandoffState = 'waiting' | 'received' | 'blocked' | 'timeout'
 type JobSource = { title?: unknown; company?: unknown; city?: unknown; salary?: unknown; education?: unknown; jd?: unknown }
 
 function localRoot(raw: string): URL {
-  if (!/^http:\/\/(127\.0\.0\.1|localhost):[1-9]\d{0,4}\/?$/.test(raw)) {
+  const match = /^http:\/\/(127\.0\.0\.1|localhost):([1-9]\d{0,4})\/?$/.exec(raw)
+  if (!match) {
     throw new Error('只支持 http://127.0.0.1:端口 或 http://localhost:端口，不可包含路径、参数或凭据。')
+  }
+  // The WHATWG URL parser rejects ports above 65535 with a raw English
+  // "Invalid URL" TypeError before any of our checks; validate the range
+  // first so users get the same Chinese guidance as every other failure.
+  if (Number(match[2]) > 65535) {
+    throw new Error('端口号必须在 1 到 65535 之间，请使用服务实际输出的端口。')
   }
   const url = new URL(raw)
   if (!url.port) throw new Error('请使用服务实际输出的非 80 端口。')

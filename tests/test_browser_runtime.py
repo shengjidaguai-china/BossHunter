@@ -261,6 +261,35 @@ class BrowserRuntimeManagerTests(unittest.TestCase):
         self.assertEqual(start_runtime.call_args.args[0]["proxy_port"], 3457)
         self.assertEqual(start_runtime.call_args.args[1], "node")
 
+    @patch("bosshunter.browser.runtime.time.sleep")
+    @patch("bosshunter.browser.runtime._is_port_available")
+    @patch("bosshunter.browser.runtime.runtime_health", return_value=None)
+    @patch("bosshunter.browser.runtime.runtime_targets", return_value=None)
+    @patch("bosshunter.browser.runtime.start_runtime")
+    @patch("bosshunter.browser.runtime.check_node_available", return_value={"available": True, "version": "v22.1.0"})
+    def test_ensure_runtime_keeps_configured_port_when_fallback_startup_fails(
+        self,
+        check_node,
+        start_runtime,
+        runtime_targets,
+        runtime_health,
+        is_port_available,
+        sleep,
+    ):
+        from bosshunter.browser.runtime import ensure_runtime, get_runtime_url, set_browser_config
+
+        original = {"runtime": "builtin", "auto_start_proxy": True, "proxy_host": "127.0.0.1", "proxy_port": 3456}
+        set_browser_config(original)
+        config = {"browser": dict(original)}
+        is_port_available.side_effect = lambda host, port: port == 3457
+
+        result = ensure_runtime(config, wait_seconds=0)
+
+        self.assertFalse(result)
+        self.assertEqual(start_runtime.call_args.args[0]["proxy_port"], 3457)
+        self.assertEqual(config["browser"]["proxy_port"], 3456)
+        self.assertEqual(get_runtime_url(), "http://127.0.0.1:3456")
+
     @patch("bosshunter.browser.runtime.subprocess.Popen")
     def test_start_runtime_sets_bosshunter_environment(self, popen):
         from bosshunter.browser.runtime import start_runtime

@@ -81,6 +81,24 @@ def test_selected_jobs_do_not_rescore_existing_results_without_explicit_force(tm
 	assert {job["id"] for job in forced} == {"pending", "scored"}
 
 
+def test_scoring_selection_rejects_job_ids_outside_selected_scope(tmp_path):
+	for scope in ("pending", "failed", "all_scored"):
+		with pytest.raises(ValueError, match="scope=selected"):
+			validate_options(scope=scope, job_ids=["job-one"], force_rescore=True)
+	# Empty/absent ids stay valid for every scope, and selected keeps working.
+	assert validate_options(scope="pending", job_ids=[])["job_ids"] == []
+	assert validate_options(scope="selected", job_ids=["job-one"])["job_ids"] == ["job-one"]
+	db = get_db(tmp_path / "scope.db")
+	try:
+		insert_job(db, _job("only"))
+		with pytest.raises(ValueError, match="scope=selected"):
+			select_scoring_jobs(db, scope="pending", job_ids=["only"])
+		with pytest.raises(ValueError, match="scope=selected"):
+			preview_scoring(db, scope="pending", job_ids=["only"])
+	finally:
+		db.close()
+
+
 def test_scoring_selection_rejects_non_array_job_ids():
 	with pytest.raises(ValueError, match="岗位 ID 必须是数组"):
 		validate_options(scope="selected", job_ids="job-one")
