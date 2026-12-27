@@ -104,6 +104,23 @@ def section(body: str, heading: str, end: str) -> str:
     return re.split(r"(?m)^\s*(?:" + end + r")[：:]?[ \t]*(?:\n|$)", remainder, maxsplit=1)[0].strip()
 
 
+_DEGREE = r"(?:博士后|博士|硕士|本科|大专)"
+# Degree mentions the JD explicitly rejects must not become the requirement:
+# 「大专及以下勿投，需本科」is a 本科 job, 「谢绝博士后，本科即可」likewise.
+# 无/非 are deliberately absent: 「无本科勿投」「非本科勿投」require the degree.
+_NEGATED_DEGREE = re.compile(
+    r"(?<!不)(?:谢绝|拒绝|不招|不接受|不要|不要求|无需|不需要)\s*"
+    + _DEGREE + r"(?:\s*[/、和及]\s*" + _DEGREE + r")*"
+    + r"|(?<!非)(?<!无)" + _DEGREE
+    + r"(?:及以下|以下)?\s*(?:学历)?\s*(?:勿投|请勿投递|不予考虑)"
+)
+
+
+def _education_from_jd(jd: str) -> str:
+    match = re.search(r"博士|硕士|本科|大专|学历不限", _NEGATED_DEGREE.sub("", jd[:100]))
+    return match[0] if match else ""
+
+
 def parse_detail(page: dict, city: str, keyword: str, url: str) -> JobCandidate:
     body = page["body"]
     title = readable(page["heading"])
@@ -122,14 +139,14 @@ def parse_detail(page: dict, city: str, keyword: str, url: str) -> JobCandidate:
     # If the city is outside the bundled picker, retain the platform's stated address.
     reported_city = reported_city or address
     salary = next((m[0] for m in _SALARY.finditer(header)), "")
-    education = re.search(r"博士|硕士|本科|大专|学历不限", jd[:100])
+    education = _education_from_jd(jd)
     if not title or not jd.strip():
         raise CollectionError("selector_changed", "职位详情缺少可读的职位名称或岗位描述")
     if not readable(jd) or _BAD_TEXT.search(company):
         raise CollectionError("unreadable_job", "职位详情含有不可读字符，已跳过该岗位")
     return JobCandidate(
         platform="yupao", source_job_id=job_id(url), title=title, company=company.strip(),
-        salary=salary, city=reported_city, education=education[0] if education else "",
+        salary=salary, city=reported_city, education=education,
         jd=jd, url=url, source_keyword=keyword,
     )
 
@@ -164,11 +181,30 @@ class YupaoCollector:
         self.session.wait_for_load(tab, timeout=15)
         for attempt in range(5):
             raw = self.session.evaluate(tab, _PAGE)
-            page = json.loads(raw) if isinstance(raw, str) else raw
-            if isinstance(page, dict) and page.get("url"):
+            try:
+                page = json.loads(raw) if isinstance(raw, str) else raw
+            except ValueError:
+                page = None
+            if isinstance(page, dict) and isinstance(page.get("url"), str) and page["url"]:
+                # A malformed payload (non-string text fields, non-list links)
+                # is treated as "page not ready yet": retry, then degrade to
+                # selector_changed instead of raising an unclassified error.
+                title, body = page.get("title", ""), page.get("body", "")
+                links = page.get("links", [])
+                if not (isinstance(title, str) and isinstance(body, str)
+                        and isinstance(links, list)
+                        and all(isinstance(link, str) for link in links)):
+                    page = None
+                else:
+                    page = {**page, "title": title, "body": body, "links": links,
+                            "heading": page.get("heading") if isinstance(page.get("heading"), str) else "",
+                            "company": page.get("company") if isinstance(page.get("company"), str) else ""}
+            else:
+                page = None
+            if page is not None:
                 current = urlsplit(page["url"])
-                body = page.get("body", "")
-                if _RISK.search(page.get("title", "") + "\n" + body):
+                body = page["body"]
+                if _RISK.search(page["title"] + "\n" + body):
                     raise CollectionError("rate_limit", "平台要求验证或限制访问，已停止本渠道")
                 if re.search(r"/(?:login|passport)(?:/|$)", current.path) or _LOGIN.search(body):
                     raise CollectionError("login_required", "请先在原平台登录")
