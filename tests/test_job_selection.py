@@ -597,6 +597,54 @@ class JobSelectionTests(unittest.TestCase):
             ["job-target", "chat-target"],
         )
 
+    def _send_with_borrowed_chat_tab(self, delivery_states):
+        job = {
+            "id": "borrowed-chat",
+            "company": "Example",
+            "title": "Engineer",
+            "url": "https://www.zhipin.com/job_detail/borrowed-chat.html",
+        }
+        with patch(
+                 "bosshunter.executor.sender.get_page_targets",
+                 return_value=[{"targetId": "user-chat", "url": "https://www.zhipin.com/web/geek/chat"}],
+             ), \
+             patch("bosshunter.executor.sender.new_tab", return_value="job-target"), \
+             patch("bosshunter.executor.sender.evaluate", return_value='{"success": true}'), \
+             patch("bosshunter.executor.sender._click_chat_button", return_value={"success": True}), \
+             patch("bosshunter.executor.sender._detect_greet_popup", return_value={"success": True, "popup": False}), \
+             patch(
+                 "bosshunter.executor.sender._wait_for_chat_page",
+                 return_value={"success": True, "target_id": "user-chat", "opened_new_tab": True},
+             ), \
+             patch("bosshunter.executor.sender._message_delivery_state", side_effect=delivery_states), \
+             patch(
+                 "bosshunter.executor.sender._submit_chat_message_background",
+                 return_value={"success": True, "action": "chat_submitted_background"},
+             ), \
+             patch("bosshunter.executor.sender._verify_greeting_in_chat_list", return_value=False), \
+             patch("bosshunter.executor.sender.close_tab") as close_tab, \
+             patch("bosshunter.executor.sender.time.sleep"):
+            result, target_id = _send_greeting_once(
+                job,
+                "您好，我对这个岗位很感兴趣。",
+                {"browse_before_greet": False, "_send_verification_attempts": 1},
+            )
+        return result, target_id, [call.args[0] for call in close_tab.call_args_list]
+
+    def test_send_greeting_does_not_close_users_preexisting_chat_tab_on_success(self):
+        result, target_id, closed = self._send_with_borrowed_chat_tab(
+            ["missing", "delivered", "delivered"]
+        )
+        self.assertTrue(result["verified"])
+        self.assertIsNone(target_id)
+        self.assertEqual(closed, ["job-target"])
+
+    def test_send_greeting_does_not_hand_back_users_preexisting_chat_tab_on_failure(self):
+        result, target_id, closed = self._send_with_borrowed_chat_tab(["missing", "missing"])
+        self.assertEqual(result["error"], "send_not_confirmed")
+        self.assertIsNone(target_id)
+        self.assertEqual(closed, ["job-target"])
+
     def test_send_greetings_reopens_job_page_once_when_chat_input_missing(self):
         job = _job("retry-chat-input")
         job["greeting"] = "您好，我对这个岗位很感兴趣。"

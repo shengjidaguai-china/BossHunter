@@ -7,6 +7,7 @@ import json
 from threading import Event
 from urllib.parse import urljoin
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
 
 from bosshunter.browser import (
@@ -864,6 +865,27 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
         for target in get_page_targets()
         if target.get("targetId")
     }
+    # A matching chat tab the user already had open may be adopted for the
+    # send, but it stays the user's tab: never close it on success, failure,
+    # or stop, and never hand it back as a failed tab for the caller to close.
+    borrowed_target_id: str | None = None
+
+    def close_owned_tab(tab_id: str) -> None:
+        if tab_id and tab_id != borrowed_target_id:
+            close_tab(tab_id)
+
+    def failure_target_id() -> str | None:
+        return None if target_id == borrowed_target_id else target_id
+
+    def adopt_chat_target(chat_ready: dict) -> None:
+        nonlocal target_id, borrowed_target_id
+        next_target_id = str(chat_ready.get("target_id") or target_id)
+        if next_target_id != target_id:
+            close_owned_tab(target_id)
+            target_id = next_target_id
+            if target_id in existing_target_ids:
+                borrowed_target_id = target_id
+
     access_guard = throttle_config.get("_platform_access_guard")
     if isinstance(access_guard, PlatformAccessGuard):
         try:
@@ -881,7 +903,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
     _sender_progress(throttle_config, "岗位详情已打开，检查是否仍在招聘") if existing_only else None
 
     if _stop_requested(stop_event):
-        close_tab(target_id)
+        close_owned_tab(target_id)
         return {"success": False, "error": "stopped", "history_detail": "用户已请求停止", "skip_backoff": True}, None
 
     browse_min = throttle_config.get("browse_duration_min", 15)
@@ -890,7 +912,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
         import random
         browse_time = random.uniform(browse_min, browse_max)
         if _sleep_or_stop(browse_time, stop_event):
-            close_tab(target_id)
+            close_owned_tab(target_id)
             return {"success": False, "error": "stopped", "history_detail": "用户已请求停止", "skip_backoff": True}, None
 
     page_check_js = f"""
@@ -916,7 +938,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
     if not page_check.get("success"):
         if page_check.get("error") == "job_page_unavailable":
             _sender_progress(throttle_config, "岗位已关闭或下架，跳过发送") if existing_only else None
-        close_tab(target_id)
+        close_owned_tab(target_id)
         return page_check, None
 
     _sender_progress(throttle_config, "岗位仍可访问，寻找已有会话入口") if existing_only else None
@@ -930,16 +952,16 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
     )
     if not result1a.get("success"):
         if result1a.get("error") == "outside_window":
-            close_tab(target_id)
+            close_owned_tab(target_id)
             return result1a, None
         closed_result = _detect_job_closed_on_page(target_id)
-        close_tab(target_id)
+        close_owned_tab(target_id)
         if closed_result:
             return closed_result, None
         return {"success": False, "error": "no_chat_button", "history_detail": "无法找到沟通按钮", "skip_backoff": True}, None
 
     if _sleep_or_stop(4, stop_event):
-        close_tab(target_id)
+        close_owned_tab(target_id)
         return {"success": False, "error": "stopped", "history_detail": "用户已请求停止", "skip_backoff": True}, None
 
     popup_result = _handle_greet_popup(
@@ -950,7 +972,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
         allow_initial_contact=not existing_only,
     )
     if not popup_result.get("success"):
-        return popup_result, target_id
+        return popup_result, failure_target_id()
     contact_action = str(popup_result.get("action") or "no_popup")
 
     navigation_attempts = int(throttle_config.get("_chat_navigation_attempts", 20))
@@ -962,7 +984,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
         excluded_target_ids=existing_target_ids,
     )
     if chat_ready.get("success"):
-        target_id = _adopt_chat_target(target_id, chat_ready)
+        adopt_chat_target(chat_ready)
     if chat_ready.get("error") == "stopped":
         return chat_ready, None
     if not chat_ready.get("success") and not existing_only and contact_action not in {
@@ -971,11 +993,11 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
     }:
         console.print("[yellow]    ! 沟通按钮未跳转聊天页，尝试真实点击兜底[/yellow]")
         if window_closed():
-            close_tab(target_id)
+            close_owned_tab(target_id)
             return {"success": False, "error": "outside_window", "skip_backoff": True}, None
         if click_at(target_id, CHAT_BUTTON_SELECTOR):
             if _sleep_or_stop(1, stop_event):
-                close_tab(target_id)
+                close_owned_tab(target_id)
                 return {"success": False, "error": "stopped", "history_detail": "用户已请求停止", "skip_backoff": True}, None
             popup_result = _handle_greet_popup(
                 target_id,
@@ -985,7 +1007,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
                 allow_initial_contact=not existing_only,
             )
             if not popup_result.get("success"):
-                return popup_result, target_id
+                return popup_result, failure_target_id()
             contact_action = str(popup_result.get("action") or "no_popup")
             chat_ready = _wait_for_chat_page(
                 target_id,
@@ -995,14 +1017,14 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
                 excluded_target_ids=existing_target_ids,
             )
             if chat_ready.get("success"):
-                target_id = _adopt_chat_target(target_id, chat_ready)
+                adopt_chat_target(chat_ready)
             if chat_ready.get("error") == "stopped":
                 return chat_ready, None
 
     if not chat_ready.get("success"):
         if contact_action == "first_contact_submitted":
             if _verify_greeting_in_chat_list(job, greeting, stop_event):
-                close_tab(target_id)
+                close_owned_tab(target_id)
                 return {
                     "success": True,
                     "verified": True,
@@ -1014,13 +1036,13 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
                 "error": "first_contact_navigation_unverified",
                 "history_detail": "首次招呼语已经提交，但未能进入对应会话验证结果；为避免重复发送，请人工检查",
                 "skip_backoff": True,
-            }, target_id
+            }, failure_target_id()
         return {
             "success": False,
             "error": "no_chat_input",
             "history_detail": "发送失败: 未进入具体聊天会话，可能是BOSS继续沟通跳转失败",
             "skip_backoff": True,
-        }, target_id
+        }, failure_target_id()
 
     if existing_only:
         _sender_progress(throttle_config, "已进入对应会话，核对 HR 是否回复")
@@ -1031,14 +1053,14 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
                 "error": "hr_replied",
                 "history_detail": "检测到 HR 已回复，跳过再次投递",
                 "skip_backoff": True,
-            }, target_id
+            }, failure_target_id()
         if conversation_state != "unreplied":
             return {
                 "success": False,
                 "error": "conversation_unverified",
                 "history_detail": "聊天记录不足或消息方向无法确认，未发送",
                 "skip_backoff": True,
-            }, target_id
+            }, failure_target_id()
         before_send = throttle_config.get("_recontact_before_send")
         if callable(before_send) and not before_send():
             return {
@@ -1046,14 +1068,14 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
                 "error": "candidate_changed",
                 "history_detail": "岗位状态或 HR 回复记录已变化，未发送",
                 "skip_backoff": True,
-            }, target_id
+            }, failure_target_id()
         _sender_progress(throttle_config, "确认 HR 未回复，准备发送本次招呼语")
 
     verification_attempts = int(throttle_config.get("_send_verification_attempts", 20))
     if contact_action == "first_contact_submitted":
         for _ in range(max(1, verification_attempts)):
             if _sleep_or_stop(0.5, stop_event):
-                close_tab(target_id)
+                close_owned_tab(target_id)
                 return {"success": False, "error": "stopped", "history_detail": "用户已请求停止", "skip_backoff": True}, None
             delivery_state = _message_delivery_state(target_id, greeting)
             if delivery_state == "failed":
@@ -1062,20 +1084,20 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
                     "error": "first_contact_send_rejected",
                     "history_detail": "首次沟通招呼语被标记为发送失败",
                     "skip_backoff": True,
-                }, target_id
+                }, failure_target_id()
             if delivery_state == "delivered":
                 if _sleep_or_stop(2, stop_event):
-                    close_tab(target_id)
+                    close_owned_tab(target_id)
                     return {"success": False, "error": "stopped", "history_detail": "用户已请求停止", "skip_backoff": True}, None
                 if _message_delivery_state(target_id, greeting) == "delivered":
-                    close_tab(target_id)
+                    close_owned_tab(target_id)
                     return {
                         "success": True,
                         "verified": True,
                         "first_contact": True,
                     }, None
                 if _verify_greeting_in_chat_list(job, greeting, stop_event):
-                    close_tab(target_id)
+                    close_owned_tab(target_id)
                     return {
                         "success": True,
                         "verified": True,
@@ -1087,9 +1109,9 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
                     "error": "first_contact_send_not_stable",
                     "history_detail": "首次招呼语曾出现但未稳定保留在会话中",
                     "skip_backoff": True,
-                }, target_id
+                }, failure_target_id()
         if _verify_greeting_in_chat_list(job, greeting, stop_event):
-            close_tab(target_id)
+            close_owned_tab(target_id)
             return {
                 "success": True,
                 "verified": True,
@@ -1101,11 +1123,11 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
             "error": "first_contact_delivery_unverified",
             "history_detail": "首次招呼语已提交，但会话中未确认对应消息；为避免重复发送，请人工检查",
             "skip_backoff": True,
-        }, target_id
+        }, failure_target_id()
 
     existing_state = _message_delivery_state(target_id, greeting)
     if existing_state == "delivered":
-        close_tab(target_id)
+        close_owned_tab(target_id)
         return {"success": True, "already_present": True, "verified": True}, None
     if existing_state in {"pending", "failed"}:
         return {
@@ -1113,10 +1135,10 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
             "error": f"existing_message_{existing_state}",
             "history_detail": f"会话中已有状态为 {existing_state} 的相同消息，请人工检查",
             "skip_backoff": True,
-        }, target_id
+        }, failure_target_id()
 
     if window_closed():
-        close_tab(target_id)
+        close_owned_tab(target_id)
         return {"success": False, "error": "outside_window", "skip_backoff": True}, None
     if existing_only:
         # Recontact must keep the final HR check and Vue submission in one
@@ -1131,21 +1153,21 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
                 "error": "hr_replied",
                 "history_detail": "发送前的最终浏览器检查发现 HR 已回复，跳过再次投递",
                 "skip_backoff": True,
-            }, target_id
+            }, failure_target_id()
         if checked_state == "unreadable":
             return {
                 "success": False,
                 "error": "conversation_unverified",
                 "history_detail": "发送前无法确认当前会话消息方向，未发送",
                 "skip_backoff": True,
-            }, target_id
+            }, failure_target_id()
         if checked_state != "submitted":
             return {
                 "success": False,
                 "error": "send_not_confirmed",
                 "history_detail": "最终浏览器检查的发送结果未确认，请人工检查后再决定是否重试",
                 "skip_backoff": True,
-            }, target_id
+            }, failure_target_id()
     else:
         submit_result = _submit_chat_message_background(target_id, greeting)
         if not submit_result.get("success"):
@@ -1158,9 +1180,9 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
                     "error": "send_button_unavailable",
                     "history_detail": "招呼语已填入，但发送按钮不可用，未标记成功",
                     "skip_backoff": True,
-                }, target_id
+                }, failure_target_id()
             if window_closed():
-                close_tab(target_id)
+                close_owned_tab(target_id)
                 return {"success": False, "error": "outside_window", "skip_backoff": True}, None
             if not click_at(target_id, ".btn-send:not(.disabled)"):
                 return {
@@ -1168,11 +1190,11 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
                     "error": "send_button_click_failed",
                     "history_detail": "招呼语已填入，但发送按钮点击失败，未标记成功",
                     "skip_backoff": True,
-                }, target_id
+                }, failure_target_id()
 
     for _ in range(max(1, verification_attempts)):
         if _sleep_or_stop(0.5, stop_event):
-            close_tab(target_id)
+            close_owned_tab(target_id)
             return {"success": False, "error": "stopped", "history_detail": "用户已请求停止", "skip_backoff": True}, None
         delivery_state = _message_delivery_state(target_id, greeting)
         if delivery_state == "failed":
@@ -1181,16 +1203,16 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
                 "error": "send_rejected_after_click",
                 "history_detail": "BOSS 将消息标记为发送失败，未记录为已发送",
                 "skip_backoff": True,
-            }, target_id
+            }, failure_target_id()
         if delivery_state == "delivered":
             if _sleep_or_stop(2, stop_event):
-                close_tab(target_id)
+                close_owned_tab(target_id)
                 return {"success": False, "error": "stopped", "history_detail": "用户已请求停止", "skip_backoff": True}, None
             if _message_delivery_state(target_id, greeting) == "delivered":
-                close_tab(target_id)
+                close_owned_tab(target_id)
                 return {"success": True, "verified": True}, None
             if _verify_greeting_in_chat_list(job, greeting, stop_event):
-                close_tab(target_id)
+                close_owned_tab(target_id)
                 return {
                     "success": True,
                     "verified": True,
@@ -1201,10 +1223,10 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
                 "error": "send_not_stable",
                 "history_detail": "消息曾出现但未稳定保留在会话中，未记录为已发送",
                 "skip_backoff": True,
-            }, target_id
+            }, failure_target_id()
 
     if _verify_greeting_in_chat_list(job, greeting, stop_event):
-        close_tab(target_id)
+        close_owned_tab(target_id)
         return {
             "success": True,
             "verified": True,
@@ -1216,7 +1238,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
         "error": "send_not_confirmed",
         "history_detail": "已点击发送，但会话中未确认对应招呼语，未记录为已发送",
         "skip_backoff": True,
-    }, target_id
+    }, failure_target_id()
 
 
 def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
@@ -1274,7 +1296,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     if not force and not window_checker.is_active():
         info = window_checker.next_window_info()
         console.print("[yellow]⏰ 当前不在发送时间窗口内，暂不发送[/yellow]")
-        console.print(f"[dim]  {info}[/dim]")
+        console.print(f"[dim]  {escape(str(info))}[/dim]")
         add_risk_event(db, "outside_window", info)
         send_report["stop_reason"] = "outside_window"
         db.close()
@@ -1284,7 +1306,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     type_blocked = [job for job in jobs if internship_rejection(job, config)]
     send_report["employment_blocked_ids"] = [str(job["id"]) for job in type_blocked]
     for job in type_blocked:
-        console.print(f"[yellow]跳过岗位：{job.get('title', '')}（{internship_rejection(job, config)}）[/yellow]")
+        console.print(f"[yellow]跳过岗位：{escape(str(job.get('title', '')))}（{escape(str(internship_rejection(job, config)))}）[/yellow]")
     jobs = [job for job in jobs if not internship_rejection(job, config)]
     # Review choices made during generation require a separate send confirmation.
     pending_review_ids = config.get("_workbench_pending_review_ids", set())
@@ -1298,7 +1320,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     if unsupported_jobs:
         send_report["unsupported_platform_ids"] = [str(job["id"]) for job in unsupported_jobs]
         for job in unsupported_jobs:
-            console.print(f"[yellow]跳过岗位：{job.get('company', '')}｜{job.get('title', '')}（来源平台未提供发送适配器）[/yellow]")
+            console.print(f"[yellow]跳过岗位：{escape(str(job.get('company', '')))}｜{escape(str(job.get('title', '')))}（来源平台未提供发送适配器）[/yellow]")
         jobs = [job for job in jobs if job not in unsupported_jobs]
     send_report["eligible_count"] = len(jobs)
     send_report["deferred_count"] = len(workbench_job_ids) if workbench_job_ids else len(jobs)
@@ -1405,7 +1427,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                     workbench_log(
                         f"招呼语进度 {index + 1}/{len(jobs_to_send)}\n正在发送：{current_job}\n{next_label}"
                     )
-                progress.update(task, description=f"发送: {job['company'][:10]} - {job['title'][:15]}")
+                progress.update(task, description=f"发送: {escape(str(job['company'])[:10])} - {escape(str(job['title'])[:15])}")
 
                 result_data, failed_target_id = _send_greeting_once(job, greeting, throttle_config)
                 if result_data.get("error") == "outside_window":
@@ -1432,7 +1454,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                 send_report["attempted_count"] += 1
 
                 if not result_data.get("success"):
-                    console.print(f"[yellow]    ! 发送失败，已记录并关闭任务页面: {result_data.get('error', 'unknown')}[/yellow]")
+                    console.print(f"[yellow]    ! 发送失败，已记录并关闭任务页面: {escape(str(result_data.get('error', 'unknown')))}[/yellow]")
                     if failed_target_id:
                         close_tab(failed_target_id)
                         failed_target_id = None
@@ -1468,7 +1490,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
 
                     # If we encounter rate limiting, stop immediately
                     if error in ["captcha", "rate_limit", "blocked"]:
-                        console.print(f"\n[red]⚠ 检测到风控信号: {error}，安全暂停[/red]")
+                        console.print(f"\n[red]⚠ 检测到风控信号: {escape(str(error))}，安全暂停[/red]")
                         add_risk_event(db, error, f"触发风控: {error}")
                         lock_minutes = config.get("safety", {}).get("risk_lock_minutes", 10)
                         try:
