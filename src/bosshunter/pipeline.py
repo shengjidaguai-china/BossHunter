@@ -8,6 +8,22 @@ from bosshunter.browser import check_chrome_connection, configure, find_boss_tab
 console = Console()
 
 
+def _existing_queue_state() -> tuple[bool, bool]:
+    """Return (has pending-confirmation jobs, has ready-to-send jobs).
+
+    Approved jobs that already have a greeting are ready to send but are not
+    pending confirmation, so confirmation alone cannot tell whether an
+    earlier interrupted run left a queue worth resuming.
+    """
+    from bosshunter.db import get_db, get_jobs_pending_confirmation, get_jobs_ready_to_send
+
+    db = get_db()
+    try:
+        return bool(get_jobs_pending_confirmation(db)), bool(get_jobs_ready_to_send(db))
+    finally:
+        db.close()
+
+
 def run_pipeline(config: dict) -> None:
     """Run the full pipeline: scrape → score → confirm → greet → send → monitor."""
     configure(config)
@@ -41,8 +57,13 @@ def run_pipeline(config: dict) -> None:
     from bosshunter.ai.scorer import score_jobs
     scored, filtered = score_jobs(config)
     if scored == 0 and count > 0:
-        console.print("[yellow]  ! 没有通过评分的岗位，流程结束[/yellow]")
-        return
+        # New jobs all filtered out must not strand a queue left by an
+        # earlier run; only end here when nothing is waiting at all.
+        has_pending, has_ready = _existing_queue_state()
+        if not has_pending and not has_ready:
+            console.print("[yellow]  ! 没有通过评分的岗位，流程结束[/yellow]")
+            return
+        console.print("[yellow]  ! 本轮没有新通过的岗位，继续处理已有岗位...[/yellow]")
     console.print(f"[green]  ✓ {scored} 个通过, {filtered} 个过滤[/green]\n")
 
     # Step 4: Confirm which jobs to pursue
@@ -50,8 +71,19 @@ def run_pipeline(config: dict) -> None:
     from bosshunter.ui.confirm import show_confirmation
     approved = show_confirmation(config)
     if not approved:
-        console.print("[yellow]  已取消发送[/yellow]")
-        return
+        # Confirmation also returns False when nothing was pending.  Jobs
+        # still pending afterwards mean the user cancelled with jobs on
+        # screen; no pending jobs plus a ready queue means resume it.
+        has_pending, has_ready = _existing_queue_state()
+        if has_pending:
+            console.print("[yellow]  已取消发送[/yellow]")
+            return
+        if not has_ready:
+            console.print("[yellow]  没有待确认或待发送的岗位，流程结束[/yellow]")
+            return
+        # Nothing to confirm, but an earlier run left approved jobs with
+        # greetings ready to send; resume instead of stranding them.
+        console.print("[yellow]  继续发送已有待发送岗位...[/yellow]")
 
     # Step 5: Generate greetings for confirmed jobs, then send
     console.print("\n[bold]Step 5/6: 生成招呼语并发送[/bold]")
