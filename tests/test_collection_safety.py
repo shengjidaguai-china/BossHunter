@@ -118,6 +118,47 @@ platforms:
             self.assertEqual(raised.exception.reason, "daily_platform_page_limit")
             db.close()
 
+    def test_reserve_check_and_insert_are_atomic_across_connections(self):
+        import sqlite3
+
+        import bosshunter.platform_safety as platform_safety
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "bosshunter.db"
+            db = get_db(db_path)
+            other = sqlite3.connect(str(db_path), timeout=0.2)
+            other.row_factory = sqlite3.Row
+            try:
+                config = {"safety": {"daily_platform_page_limit": 1}}
+                first = PlatformAccessGuard(db, config, "send")
+                second = PlatformAccessGuard(other, config, "collection")
+                real_add = platform_safety.add_platform_access
+                interleaved = []
+
+                def add_with_interleave(conn, stage, action, platform="boss"):
+                    if not interleaved:
+                        interleaved.append(True)
+                        # A concurrent workflow reserving between the first
+                        # guard's count check and its insert must not also
+                        # pass the check at limit-1.
+                        with self.assertRaises(
+                            (PlatformSafetyStop, sqlite3.OperationalError)
+                        ):
+                            second.reserve("search_page")
+                    return real_add(conn, stage, action, platform=platform)
+
+                with patch.object(
+                    platform_safety, "add_platform_access", add_with_interleave
+                ):
+                    first.reserve("job_page")
+
+                self.assertEqual(count_platform_access_today(db), 1)
+                with self.assertRaises(PlatformSafetyStop):
+                    second.reserve("search_page")
+            finally:
+                other.close()
+                db.close()
+
     def test_external_page_events_do_not_consume_boss_page_budget(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = get_db(Path(tmp) / "bosshunter.db")

@@ -51,9 +51,27 @@ class PlatformAccessGuard:
                 raise PlatformSafetyStop(f"daily_{action}_limit")
 
     def reserve(self, action: str, *, daily_limit: int | None = None) -> None:
-        """Reserve one page-open attempt before navigation."""
-        self.check_available(action, daily_limit=daily_limit)
-        add_platform_access(self.conn, self.stage, action, platform=self.platform)
+        """Reserve one page-open attempt before navigation.
+
+        The count check and the insert must be atomic across connections:
+        collection, sender and monitor each hold their own connection, so
+        without a write transaction two workflows can both pass the check
+        at limit-1 and overshoot the daily hard cap. BEGIN IMMEDIATE takes
+        the SQLite write lock up front; a concurrent reserve waits, then
+        re-reads the committed count. add_platform_access commits, which
+        also ends this transaction. When the caller already holds a
+        transaction its write lock already serializes other connections.
+        """
+        began = not self.conn.in_transaction
+        if began:
+            self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.check_available(action, daily_limit=daily_limit)
+            add_platform_access(self.conn, self.stage, action, platform=self.platform)
+        except BaseException:
+            if began and self.conn.in_transaction:
+                self.conn.rollback()
+            raise
 
     def lock(self, reason: str, *, minutes: int | None = None) -> None:
         safety_cfg = self.config.get("safety", {})
