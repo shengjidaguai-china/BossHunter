@@ -347,7 +347,13 @@ JS_EXTRACT_DETAIL = """
     const info = {};
     info.title = document.querySelector('.info-primary .name h1')?.textContent?.trim()
         || document.querySelector('.name h1')?.textContent?.trim()
-        || document.title.split('-')[0]?.trim();
+        // document.title is "<岗位>招聘_<公司>招聘-BOSS直聘": keep only the
+        // job segment, never the whole page-title string with the company.
+        || (() => {
+            const segment = document.title.split('-')[0]?.split('_')[0]
+                ?.replace(/招聘$/, '').trim() || '';
+            return segment === 'BOSS直聘' ? '' : segment;
+        })();
     info.salary = document.querySelector('.info-primary .salary')?.textContent?.trim()
         || document.querySelector('.salary')?.textContent?.trim() || '';
     const tagItems = document.querySelectorAll('.info-primary .tag-list span');
@@ -442,6 +448,32 @@ JS_DETECT_COLLECTION_RISK = """
     return JSON.stringify({risk: null});
 })()
 """
+
+
+def _clean_detail_title(detail_title: object, candidate_title: str) -> str:
+    """Keep a polluted detail title from overwriting the list-card title.
+
+    When the detail h1 selectors miss, the extractor falls back to
+    ``document.title``, whose shape is ``<岗位>招聘_<公司>招聘-BOSS直聘``
+    (the company fallback in the same script relies on the
+    ``_<公司>招聘`` segment). The whole string -- or the generic
+    ``BOSS直聘`` shell title -- must not replace the clean list title:
+    the company segment would leak into deal-breaker / internship /
+    recruitment-type checks, storage and AI prompts. With no list title,
+    recover the job segment before the first ``_``. A real h1 title
+    (including bracketed directions) is kept, whitespace-collapsed.
+    """
+    candidate = " ".join(str(candidate_title or "").split())
+    if not isinstance(detail_title, str):
+        # A malformed payload field must not be str()-ed into a repr title.
+        return candidate
+    title = " ".join(detail_title.split())
+    if title == "BOSS直聘" or re.fullmatch(r".+_.+招聘", title):
+        if candidate:
+            return candidate
+        segment = re.sub(r"招聘$", "", title.split("_", 1)[0]).strip()
+        return "" if segment == "BOSS直聘" else segment
+    return title or candidate
 
 
 def generate_boss_job_id(url: str) -> str:
@@ -1207,7 +1239,7 @@ class BossCollector:
         return JobCandidate(
             platform="boss",
             source_job_id=candidate.source_job_id,
-            title=str(detail.get("title") or candidate.title).strip(),
+            title=_clean_detail_title(detail.get("title"), candidate.title),
             company=str(detail.get("company") or candidate.company).strip(),
             salary=str(detail.get("salary") or candidate.salary).strip(),
             city=candidate.city,
