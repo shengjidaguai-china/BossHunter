@@ -55,6 +55,36 @@ def test_classify(title, jd, expected):
     assert (quick_score(job, CONFIG)[0] > 0) == (expected == "internship")
 
 
+@pytest.mark.parametrize("jd,expected", [
+    ("本岗位为实习岗位。", "internship"),
+    ("该岗位是实习。", "internship"),
+    ("岗位性质为实习。", "internship"),
+    ("职位类型为实习。", "internship"),
+    ("工作性质是实习。", "internship"),
+    ("本岗位为兼职岗位。", "part_time"),
+    ("用工性质为兼职。", "part_time"),
+    ("职位类型为全职。", "full_time"),
+    ("本职位为全职。", "full_time"),
+    # Negated, candidate-experience and mentor declarations are not the role type.
+    ("本岗位不是实习。", "unknown"),
+    ("岗位性质为实习经验不限。", "unknown"),
+    ("本岗位为实习生导师岗位。", "unknown"),
+])
+def test_declared_employment_type_in_jd(jd, expected):
+    job = {"title": "数据分析", "jd": jd, "salary": "10-20K"}
+    assert classify_employment(job) == expected
+    # An explicitly declared internship must not slip past a disabled
+    # acceptance preference merely because the JD used 是/为 instead of ：.
+    disabled = {"profile": {"allow_internship": False}}
+    assert bool(internship_rejection(job, disabled)) == (expected == "internship")
+    assert bool(internship_rejection(job, CONFIG)) == (expected != "internship")
+
+
+def test_declared_internship_conflicts_with_full_time_title():
+    job = {"title": "全职数据分析", "jd": "本岗位为实习岗位。"}
+    assert classify_employment(job) == "unknown"
+
+
 @pytest.mark.parametrize("filters,expected", [
     ({"job_type": ["实习"]}, True), ({"job_type": "实习"}, True),
     ({"job_type": [" 实习 ", "实习"]}, True),
