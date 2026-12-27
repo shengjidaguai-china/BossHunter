@@ -1,6 +1,7 @@
 """Status tracker - Show job application statistics and dashboard."""
 
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 from rich.panel import Panel
 from rich.columns import Columns
@@ -44,6 +45,20 @@ STATUS_STYLES = {
     "error": "red",
 }
 
+# Statuses are mutually exclusive current states: a job that got a reply
+# leaves "sent" for "replied"/"resume_sent"/..., so the reply-rate
+# denominator must count every job that was ever sent, mirroring the
+# funnel buckets in db.get_funnel_stats （发送 / 回复）.
+_SENT_STATUSES = ("sent", "replied", "resume_sent", "needs_resume", "follow_up_sent")
+_REPLIED_STATUSES = ("replied", "resume_sent", "needs_resume")
+
+
+def _reply_rate_counts(stats: dict) -> tuple[int, int]:
+    """Return (replied, sent) counts for the reply rate."""
+    replied = sum(stats.get(status, 0) for status in _REPLIED_STATUSES)
+    sent = sum(stats.get(status, 0) for status in _SENT_STATUSES)
+    return replied, sent
+
 
 def show_status() -> None:
     """Display job application status summary (simple view)."""
@@ -66,15 +81,17 @@ def show_status() -> None:
         label = STATUS_LABELS.get(status, status)
         style = STATUS_STYLES.get(status, "")
         pct = f"{count/total*100:.0f}%" if total > 0 else "0%"
-        table.add_row(f"[{style}]{label}[/{style}]", str(count), pct)
+        # Unknown statuses have no style; "[]label[/]" is invalid Rich markup,
+        # and a raw status/company string may itself contain "[/]"-like text.
+        styled_label = f"[{style}]{escape(label)}[/{style}]" if style else escape(label)
+        table.add_row(styled_label, str(count), pct)
 
     table.add_row("[bold]总计[/bold]", f"[bold]{total}[/bold]", "100%")
 
     console.print(table)
 
     # Funnel display
-    sent = stats.get("sent", 0)
-    replied = stats.get("replied", 0)
+    replied, sent = _reply_rate_counts(stats)
     if sent > 0:
         reply_rate = replied / sent * 100
         console.print(f"\n[bold]回复率: {reply_rate:.1f}%[/bold] ({replied}/{sent})")
@@ -139,7 +156,7 @@ def _build_funnel_panel(funnel: dict) -> Panel:
     for label, count in funnel.items():
         bar_len = int(count / max_val * bar_width) if max_val > 0 else 0
         bar = "█" * bar_len
-        lines.append(f"{label:　<4} {bar} {count}")
+        lines.append(f"{escape(str(label)):　<4} {bar} {count}")
 
     text = "\n".join(lines)
     return Panel(text, title="[bold]转化漏斗[/bold]", border_style="green")
@@ -156,8 +173,7 @@ def _build_status_panel(stats: dict) -> Panel:
             pct = f"{count/total*100:.0f}%" if total > 0 else "0%"
             lines.append(f"{label}: {count} ({pct})")
 
-    sent = stats.get("sent", 0)
-    replied = stats.get("replied", 0)
+    replied, sent = _reply_rate_counts(stats)
     if sent > 0:
         lines.append(f"\n回复率: {replied/sent*100:.1f}%")
 
@@ -193,7 +209,7 @@ def _build_company_panel(companies: list[dict]) -> Panel:
     """Build top companies panel."""
     lines = []
     for i, row in enumerate(companies, 1):
-        company = row["company"][:12]
+        company = escape(str(row["company"] or "")[:12])
         avg = int(row["avg_score"])
         count = row["job_count"]
         lines.append(f"{i}. {company:　<8} 均分{avg} ({count}个岗位)")
@@ -202,22 +218,52 @@ def _build_company_panel(companies: list[dict]) -> Panel:
     return Panel(text, title="[bold]Top 公司[/bold]", border_style="magenta")
 
 
+# Every action the backend writes to history (db.py, greeter.py, scorer.py,
+# monitor.py, sender.py, ui/confirm.py, web/server.py). The panel used to
+# carry only five entries, so frequent actions like replied/needs_resume
+# leaked their raw English codes into `bosshunter status` output.
+HISTORY_ACTION_LABELS: dict[str, str] = {
+    "sent": "[green]发送[/green]",
+    "manual_sent": "[green]手动已发送[/green]",
+    "approved": "[blue]确认[/blue]",
+    "error": "[red]失败[/red]",
+    "skipped": "[dim]跳过[/dim]",
+    "replied": "[bold green]回复[/bold green]",
+    "auto_replied": "[green]自动回复[/green]",
+    "hr_reply_detected": "[yellow]HR 有新消息[/yellow]",
+    "reply_pending": "[yellow]待确认回复[/yellow]",
+    "reply_dismissed": "[dim]已放弃回复[/dim]",
+    "needs_resume": "[bold yellow]待手动发简历[/bold yellow]",
+    "resume_sent": "[bold cyan]简历已发[/bold cyan]",
+    "resume_failed": "[red]简历生成失败[/red]",
+    "resume_failed_dismissed": "[dim]已放弃简历失败[/dim]",
+    "follow_up_sent": "[cyan]已跟进[/cyan]",
+    "rejected": "[dim red]拒绝[/dim red]",
+    "status_changed": "[blue]手动修改状态[/blue]",
+    "greeting_selected": "[blue]已选招呼语[/blue]",
+    "greeting_edited": "[blue]已编辑招呼语[/blue]",
+    "greeting_failed": "[red]招呼语生成失败[/red]",
+    "score_failed": "[red]评分失败[/red]",
+    "agent_evaluated": "[dim]Agent 评估[/dim]",
+    "scrape": "[dim]采集[/dim]",
+    "scored": "[yellow]评分[/yellow]",
+    "filtered": "[dim]过滤[/dim]",
+    "ready": "[cyan]待确认[/cyan]",
+    "soft_deleted": "[dim]移入回收站[/dim]",
+    "restored": "[dim]已恢复[/dim]",
+    "outreach_resume_edited": "[cyan]已保存图片简历[/cyan]",
+    "outreach_resume_reviewed": "[cyan]已确认图片简历[/cyan]",
+}
+
+
 def _build_history_panel(history: list[dict]) -> Panel:
     """Build recent activity panel."""
-    ACTION_LABELS = {
-        "sent": "[green]发送[/green]",
-        "manual_sent": "[green]手动已发送[/green]",
-        "approved": "[blue]确认[/blue]",
-        "error": "[red]失败[/red]",
-        "skipped": "[dim]跳过[/dim]",
-    }
-
     lines = []
     for row in history:
         ts = row["created_at"][11:16] if row["created_at"] and len(row["created_at"]) > 16 else "??:??"
-        action = ACTION_LABELS.get(row["action"], row["action"])
-        company = (row["company"] or "")[:8]
-        title = (row["title"] or "")[:12]
+        action = HISTORY_ACTION_LABELS.get(row["action"], escape(str(row["action"] or "")))
+        company = escape((row["company"] or "")[:8])
+        title = escape((row["title"] or "")[:12])
         lines.append(f"[dim]{ts}[/dim] {action} → {company} {title}")
 
     text = "\n".join(lines)
