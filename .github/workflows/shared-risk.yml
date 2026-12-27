@@ -26,19 +26,54 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Prepare isolated TSX parser
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Use the version and integrity from main. Never install packages or run scripts from the PR.
+          lock=src/bosshunter/web/frontend/package-lock.json
+          entry=$(git show "$BASE_SHA:$lock" | jq -ce '.packages["node_modules/typescript"]')
+          version=$(jq -er '.version' <<< "$entry")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          archive="$RUNNER_TEMP/typescript.tgz"
+          curl -fsS --retry 2 --max-time 30 "https://registry.npmjs.org/typescript/-/typescript-$version.tgz" -o "$archive"
+          digest=$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)
+          test "sha512-$digest" = "$(jq -er '.integrity' <<< "$entry")"
+          tar -xOf "$archive" package/lib/typescript.js > "$RUNNER_TEMP/typescript.cjs"
+          echo "REVIEW_TYPESCRIPT=$RUNNER_TEMP/typescript.cjs" >> "$GITHUB_ENV"
+
       - name: Check independent reviews on sensitive changes
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           policy=.github/actions/shared-risk/review.py
-          # Run the trusted base policy before PR tests. Bootstrap without any API token.
-          if git cat-file -e "$BASE_SHA:$policy" 2>/dev/null; then
-            git show "$BASE_SHA:$policy" > "$RUNNER_TEMP/review.py"
-            python3 -I "$RUNNER_TEMP/review.py"
-          else
-            unset GH_TOKEN
-            python3 -I "$policy"
+          git show "$BASE_SHA:$policy" > "$RUNNER_TEMP/review.py"
+          helper=.github/actions/shared-risk/presentation.cjs
+          # Load helpers only from the trusted base, including during rollout.
+          for module in ordinary.py boundaries.py; do
+            source_file=".github/actions/shared-risk/$module"
+            if git cat-file -e "$BASE_SHA:$source_file" 2>/dev/null; then
+              git show "$BASE_SHA:$source_file" > "$RUNNER_TEMP/$module"
+            fi
+          done
+          if git cat-file -e "$BASE_SHA:$helper" 2>/dev/null; then
+            git show "$BASE_SHA:$helper" > "$RUNNER_TEMP/presentation.cjs"
+          fi
+          python3 -I "$RUNNER_TEMP/review.py"
+
+      - name: Report overlaps with live reviewer rules
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          audit=.github/actions/shared-risk/check_paths.py
+          if git cat-file -e "$BASE_SHA:$audit" 2>/dev/null; then
+            git show "$BASE_SHA:$audit" > "$RUNNER_TEMP/check_paths.py"
+            # Informational only. An unavailable rules API must not add an approval requirement.
+            if ! gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" | python3 -I "$RUNNER_TEMP/check_paths.py"; then
+              echo "::warning::请核对 GitHub 与共用文件审批规则。此提示不改变本次计票。"
+            fi
           fi
 
       - name: Test review policy
