@@ -86,6 +86,14 @@ describe('ScoreJobsDialog cooperative end', () => {
     expect((screen.getByRole('button', { name: '确认开始评分' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('shows an error instead of crashing when /api/scoring/runs returns a non-array', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+      String(input) === '/api/scoring/runs' ? { unexpected: true } : { eligible_jobs: 0 }
+    ), { status: 200 })))
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
+    expect(await screen.findByText('无法刷新评分进度，请检查服务连接。')).toBeTruthy()
+  })
+
   it('exposes dialog semantics and closes on Escape when idle', async () => {
     const onClose = vi.fn()
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
