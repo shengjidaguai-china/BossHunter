@@ -64,6 +64,47 @@ class CollectorRegistryTests(unittest.TestCase):
 
         self.assertIn("config invalid", str(ctx.exception))
 
+    def test_numeric_platform_key_normalized_consistently(self):
+        # A numeric key (e.g. an unquoted YAML mapping key) registered via
+        # __init__ must be reachable by the string form the collection
+        # order normalization produces, and vice versa via register().
+        registry = CollectorRegistry({123: lambda: _StubCollector("init")})
+
+        self.assertEqual(registry.platforms(), ("123",))
+        self.assertEqual(registry.get("123").tag, "init")
+        self.assertEqual(registry.get(123).tag, "init")
+
+        registry.register(456, lambda: _StubCollector("registered"))
+
+        self.assertEqual(registry.get(456).tag, "registered")
+        self.assertEqual(registry.get("456").tag, "registered")
+
+    def test_platform_whitespace_normalized_consistently(self):
+        registry = CollectorRegistry({" boss ": lambda: _StubCollector("a")})
+
+        self.assertEqual(registry.platforms(), ("boss",))
+        self.assertEqual(registry.get("boss").tag, "a")
+        self.assertEqual(registry.get(" boss ").tag, "a")
+
+        registry.register(" zhilian ", lambda: _StubCollector("b"))
+
+        self.assertEqual(registry.get("zhilian").tag, "b")
+
+    def test_duplicate_platform_after_normalization_collapses(self):
+        registry = CollectorRegistry({
+            "boss": lambda: _StubCollector("first"),
+            " boss ": lambda: _StubCollector("second"),
+        })
+
+        self.assertEqual(registry.platforms(), ("boss",))
+        self.assertEqual(registry.get("boss").tag, "second")
+
+    def test_get_unhashable_platform_raises_value_error(self):
+        registry = CollectorRegistry({"boss": lambda: _StubCollector("a")})
+
+        with self.assertRaises(ValueError):
+            registry.get(["boss"])
+
     def test_platforms_returns_tuple(self):
         registry = CollectorRegistry({"a": lambda: _StubCollector(), "b": lambda: _StubCollector()})
         platforms = registry.platforms()
