@@ -17,6 +17,7 @@ from bosshunter.ai.credentials import (
 	get_ai_api_key,
 	get_ai_base_url,
 	get_ai_base_url_source,
+	get_ai_extra_headers,
 	get_ai_key_source,
 	get_ai_provider,
 	get_ai_service,
@@ -185,9 +186,13 @@ def _check_ai_connection(config: dict, required: bool) -> list[dict[str, str]]:
 			)
 		]
 
+	# 与模型列表/生成调用一致带上网关路由头，否则靠租户头等路由的网关
+	# 会在预检返回 401/403，把实际可用的配置误判为凭证失败。认证头后写，
+	# 配置头（已过滤保留名）不得遮蔽真实凭证。
+	extra_headers = get_ai_extra_headers(config)
 	if provider == "openai_compatible":
 		models_url = f"{base_url.rstrip('/')}/models"
-		headers = {"Authorization": f"Bearer {credential}"} if credential else {}
+		headers = {**extra_headers, **({"Authorization": f"Bearer {credential}"} if credential else {})}
 	else:
 		root = base_url.rstrip('/') if base_url else "https://api.anthropic.com"
 		models_url = f"{root}/models" if root.endswith('/v1') else f"{root}/v1/models"
@@ -196,11 +201,10 @@ def _check_ai_connection(config: dict, required: bool) -> list[dict[str, str]]:
 			auth_token = ai_cfg.get("auth_token")
 		else:
 			auth_token = os.environ.get("ANTHROPIC_AUTH_TOKEN")
-		headers = (
-			{"Authorization": f"Bearer {auth_token}"}
-			if auth_token
-			else {"x-api-key": str(credential)}
-		)
+		headers = {
+			**extra_headers,
+			**({"Authorization": f"Bearer {auth_token}"} if auth_token else {"x-api-key": str(credential)}),
+		}
 		headers["anthropic-version"] = "2023-06-01"
 
 	try:
