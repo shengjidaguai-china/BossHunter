@@ -115,7 +115,7 @@ class ConfigValidationTests(unittest.TestCase):
             config_path = Path(tmp) / "config.yaml"
             config_path.write_text("ai:\n  provider: openai\n", encoding="utf-8")
 
-            with self.assertRaisesRegex(ValueError, "Anthropic 或 OpenAI 兼容接口"):
+            with self.assertRaisesRegex(ValueError, "Anthropic、OpenAI 兼容接口或本机 AI 工具"):
                 load_config(config_path)
 
     def test_load_config_defaults_to_not_allowing_internships(self):
@@ -488,7 +488,11 @@ class DashboardPageTests(unittest.TestCase):
             / "useDashboard.ts"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("refreshingRef.current", hook_source)
+        guard = hook_source.index("if (refreshControllerRef.current) return")
+        assignment = hook_source.index("refreshControllerRef.current = controller")
+        self.assertLess(guard, assignment)
+        self.assertIn("controller.signal.aborted || refreshControllerRef.current !== controller", hook_source)
+        self.assertIn("refreshControllerRef.current?.abort()", hook_source)
         self.assertIn("setLastRefreshedAt", hook_source)
         self.assertIn("setWorkbench(prev => ({ ...prev, task, last_task: task }))", hook_source)
         self.assertIn("scope === 'monitor' ? 2000 : 5000", hook_source)
@@ -754,13 +758,14 @@ class SidebarTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
 
     def test_sidebar_star_link_places_github_icon_left_and_centers_star_label(self):
-        # Act / Assert
-        self.assertIn("relative flex items-center", self.source)
-        self.assertIn('aria-label="BossHunter GitHub"', self.source)
-        self.assertIn("md:absolute md:left-3", self.source)
-        self.assertIn("mx-auto hidden items-center justify-center gap-2 md:flex", self.source)
-        self.assertIn("text-xl", self.source)
-        self.assertIn("text-star", self.source)
+        start = self.source.index('href={GITHUB_URL}')
+        link = self.source[start:self.source.index('</a>', start)]
+        self.assertIn('aria-label="BossHunter GitHub"', link)
+        self.assertIn("relative flex", link)
+        self.assertRegex(link, r'<Github className="absolute left-')
+        self.assertRegex(link, r'sidebar-label [^"]*flex items-center justify-center')
+        self.assertIn("text-xl", link)
+        self.assertIn("text-star", link)
 
     def test_sidebar_fetches_unresolved_reply_count(self):
         # Act / Assert
@@ -892,10 +897,11 @@ class ConfigPageTests(unittest.TestCase):
             self.assertNotIn(f'label="{retired_label}"', self.source)
 
     def test_boss_page_limit_estimate_is_directly_below_max_pages(self):
-        max_pages_field = self.source.index('<Field label="最大页数">')
+        max_pages_field = self.source.index('<Field label="最大页数"')
         estimate = self.source.index('理论最多 {bossTheoreticalPages} 页', max_pages_field)
         field_end = self.source.index('</Field>', max_pages_field)
 
+        self.assertIn("platform === 'boss' && bossTheoreticalPages > 0", self.source[max_pages_field:estimate])
         self.assertLess(estimate, field_end)
 
 

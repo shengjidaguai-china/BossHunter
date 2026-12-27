@@ -40,6 +40,10 @@ def validate_options(
 			ids.append(job_id)
 	if scope == "selected" and not ids:
 		raise ValueError("岗位池已选评分必须提供岗位 ID")
+	if scope != "selected" and ids:
+		# Silently ignoring job_ids here would score the whole scope when the
+		# caller asked for specific jobs; fail loudly instead.
+		raise ValueError("只有岗位池已选评分（scope=selected）可以指定岗位 ID")
 	if scope == "all_scored" and not force_rescore:
 		raise ValueError("重新评分已有结果需要明确确认 force_rescore=true")
 	return {

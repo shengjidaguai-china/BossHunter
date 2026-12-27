@@ -715,10 +715,18 @@ def _resume_html(markdown_text: str, *, image_mode: bool = False) -> str:
         f'<main data-resume-sheet>{html_body}<span data-resume-end aria-hidden="true"></span></main>'
         if image_mode else html_body
     )
+    # This HTML is opened as file:// in the user's logged-in Chrome for
+    # PDF/PNG rendering. The CSP blocks every subresource load except
+    # data: images, so a Markdown image pointing at a tracker or an
+    # intranet address is never fetched. The template needs no network:
+    # styles are the inline <style> below ('unsafe-inline') and fonts are
+    # local system families, so rendering is unchanged. CDP evaluation
+    # used for pagination is not page script and is unaffected.
     return f"""<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 <style>
     {page_rule}
     * {{ box-sizing: border-box; }}
@@ -899,7 +907,7 @@ def _render_png_via_cdp(html_content: str, output_path: Path) -> bool:
     # working directory. Always pass an absolute destination path.
     output_path = output_path.expanduser().resolve()
     target_id = None
-    with tempfile.TemporaryDirectory(prefix="bosshunter_resume_") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="bosshunter_resume_", ignore_cleanup_errors=True) as temp_dir:
         temp_html = Path(temp_dir) / "resume.html"
         try:
             temp_html.write_text(html_content, encoding="utf-8")
@@ -949,7 +957,7 @@ def _render_pdf_via_cdp(html_content: str, output_path: Path) -> bool:
     # working directory. Always send it an absolute destination so a relative
     # resume_output_dir cannot create the PDF somewhere else.
     output_path = output_path.expanduser().resolve()
-    with tempfile.TemporaryDirectory(prefix="bosshunter_resume_") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="bosshunter_resume_", ignore_cleanup_errors=True) as temp_dir:
         temp_html = Path(temp_dir) / "resume.html"
         temp_html.write_text(html_content, encoding="utf-8")
         file_url = temp_html.as_uri()
