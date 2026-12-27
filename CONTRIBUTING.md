@@ -55,7 +55,7 @@
 ## 本地开发
 
 ```bash
-# 安装依赖（默认 Chrome CDP 导出 PDF 无需 extra；.[pdf] 仅为可选 xhtml2pdf 依赖）
+# 安装依赖（默认 Chrome CDP 导出 PDF 无需 extra）
 pip install -e .
 
 # 安装代码风格检查工具（CI 中同样单独安装）
