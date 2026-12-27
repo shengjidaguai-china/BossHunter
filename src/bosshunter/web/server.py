@@ -3464,6 +3464,10 @@ def api_city_lookup():
 @app.route("/api/cities")
 def api_city_snapshot():
 	platform = request.params.get("platform", "").strip().lower()
+	if platform and platform not in PLATFORM_LABELS:
+		# Unknown platforms must not fall through to the BOSS catalog:
+		# its city codes are meaningless on other platforms.
+		return _json_response({"ok": False, "error": "platform 参数无效"}, 400)
 	if platform == "zhilian":
 		snapshot = load_zhilian_city_snapshot()
 		return _json_response({
@@ -3517,6 +3521,9 @@ def api_city_snapshot():
 @app.route("/api/cities/refresh", method="POST")
 def api_city_refresh():
 	platform = request.params.get("platform", "").strip().lower()
+	if platform and platform not in PLATFORM_LABELS:
+		# Unknown platforms must not fall through to a BOSS network refresh.
+		return _json_response({"ok": False, "error": "platform 参数无效"}, 400)
 	if platform in PLATFORM_LABELS and platform != "boss":
 		label = PLATFORM_LABELS[platform]
 		return _json_response({
