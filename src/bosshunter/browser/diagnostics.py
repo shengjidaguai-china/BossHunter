@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 from rich.console import Console
+from rich.markup import escape
 
 from bosshunter.browser import evaluate, find_boss_tab, find_zhilian_tab
 from bosshunter.browser.runtime import check_node_available, ensure_runtime, get_runtime_url, runtime_health, runtime_targets
@@ -167,7 +168,8 @@ def print_browser_diagnostics(config: dict[str, Any] | None = None, console: Con
         out.print("  或使用: chrome.exe --remote-debugging-port=9222")
 
     if result["boss_tab"]:
-        out.print(f"[green]✓[/green] 发现 BOSS直聘 页面: {result['boss_tab'].get('title', '')}")
+        title = escape(str(result["boss_tab"].get("title", "")))
+        out.print(f"[green]✓[/green] 发现 BOSS直聘 页面: {title}")
     else:
         out.print("[yellow]![/yellow] 未发现 BOSS直聘 页面，请在 Chrome 中打开 www.zhipin.com 并登录")
 
