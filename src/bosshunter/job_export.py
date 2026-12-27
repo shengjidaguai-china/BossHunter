@@ -12,7 +12,7 @@ import sqlite3
 from typing import Any, Iterable
 
 from bosshunter.cities import get_city_code
-from bosshunter.job_filters import city_match_clause, job_keyword_match_clause, matches_hr_activity, parse_monthly_salary_k, validate_hr_activity_filter
+from bosshunter.job_filters import _escape_like, city_match_clause, job_keyword_match_clause, matches_hr_activity, parse_monthly_salary_k, validate_hr_activity_filter
 
 
 MAX_EXPORT_JOB_IDS = 1000
@@ -132,8 +132,8 @@ def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = No
 			if value == "unknown":
 				education_conditions.append("COALESCE(TRIM(education), '') = ''")
 			else:
-				education_conditions.append("education LIKE ?")
-				params.append(f"%{value}%")
+				education_conditions.append("education LIKE ? ESCAPE '\\'")
+				params.append(f"%{_escape_like(value)}%")
 		conditions.append(f"({' OR '.join(education_conditions)})")
 	minimum_score = filters.get("min_score")
 	if minimum_score not in (None, ""):
@@ -196,6 +196,14 @@ def _selected_rows(
 	if scope not in {"all", "filtered", "selected"}:
 		raise ValueError("导出范围无效")
 	ids = _normalize_export_ids(job_ids)
+	# Reject scope/payload mismatches instead of silently widening the
+	# export: scope="all" with job_ids (or scope="selected" with filters)
+	# used to ignore the narrower selection and export every job,
+	# including greetings and resume paths the caller did not ask for.
+	if ids and scope != "selected":
+		raise ValueError("只有 selected 范围可以携带 job_ids")
+	if filters and scope != "filtered":
+		raise ValueError("只有 filtered 范围可以携带 filters")
 	if scope == "all":
 		return _filtered_rows(conn)
 	if scope == "filtered":
