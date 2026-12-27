@@ -13,7 +13,9 @@ PLATFORM_CAPABILITIES: dict[str, frozenset[str]] = {
 
 
 def platform_supports(platform: str, capability: str) -> bool:
-    return capability in PLATFORM_CAPABILITIES.get(str(platform), frozenset())
+    if not isinstance(platform, str) or not isinstance(capability, str):
+        return False
+    return capability in PLATFORM_CAPABILITIES.get(platform, frozenset())
 
 
 PLATFORM_LABELS = {
