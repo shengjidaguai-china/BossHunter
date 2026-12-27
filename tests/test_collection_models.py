@@ -25,6 +25,28 @@ class ClassifyRecruitmentTypeTests(unittest.TestCase):
     def test_unknown_when_no_signal(self):
         self.assertEqual(classify_recruitment_type(title="Python工程师"), "unknown")
 
+    def test_negated_experience_years_are_not_experienced(self):
+        self.assertEqual(
+            classify_recruitment_type(jd="本岗位不要求3年经验，能力优先"), "unknown"
+        )
+        self.assertEqual(
+            classify_recruitment_type(jd="无需5年以上工作经验"), "unknown"
+        )
+        self.assertEqual(
+            classify_recruitment_type(jd="不需要有3-5年经验"), "unknown"
+        )
+        self.assertEqual(
+            classify_recruitment_type(jd="3年经验不做要求"), "unknown"
+        )
+
+    def test_negation_does_not_hide_positive_experience_requirement(self):
+        self.assertEqual(
+            classify_recruitment_type(jd="不要求5年经验，但需2年经验"), "experienced"
+        )
+        self.assertEqual(
+            classify_recruitment_type(jd="需3年以上工作经验"), "experienced"
+        )
+
 
 class JobCandidateStorageIdTests(unittest.TestCase):
     def test_boss_uses_raw_source_id(self):

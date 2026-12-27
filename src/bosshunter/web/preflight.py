@@ -503,7 +503,7 @@ def _configuration_checks(mode: str, config: dict, options: dict | None = None) 
 	if ai_required:
 		resume_path = config.get("profile", {}).get("resume_path", "")
 		# Upload writes an absolute path under data/resumes/; check that file directly.
-		if not resume_path or not Path(str(resume_path)).exists():
+		if not resume_path or not Path(str(resume_path)).is_file():
 			checks.append(
 				_check(
 					"resume",

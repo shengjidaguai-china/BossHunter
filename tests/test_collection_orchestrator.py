@@ -77,6 +77,31 @@ class _BlockedCollector:
 
 
 class CollectionOrchestratorTests(TestCase):
+    def test_hr_activity_filters_after_detail_and_keeps_other_platforms(self):
+        for keep_unknown in (True, False):
+            with self.subTest(keep_unknown=keep_unknown), tempfile.TemporaryDirectory() as tmp:
+                candidates = [_candidate("boss", value) for value in ("recent", "stale", "unknown")]
+                candidates[0].hr_active = "3天内活跃"
+                candidates[1].hr_active = "近7天活跃"
+                registry = CollectorRegistry({
+                    "boss": lambda: _FakeCollector("boss", [], candidates),
+                    "zhilian": lambda: _FakeCollector("zhilian", [], [_candidate("zhilian", "unknown")]),
+                })
+                db_path = Path(tmp) / "jobs.db"
+                result = CollectionOrchestrator({"profile": {
+                    "hr_active_max_days": 3, "hr_active_keep_unknown": keep_unknown,
+                }}, db_path=db_path, registry=registry).run(_options(order=["boss", "zhilian"]))
+                expected = {"recent", "zhilian:unknown"}
+                if keep_unknown:
+                    expected.add("unknown")
+                self.assertEqual(set(result["collected_job_ids"]), expected)
+                conn = get_db(db_path)
+                try:
+                    self.assertEqual({row[0] for row in conn.execute("SELECT id FROM jobs")}, expected)
+                finally:
+                    conn.close()
+                self.assertEqual(result["platforms"]["boss"]["filtered"], 1 if keep_unknown else 2)
+
     def test_collection_failures_preserve_context_and_remain_bounded(self):
         from bosshunter.collection_run_store import get_collection_run
 
@@ -178,6 +203,36 @@ class CollectionOrchestratorTests(TestCase):
         for text in ("新增 0 条", "读取 2 条", "重复 1 条", "过滤 1 条"):
             self.assertIn(text, state["message"])
         self.assertEqual(result["collected_job_ids"], [])
+
+    def test_resume_with_zero_new_is_not_masked_by_previous_ids(self):
+        from bosshunter.collection_run_store import get_collection_run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "collection.db"
+            stop_event = Event()
+            first_registry = CollectorRegistry({
+                "boss": lambda: _FakeCollector("boss", [], [_candidate("boss", "old-1")], stop=True),
+            })
+            first = CollectionOrchestrator(
+                {"_workbench_stop_event": stop_event}, db_path=db_path, registry=first_registry,
+            ).run(_options())
+            self.assertEqual(first["collected_job_ids"], ["old-1"])
+
+            empty_registry = CollectorRegistry({"boss": lambda: _FakeCollector("boss", [], [])})
+            resumed = CollectionOrchestrator({}, db_path=db_path, registry=empty_registry).run(
+                {"resume_run_id": first["run_id"]}
+            )
+            saved = get_collection_run(db_path, first["run_id"])
+
+        state = resumed["platforms"]["boss"]
+        self.assertEqual(resumed["status"], "completed_with_shortage")
+        self.assertEqual(state["reason_code"], "no_new_jobs")
+        self.assertEqual(state["new"], 0)
+        self.assertIn("本轮新增 0 条", state["message"])
+        self.assertEqual(resumed["round_new_job_ids"], [])
+        # Cumulative IDs remain available for persistence/return.
+        self.assertEqual(resumed["collected_job_ids"], ["old-1"])
+        self.assertEqual(saved["collected_job_ids"], ["old-1"])
 
     def test_boss_summary_preserves_empty_search_reason(self):
         collector = _BlockedCollector("boss", [], "no_jobs_extracted")

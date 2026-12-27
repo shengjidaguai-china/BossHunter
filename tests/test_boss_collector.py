@@ -46,6 +46,18 @@ class BossCollectorUnitTests(TestCase):
         )
         self.assertEqual(BossCollector.resolve_city_code("北京", request), "101010100")
 
+    def test_resolve_city_code_ignores_malformed_custom_code(self):
+        for bad in ("101010100&page=99", "10101010O", "abc&sortType=2", "123"):
+            with self.subTest(bad=bad):
+                request = PlatformCollectionRequest(
+                    "boss", ["AI"], ["北京"], {"北京": bad}, max_pages=1,
+                )
+                self.assertEqual(BossCollector.resolve_city_code("北京", request), "101010100")
+        unknown = PlatformCollectionRequest(
+            "boss", ["AI"], ["未知地区"], {"未知地区": "abc&sortType=2"}, max_pages=1,
+        )
+        self.assertIsNone(BossCollector.resolve_city_code("未知地区", unknown))
+
     def test_resolve_city_code_missing_returns_none(self):
         request = PlatformCollectionRequest(
             "boss", ["AI"], ["未知城市"], {}, max_pages=1,
@@ -407,6 +419,32 @@ class BossCollectorCollectionTests(TestCase):
         candidate = BossCollector._list_candidate(raw, "北京", "101010100", "Python")
         self.assertIsNone(candidate)
 
+    def test_list_candidate_normalizes_absolute_url(self):
+        # getAttribute('href') returns the literal attribute; if the site
+        # switches to absolute hrefs the detail URL must not become
+        # https://www.zhipin.comhttps://www.zhipin.com/job_detail/...
+        for url in (
+            "https://www.zhipin.com/job_detail/xyz789.html?lid=abc",
+            "//www.zhipin.com/job_detail/xyz789.html?lid=abc",
+        ):
+            candidate = BossCollector._list_candidate(
+                {"title": "Python 开发", "url": url}, "北京", "101010100", "Python")
+            self.assertIsNotNone(candidate)
+            self.assertEqual(candidate.url, "/job_detail/xyz789.html?lid=abc")
+            self.assertEqual(candidate.source_job_id, "xyz789")
+
+    def test_list_candidate_rejects_foreign_or_non_job_url(self):
+        for url in (
+            "https://evil.example/job_detail/xyz789.html",
+            "https://www.zhipin.com@evil.example/job_detail/xyz789.html",
+            "javascript:alert(1)",
+            "/web/geek/jobs?query=Python",
+            "https://www.zhipin.com/web/geek/jobs",
+        ):
+            candidate = BossCollector._list_candidate(
+                {"title": "Python 开发", "url": url}, "北京", "101010100", "Python")
+            self.assertIsNone(candidate, url)
+
     def test_merge_detail_combines_fields(self):
         base = JobCandidate(
             platform="boss",
@@ -751,6 +789,10 @@ class BossEdgeCaseTests(TestCase):
         self.assertEqual(_positive_int(0, 60), 1)
         self.assertEqual(_positive_int(-5, 60), 1)
         self.assertEqual(_positive_int(10, 60), 10)
+        # YAML .inf/.nan are legal float literals in hand-edited config.
+        self.assertEqual(_positive_int(float("inf"), 60), 60)
+        self.assertEqual(_positive_int(float("-inf"), 60), 60)
+        self.assertEqual(_positive_int(float("nan"), 60), 60)
 
     def test_bounded_float_invalid_returns_default(self):
         from bosshunter.collection.platforms.boss import _bounded_float
@@ -759,6 +801,11 @@ class BossEdgeCaseTests(TestCase):
         self.assertEqual(_bounded_float(0.5, 1.5, 1.0, 5.0), 1.0)
         self.assertEqual(_bounded_float(10.0, 1.5, 1.0, 5.0), 5.0)
         self.assertEqual(_bounded_float(2.0, 1.5, 1.0, 5.0), 2.0)
+        # NaN must fall back to the default, not slip through min/max and
+        # silently disable the collection delay multiplier.
+        self.assertEqual(_bounded_float(float("nan"), 1.5, 1.0, 5.0), 1.5)
+        self.assertEqual(_bounded_float(float("inf"), 1.5, 1.0, 5.0), 5.0)
+        self.assertEqual(_bounded_float(float("-inf"), 1.5, 1.0, 5.0), 1.0)
 
     def test_list_candidate_non_dict_returns_none(self):
         self.assertIsNone(BossCollector._list_candidate("not dict", "北京", "101010100", "AI"))

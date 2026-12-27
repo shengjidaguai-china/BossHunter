@@ -6,7 +6,7 @@ from threading import Event
 from unittest.mock import MagicMock, call, patch
 
 from bosshunter.db import get_db
-from bosshunter.scraper.jobs import scrape_jobs
+from bosshunter.scraper.jobs import _legacy_request, scrape_jobs
 from bosshunter.web.server import _execute_collect
 from bosshunter.web.tasks import WorkbenchTask
 from bosshunter.collection.models import JobCandidate, PlatformCollectionResult
@@ -14,7 +14,52 @@ from bosshunter.collection.orchestrator import CollectionOrchestrator
 from bosshunter.collection.registry import CollectorRegistry
 
 
+class LegacyRequestStringConfigTests(unittest.TestCase):
+    def test_scalar_keyword_and_city_are_single_entries_not_characters(self):
+        request = _legacy_request({"search": {"cities": "北京"}}, "Python工程师")
+        self.assertEqual(request.keywords, ["Python工程师"])
+        self.assertEqual(request.cities, ["北京"])
+
+    def test_scalar_target_cities_fallback_is_single_entry(self):
+        request = _legacy_request({"profile": {"target_cities": "上海"}}, ["AI"])
+        self.assertEqual(request.cities, ["上海"])
+
+    def test_non_list_scalars_do_not_raise_or_split(self):
+        request = _legacy_request(
+            {"search": {"cities": 123}, "profile": {"target_cities": ["杭州"]}}, 456
+        )
+        self.assertEqual(request.keywords, [])
+        self.assertEqual(request.cities, ["杭州"])
+
+
 class ScraperBackgroundTests(unittest.TestCase):
+    def test_legacy_activity_filter_waits_for_detail_and_counts_skips(self):
+        db = MagicMock()
+        inserted_ids = []
+        config = {"profile": {"hr_active_max_days": 3, "hr_active_keep_unknown": False}}
+
+        def collect(_request, hooks):
+            tracker = MagicMock()
+            tracker.elapsed_ms.return_value = 12
+            hooks.on_city_start("北京", tracker)
+            for source_id, activity in (("stale", "近7天活跃"), ("unknown", ""), ("recent", "今日活跃")):
+                candidate = JobCandidate(platform="boss", source_job_id=source_id, title="Engineer", company="Example")
+                # List cards have no activity: they must still reach the detail callback.
+                self.assertTrue(hooks.on_list_candidate(candidate))
+                candidate.hr_active = activity
+                self.assertTrue(hooks.on_candidate(candidate))
+            return PlatformCollectionResult("boss", "completed", "search_exhausted", "done")
+
+        with patch("bosshunter.scraper.jobs.get_db", return_value=db), \
+             patch("bosshunter.scraper.jobs.job_exists", return_value=False), \
+             patch("bosshunter.scraper.jobs.BossCollector") as collector, \
+             patch("bosshunter.scraper.jobs.insert_job", side_effect=lambda _, job, *, rules: inserted_ids.append(job["id"])):
+            collector.return_value.collect.side_effect = collect
+            count = scrape_jobs(config, ["Engineer"])
+        self.assertEqual(count, 1)
+        self.assertEqual(inserted_ids, ["recent"])
+        self.assertEqual(config["_workbench_collect_report"]["filtered_count"], 2)
+
     def test_collection_options_report_automatic_scoring_to_workbench(self):
         task = WorkbenchTask(id="auto-score-task", mode="collect", label="单独采集")
         config = {"_collection_options": {

@@ -31,6 +31,29 @@ describe('ScoreJobsDialog progress polling', () => {
     expect(fetchMock.mock.calls.length).toBe(calls)
   })
 
+  it('ignores stale preview responses when scope changes rapidly', async () => {
+    let resolveFirst!: (value: Response) => void
+    let previewCall = 0
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      if (String(input) === '/api/scoring/preview') {
+        previewCall += 1
+        if (previewCall === 1) {
+          return new Promise<Response>(resolve => { resolveFirst = resolve })
+        }
+        return Promise.resolve(new Response(JSON.stringify({ eligible_jobs: 2, skipped_jobs: 0, first_attempt_requests: 2, max_possible_requests: 4 }), { status: 200 }))
+      }
+      return Promise.resolve(new Response(JSON.stringify([]), { status: 200 }))
+    }))
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('评分范围'), { target: { value: 'all_scored' } })
+    expect(await screen.findByText('4')).toBeTruthy()
+    await act(async () => {
+      resolveFirst(new Response(JSON.stringify({ eligible_jobs: 500, skipped_jobs: 0, first_attempt_requests: 500, max_possible_requests: 1000 }), { status: 200 }))
+    })
+    expect(screen.queryByText('1000')).toBeNull()
+    expect(screen.getByText('4')).toBeTruthy()
+  })
+
   it('does not start an overlapping poll while the previous run response is slow', async () => {
     vi.useFakeTimers()
     let resolveFirst!: (value: Response) => void
@@ -64,10 +87,50 @@ describe('ScoreJobsDialog progress polling', () => {
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50')
   })
 
+  it('shows a timeout error instead of swallowing aborted timeout polls', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === '/api/scoring/runs') {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+        })
+      }
+      return Promise.resolve(new Response(JSON.stringify({ eligible_jobs: 0 }), { status: 200 }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000) })
+    expect(screen.getByText('刷新评分进度超时，请检查服务连接。')).toBeTruthy()
+  })
+
 })
 
 
 describe('ScoreJobsDialog cooperative end', () => {
+  it('disables pause and resume buttons while an action is in flight', async () => {
+    let actionCalls = 0
+    let resolveAction!: (value: Response) => void
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/resume')) {
+        actionCalls += 1
+        return new Promise<Response>(resolve => { resolveAction = resolve })
+      }
+      return Promise.resolve(new Response(JSON.stringify(
+        url === '/api/scoring/runs'
+          ? [{ id: 'run-1', status: 'paused', recoverable: true, remaining_job_ids: ['a'], progress: {} }]
+          : { eligible_jobs: 0 }
+      ), { status: 200 }))
+    }))
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
+    const resumeBtn = await screen.findByRole('button', { name: '继续' }) as HTMLButtonElement
+    fireEvent.click(resumeBtn)
+    expect(resumeBtn.disabled).toBe(true)
+    fireEvent.click(resumeBtn)
+    expect(actionCalls).toBe(1)
+    await act(async () => { resolveAction(new Response(JSON.stringify({ ok: true }), { status: 200 })) })
+  })
+
   it('keeps an ending run visible and blocks another start until it exits', async () => {
     let status = 'running'
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
@@ -84,5 +147,24 @@ describe('ScoreJobsDialog cooperative end', () => {
     expect(await screen.findByText('已请求结束，正在等待评分处理退出。')).toBeTruthy()
     expect((screen.getByRole('button', { name: '结束' }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: '确认开始评分' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('shows an error instead of crashing when /api/scoring/runs returns a non-array', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+      String(input) === '/api/scoring/runs' ? { unexpected: true } : { eligible_jobs: 0 }
+    ), { status: 200 })))
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
+    expect(await screen.findByText('无法刷新评分进度，请检查服务连接。')).toBeTruthy()
+  })
+
+  it('exposes dialog semantics and closes on Escape when idle', async () => {
+    const onClose = vi.fn()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+      String(input) === '/api/scoring/runs' ? [] : { eligible_jobs: 0 }
+    ), { status: 200 })))
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={onClose} onStart={vi.fn()} />)
+    await screen.findByRole('dialog')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

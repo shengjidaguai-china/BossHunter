@@ -85,6 +85,8 @@ def cli(ctx: click.Context, config_path: str | None) -> None:
     base_dir = _runtime_base_dir(path)
     if path is None and (base_dir / "config.yaml").exists():
         path = base_dir / "config.yaml"
+    if not base_dir.is_dir():
+        raise click.BadParameter(f"配置目录不存在：{base_dir}", param_hint="--config")
     ctx.obj["base_dir"] = base_dir
     os.chdir(base_dir)
     if path is not None:
@@ -139,8 +141,8 @@ def ai_status(ctx: click.Context) -> None:
         else:
             marker = "[red]✗[/red]"
             has_error = True
-        console.print(f"{marker} {check.get('message', 'AI 检测结果')}")
-        console.print(f"  [dim]{check.get('detail', '')}[/dim]")
+        console.print(f"{marker} {escape(str(check.get('message', 'AI 检测结果')))}")
+        console.print(f"  [dim]{escape(str(check.get('detail', '')))}[/dim]")
     if has_error:
         raise SystemExit(1)
 
@@ -156,7 +158,7 @@ def scrape(ctx: click.Context, keyword: str | None, limit: int | None) -> None:
     config = ctx.obj["config"]
     keywords = [keyword] if keyword else config["search"]["keywords"]
 
-    console.print(f"[bold]开始采集岗位...[/bold] 关键词: {keywords}")
+    console.print(f"[bold]开始采集岗位...[/bold] 关键词: {escape(str(keywords))}")
     count = scrape_jobs(config, keywords, limit)
     console.print(f"[green]✓[/green] 采集完成，共获取 {count} 个新岗位")
     _hint_web()

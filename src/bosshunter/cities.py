@@ -28,12 +28,25 @@ class CityRefreshError(RuntimeError):
 	"""Raised when an explicitly requested city refresh is unsafe to apply."""
 
 
+def valid_boss_city_code(value: Any) -> str | None:
+	"""Return a BOSS city/region code only when it has the catalog shape.
+
+	Custom codes come from hand-edited config and the city-lookup response and
+	are interpolated into the search URL, so anything that is not an 8-10 digit
+	code (the same shape ``_city_record`` accepts for the snapshot) must not be
+	treated as resolved: a typo would silently search the wrong place, and a
+	value containing ``&``/``#`` would inject extra query parameters.
+	"""
+	code = str(value or "").strip()
+	return code if code.isdigit() and 8 <= len(code) <= 10 else None
+
+
 def _city_record(item: Any, first_char: str = "") -> dict[str, Any] | None:
 	if not isinstance(item, dict):
 		return None
 	name = str(item.get("name") or "").strip()
-	code = str(item.get("code") or "").strip()
-	if not name or not code or not code.isdigit() or not 8 <= len(code) <= 10:
+	code = valid_boss_city_code(item.get("code")) or ""
+	if not name or not code:
 		return None
 	return {
 		"name": name,
@@ -87,12 +100,23 @@ def _validate_records(records: list[dict[str, Any]], *, min_count: int = 0) -> d
 	if min_count and len(records) < min_count:
 		raise ValueError(f"城市快照数量不足（至少需要 {min_count} 个）")
 	by_code: dict[str, dict[str, Any]] = {}
+	seen_names: set[str] = set()
 	for record in records:
 		normalized = _city_record(record)
 		if not normalized:
 			raise ValueError("城市快照包含空名称或无效编码")
 		if normalized["code"] in by_code:
 			raise ValueError("城市编码重复")
+		# Lookup is by name (get_city_map), so a duplicate name with a second
+		# code would silently shadow the first entry depending on sort order.
+		if normalized["name"] in seen_names:
+			raise ValueError("城市名称重复")
+		# 全国 is a synthetic entry with a fixed code: a snapshot that binds
+		# the name to another code, or the code to another city, would make
+		# 全国 search the wrong place and suppress the synthetic entry.
+		if (normalized["name"] == _NATIONAL_CITY["name"]) != (normalized["code"] == _NATIONAL_CITY["code"]):
+			raise ValueError("全国城市编码不正确")
+		seen_names.add(normalized["name"])
 		by_code[normalized["code"]] = normalized
 	for name, code in _REQUIRED_CITY_CODES.items():
 		if not any(item["name"] == name and item["code"] == code for item in by_code.values()):
@@ -120,7 +144,8 @@ def _read_snapshot(path: Path, *, require_full: bool = True) -> dict[str, Any] |
 		if require_full:
 			return validate_city_snapshot(payload)
 		return _validate_records(_snapshot_records(payload))
-	except (OSError, ValueError, TypeError, json.JSONDecodeError):
+	except (OSError, ValueError, TypeError, RecursionError, json.JSONDecodeError):
+		# 深嵌套 JSON 会让 json.loads 抛 RecursionError，与其它损坏缓存一样回退内置快照。
 		return None
 
 
