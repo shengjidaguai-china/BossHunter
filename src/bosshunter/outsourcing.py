@@ -247,6 +247,35 @@ def match_keywords(text: str, keywords) -> list[str]:
     return hits
 
 
+# "有外包项目经验者优先" describes the candidate's background, not this
+# job's employment type, so an occurrence immediately followed by an
+# experience noun is not outsourcing evidence. Any other occurrence of the
+# same keyword in the same field still counts.
+_EXPERIENCE_SUFFIX_RE = re.compile(
+    r"(?:项目|开发|工作|从业|公司|团队|行业|相关|的){0,3}(?:经验|经历|背景)"
+)
+
+
+def _match_hard_keywords(text: str, keywords) -> list[str]:
+    """Hard-keyword hits excluding experience-requirement-only mentions."""
+    if not text:
+        return []
+    haystack = str(text).lower()
+    hits: list[str] = []
+    for kw in keywords or ():
+        cleaned = (kw or "").strip()
+        if not cleaned:
+            continue
+        needle = cleaned.lower()
+        start = haystack.find(needle)
+        while start != -1:
+            if not _EXPERIENCE_SUFFIX_RE.match(haystack, start + len(needle)):
+                hits.append(cleaned)
+                break
+            start = haystack.find(needle, start + len(needle))
+    return hits
+
+
 def match_regex(text: str, patterns) -> list[str]:
     """Return display names of regex patterns that match anywhere in text."""
     if not text:
@@ -284,7 +313,7 @@ def detect_outsourcing_signals(job: dict, deal_breakers: list[str] | None = None
 
     for field in _SCAN_FIELDS:
         value = job.get(field, "")
-        for hit in match_keywords(value, OUTSOURCING_KEYWORDS_HARD):
+        for hit in _match_hard_keywords(value, OUTSOURCING_KEYWORDS_HARD):
             if hit not in hard_hits:
                 hard_hits.append(hit)
         for hit in match_keywords(value, OUTSOURCING_KEYWORDS_SOFT):
@@ -363,7 +392,7 @@ class Rules:
 def rules_version(rules: Rules) -> str:
     """Identify both the matcher revision and the effective configuration."""
     payload = json.dumps(asdict(rules), ensure_ascii=False, sort_keys=True)
-    return "outsourcing-v2:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return "outsourcing-v3:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def load_rules(config: dict | None) -> Rules:
@@ -535,7 +564,7 @@ def compute_outsourcing_columns(job: dict, rules: Rules) -> dict:
     # L1 / L2 — keyword hit on the four scan fields
     for field in _SCAN_FIELDS:
         value = job.get(field, "") or ""
-        for hit in match_keywords(value, rules.keywords_hard):
+        for hit in _match_hard_keywords(value, rules.keywords_hard):
             if not _has_match(layers, field, hit, ("L0", "L1")):
                 layers.append({"layer": "L1", "keyword": hit, "field": field})
         for hit in match_keywords(value, rules.keywords_soft):
@@ -587,9 +616,8 @@ def classify_reply_text(text: str, rules: Rules) -> list[dict]:
     if not text:
         return []
     hits: list[dict] = []
-    text_lower = text.lower()
-    for kw in rules.keywords_hard:
-        if kw.lower() in text_lower and not any(h["keyword"] == kw for h in hits):
+    for kw in _match_hard_keywords(text, rules.keywords_hard):
+        if not any(h["keyword"] == kw for h in hits):
             hits.append({"layer": "L4", "keyword": kw, "field": "reply"})
     return hits
 
