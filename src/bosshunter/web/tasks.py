@@ -221,14 +221,18 @@ class WorkbenchTaskRunner:
                 else:
                     task.status = "completed"
                 task.updated_at = datetime.now().isoformat(timespec="seconds")
-        except Exception as exc:
+        except BaseException as exc:
+            # BaseException too: sys.exit()/KeyboardInterrupt raised inside a
+            # worker thread only kills that thread, so without this the task
+            # would stay "running"/"stopping" forever (its deadline timer is
+            # cancelled below) and block every later start until restart.
             with self._lock:
                 if task.stop_requested.is_set():
                     task.status = "stopped"
                     task.error = None
                 else:
                     task.status = "failed"
-                    task.error = str(exc)
+                    task.error = str(exc) or type(exc).__name__
                 task.updated_at = datetime.now().isoformat(timespec="seconds")
         finally:
             with self._lock:
