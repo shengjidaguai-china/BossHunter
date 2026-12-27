@@ -194,3 +194,32 @@ def test_classify_reply_text_matches_case_insensitively():
     assert hits == [{'layer': 'L4', 'keyword': 'IT人力', 'field': 'reply'}]
     keywords = [h['keyword'] for h in classify_reply_text('这是it外包岗位', rules)]
     assert 'IT外包' in keywords
+
+
+@pytest.mark.parametrize('jd', [
+    '任职要求：有外包项目经验者优先，熟悉 Java',
+    '有驻场开发经验者优先',
+    '具备 IT外包工作经历，沟通能力强',
+    '有外包公司工作经验者优先',
+])
+def test_candidate_experience_requirement_is_not_confirmed_outsourcing(jd):
+    result = compute_outsourcing_columns(
+        {'company': '测试企业', 'title': 'Java 工程师', 'jd': jd}, load_rules({}))
+    assert result['outsourcing_level'] == 'clean'
+    assert result['outsourcing_confirmed'] == 0
+
+
+@pytest.mark.parametrize('job', [
+    {'company': '测试企业', 'title': '外包 Java 工程师', 'jd': '有经验者优先'},
+    {'company': '测试企业', 'jd': '有外包经验者优先，本岗位为驻场开发'},
+    {'company': '测试企业', 'jd': '人力外包公司招聘 Java 工程师'},
+])
+def test_real_outsourcing_wording_still_confirmed(job):
+    result = compute_outsourcing_columns(job, load_rules({}))
+    assert result['outsourcing_level'] == 'confirmed'
+
+
+def test_reply_asking_about_candidate_experience_is_not_l4_evidence():
+    rules = load_rules({'outsourcing_rules': {'use_reply_history': True}})
+    assert classify_reply_text('请问你有外包项目经验吗？', rules) == []
+    assert classify_reply_text('这个岗位是外包驻场', rules)
