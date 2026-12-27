@@ -94,6 +94,10 @@ class TransientPlatformAccessGuard:
 
 def _positive_int(value: object, default: int) -> int:
     try:
+        # YAML .inf/.nan are legal literals in hand-edited config;
+        # int(inf) raises OverflowError, int(nan) raises ValueError.
+        # A malformed safety value must fall back to the default limit
+        # instead of crashing the guard (or the risk-lock path) open.
         return max(int(value), 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default

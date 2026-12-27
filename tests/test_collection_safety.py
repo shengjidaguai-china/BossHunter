@@ -118,6 +118,33 @@ platforms:
             self.assertEqual(raised.exception.reason, "daily_platform_page_limit")
             db.close()
 
+    def test_nonfinite_safety_config_falls_back_to_defaults(self):
+        import math
+        from datetime import datetime, timezone
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = get_db(Path(tmp) / "bosshunter.db")
+            try:
+                config = {"safety": {
+                    "daily_platform_page_limit": math.inf,
+                    "risk_lock_minutes": math.inf,
+                }}
+                guard = PlatformAccessGuard(db, config, "send")
+                guard.reserve("job_page")  # default limit, no OverflowError
+                self.assertEqual(count_platform_access_today(db), 1)
+
+                guard.lock("captcha")
+                lock = get_active_platform_safety_lock(db)
+                self.assertEqual(lock["reason"], "captcha")
+                minutes = (
+                    datetime.fromisoformat(lock["locked_until"])
+                    - datetime.now(timezone.utc)
+                ).total_seconds() / 60
+                self.assertGreater(minutes, 8)
+                self.assertLessEqual(minutes, 10)
+            finally:
+                db.close()
+
     def test_external_page_events_do_not_consume_boss_page_budget(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = get_db(Path(tmp) / "bosshunter.db")
