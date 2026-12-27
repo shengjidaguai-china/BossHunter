@@ -25,7 +25,7 @@ from uuid import uuid4
 from wsgiref.simple_server import WSGIServer
 
 import yaml
-from bottle import Bottle, HTTPResponse, request, response, static_file, abort
+from bottle import Bottle, HTTPError, HTTPResponse, request, response, static_file, abort
 
 from bosshunter.agent_api import (
 	AGENT_API_VERSION,
@@ -2058,11 +2058,27 @@ def api_workbench_task_stop(task_id):
 		return _json_response({"error": str(e)}, 500)
 
 
+def _string_job_ids(body) -> list[str] | None:
+	# Coercing with str() would let 1/True/None match jobs literally named
+	# "1"/"True"/"None" and turn nested values into their repr; other
+	# job_ids routes (bulk-edit, recontact, db) require strings, so do the same.
+	if not isinstance(body, dict):
+		return None
+	raw_job_ids = body.get("job_ids", [])
+	if not isinstance(raw_job_ids, list) or any(
+		not isinstance(job_id, str) for job_id in raw_job_ids
+	):
+		return None
+	return [job_id for job_id in raw_job_ids if job_id]
+
+
 @app.route("/api/workbench/deliver", method="POST")
 def api_workbench_deliver():
 	try:
 		body = request.json or {}
-		job_ids = [str(job_id) for job_id in body.get("job_ids", []) if str(job_id)]
+		job_ids = _string_job_ids(body)
+		if job_ids is None:
+			return _json_response({"error": "岗位 ID 必须是字符串数组"}, 400)
 		if not job_ids:
 			return _json_response({"error": "请选择要投递的岗位"}, 400)
 		direct_send = bool(body.get("direct_send"))
@@ -2244,6 +2260,10 @@ def api_workbench_deliver():
 			return _json_response(task)
 	except TaskAlreadyRunningError as e:
 		return _json_response({"error": str(e)}, 409)
+	except HTTPError:
+		# e.g. an integer element beyond the int<->str digit limit makes
+		# Bottle's JSON parser raise a 400; do not mask it as a 500.
+		raise
 	except Exception as e:
 		return _json_response({"error": str(e)}, 500)
 
@@ -2306,7 +2326,9 @@ def api_start_recontact():
 def api_workbench_reject():
 	try:
 		body = request.json or {}
-		job_ids = [str(job_id) for job_id in body.get("job_ids", []) if str(job_id)]
+		job_ids = _string_job_ids(body)
+		if job_ids is None:
+			return _json_response({"error": "岗位 ID 必须是字符串数组"}, 400)
 		if not job_ids:
 			return _json_response({"error": "请选择要放弃的岗位"}, 400)
 
@@ -2340,6 +2362,8 @@ def api_workbench_reject():
 			db.close()
 
 		return _json_response({"success": True, "count": result["affected_count"]})
+	except HTTPError:
+		raise
 	except Exception as e:
 		return _json_response({"error": str(e)}, 500)
 
@@ -2349,7 +2373,9 @@ def api_workbench_generate_greetings():
 	"""Start a background task that generates greetings for selected jobs without sending them."""
 	try:
 		body = request.json or {}
-		job_ids = [str(job_id) for job_id in body.get("job_ids", []) if str(job_id)]
+		job_ids = _string_job_ids(body)
+		if job_ids is None:
+			return _json_response({"error": "岗位 ID 必须是字符串数组"}, 400)
 		if not job_ids:
 			return _json_response({"error": "请选择要生成招呼语的岗位"}, 400)
 		from bosshunter.ai.greeter import greeting_config_error
@@ -2392,6 +2418,8 @@ def api_workbench_generate_greetings():
 		return _json_response({"success": True, "task": task})
 	except TaskAlreadyRunningError as e:
 		return _json_response({"error": str(e)}, 409)
+	except HTTPError:
+		raise
 	except Exception as e:
 		return _json_response({"error": str(e)}, 500)
 
