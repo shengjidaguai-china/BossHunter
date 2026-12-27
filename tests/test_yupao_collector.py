@@ -160,6 +160,23 @@ def test_blocked_pages_never_persist_or_navigate_further(page, reason):
     assert not saved and len(pages.opened) == 1 and pages.closed == ["our-tab"]
 
 
+def test_risk_and_login_words_in_usable_pages_do_not_block_collection():
+    # A captcha-domain job legitimately mentions 安全验证/滑动验证 in its
+    # title and JD, and 请先登录OA is an onboarding instruction, not a
+    # login wall: pages that already show the requested listing/detail
+    # must not be misread as a risk or login interstitial.
+    pages, saved = Pages(), []
+    pages.listing["body"] = "安全验证工程师\n搜索职位"
+    pages.detail["heading"] = "安全验证工程师"
+    pages.detail["body"] = pages.detail["body"].replace(
+        "量化研究员", "安全验证工程师",
+    ).replace(
+        "维护因子模型", "负责滑动验证与人机验证产品，入职后请先登录OA系统",
+    )
+    assert run(pages, hooks(saved)).status == "completed"
+    assert [job.title for job in saved] == ["安全验证工程师"]
+
+
 def test_filled_banner_skips_only_the_closed_job():
     pages, saved, skipped = Pages(), [], []
     first = dict(pages.detail)
