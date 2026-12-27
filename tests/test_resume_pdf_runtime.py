@@ -18,6 +18,44 @@ def tearDownModule():
 
 
 class ResumeArtifactTests(unittest.TestCase):
+    def test_artifact_basename_sanitizes_job_id_without_collisions(self):
+        from bosshunter.ai.resume import _safe_resume_basename
+
+        def basename(job_id, company="示例公司", title="工程师"):
+            return _safe_resume_basename(
+                {"id": job_id, "company": company, "title": title}
+            )
+
+        # Non-BOSS storage ids are "platform:source_id"; the colon (and any
+        # separator in a platform-supplied id) must not reach the filename,
+        # where it is illegal on Windows or escapes the output directory.
+        ids = [
+            "zhilian:123",
+            "zhilian_123",
+            "zhilian/123",
+            "zhilian\\123",
+            "../../evil",
+            "job\ud800x",
+            "job\ud801x",
+        ]
+        names = [basename(job_id) for job_id in ids]
+        for name in names:
+            self.assertFalse(set(name) & set('\\/:*?"<>|'), name)
+            self.assertEqual(Path("/out", f"{name}.md").parent, Path("/out"))
+        # Sanitizing must not merge distinct jobs onto one artifact stem.
+        self.assertEqual(len(set(names)), len(ids))
+
+        # Ordinary ids keep their existing filename.
+        self.assertTrue(basename("job-1").endswith("_job-1"))
+
+        # An overlong id must not push the filename past the 255-byte limit
+        # even with maximum-length CJK company/title components, and two ids
+        # differing only past the truncation point must not collide.
+        long_a = basename("a" * 300 + "1", company="公" * 20, title="岗" * 20)
+        long_b = basename("a" * 300 + "2", company="公" * 20, title="岗" * 20)
+        self.assertLessEqual(len(f"{long_a}.md".encode("utf-8")), 255)
+        self.assertNotEqual(long_a, long_b)
+
     def test_prompt_forbids_resume_tailoring_artifacts(self):
         from bosshunter.ai.resume import RESUME_TAILOR_PROMPT
 
