@@ -25,6 +25,27 @@ class UploadKeepsOriginalPdfTests(unittest.TestCase):
 		self.assertFalse(upload_keeps_original_pdf("简历.md"))
 		self.assertFalse(upload_keeps_original_pdf("简历.docx"))
 
+	def test_pdf_with_sanitized_filename_boundary_keeps_original(self):
+		# safe_resume_filename accepts these as PDFs (it strips trailing
+		# dots/spaces and control characters), so the companion original
+		# must be kept too instead of being silently dropped.
+		for raw_name in (
+			"简历.pdf ",
+			"简历.pdf.",
+			"简历.pdf.. ",
+			"Resume.PDF ",
+			"简历.p\x00df",
+			"简历.pdf\x7f",
+			"dir\\简历.pdf ",
+		):
+			with self.subTest(raw_name=raw_name):
+				self.assertTrue(upload_keeps_original_pdf(raw_name))
+
+	def test_sanitized_non_pdf_still_does_not_keep_original(self):
+		for raw_name in ("简历.pdf.exe ", "简历.pdf.md ", "简历.md.", ".pdf"):
+			with self.subTest(raw_name=raw_name):
+				self.assertFalse(upload_keeps_original_pdf(raw_name))
+
 
 class CompanionPdfPathTests(unittest.TestCase):
 	def test_maps_markdown_to_sibling_pdf(self):
