@@ -238,6 +238,19 @@ class CollectionSession:
                     self.phase("collecting")
                     run_id = self.state.get("run_id")
                     previous = get_collection_run(self.db_path, run_id) if run_id else None
+                    resumable = bool(previous and can_resume_boss_run({**previous, "session_id": None}))
+                    if previous and previous["status"] in {"completed", "completed_with_shortage", "completed_with_errors"} and not resumable:
+                        previous_boss = (previous.get("platform_states") or {}).get("boss") or {}
+                        if previous_boss.get("reason_code", "") not in ROUND_REASONS:
+                            # A finished, non-resumable run that did not end on
+                            # a round reason would replay its wait forever:
+                            # quota wakes reset to the next midnight and
+                            # waiting_user's continue restarts the same loop,
+                            # because run_id is only cleared on the round path.
+                            # Drop it and start a fresh run instead.
+                            self.state["run_id"] = None
+                            run_id = None
+                            previous = None
                     if not run_id:
                         self.state["round"] += 1
                         run_id = self.state["run_id"] = str(uuid4())
@@ -246,7 +259,6 @@ class CollectionSession:
                     child_options.pop("continuous_collection", None)
                     child_options["auto_score"] = False
                     child_options["platforms"]["boss"]["keyword_start"] = deepcopy(self.state["keyword_start"])
-                    resumable = bool(previous and can_resume_boss_run({**previous, "session_id": None}))
                     if previous and previous["status"] in {"completed", "completed_with_shortage", "completed_with_errors"} and not resumable:
                         result = {"platforms": previous["platform_states"], "collected_job_ids": previous["collected_job_ids"]}
                     else:
@@ -300,6 +312,17 @@ class CollectionSession:
                 raise
             saved = get_session(self.db_path, self.id)
             if options.get("auto_score") and saved["collected_job_ids"] and self.state["reason_code"] == "session_deadline" and not self.state.get("risk_reason") and not self.state.get("manual_pending_reason") and not (self.user_stop and self.user_stop.is_set()):
-                from bosshunter.ai.scorer import score_jobs
-                score_jobs(self.config, scope="selected", job_ids=saved["collected_job_ids"], limit=None, force_rescore=False)
+                try:
+                    from bosshunter.ai.scorer import score_jobs
+                    score_jobs(self.config, scope="selected", job_ids=saved["collected_job_ids"], limit=None, force_rescore=False)
+                except Exception as exc:
+                    # The session already finished and persisted as completed;
+                    # an auto-score failure must not bubble up and make callers
+                    # report a successful session as failed (orchestrator.run
+                    # guards the identical call the same way).
+                    self.state["auto_score_error"] = str(exc)[:500]
+                    self.persist()
+                    # `saved` was snapshotted before scoring; refresh it so the
+                    # returned record carries the error too.
+                    saved = get_session(self.db_path, self.id) or saved
             return saved
