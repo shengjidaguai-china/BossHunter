@@ -106,7 +106,12 @@ def _response_error_detail(response: object | None) -> str:
 
 
 def normalize_ai_error(exc: Exception, response: object | None = None) -> AIRequestError:
-    """Classify provider errors into actionable, credential-safe categories."""
+    """Classify provider errors into actionable, credential-safe categories.
+
+    Callers must raise the result ``from None``: chaining the provider
+    exception would put its raw message (httpx embeds the full request URL,
+    SDK errors embed the response body) into any logged traceback.
+    """
     if isinstance(exc, AIRequestError):
         return exc
 
@@ -664,7 +669,7 @@ def call_anthropic_text(
                 thinking_rejected = True
                 compatibility_error = exc
                 continue
-            raise normalize_ai_error(exc) from exc
+            raise normalize_ai_error(exc) from None
         if getattr(response, "stop_reason", None) == "max_tokens":
             output_truncated = True
             continue
@@ -674,7 +679,7 @@ def call_anthropic_text(
     if output_truncated:
         raise AIRequestError("output_truncated", "AI 返回内容因输出 Token 上限被截断")
     if compatibility_error is not None:
-        raise normalize_ai_error(compatibility_error) from compatibility_error
+        raise normalize_ai_error(compatibility_error) from None
     # 所有策略都没有产出文本时显式报错：静默 return None 会让调用方把
     # thinking-only 响应记成无理由失败，截断和空响应全都不可见（issue #102）。
     raise AIRequestError("empty_response", "AI 服务没有返回文本内容，可能只返回了思考过程")
@@ -745,7 +750,7 @@ def call_openai_compatible_text(
                 thinking_rejected = True
                 compatibility_error = exc
                 continue
-            raise normalize_ai_error(exc, response) from exc
+            raise normalize_ai_error(exc, response) from None
 
         def accept_text(value: str) -> str:
             # Only a usable, complete response confirms that the fallback worked.
@@ -793,7 +798,7 @@ def call_openai_compatible_text(
     if output_truncated:
         raise AIRequestError("output_truncated", "AI 返回内容因输出 Token 上限被截断")
     if compatibility_error is not None:
-        raise normalize_ai_error(compatibility_error) from compatibility_error
+        raise normalize_ai_error(compatibility_error) from None
     # 同 call_anthropic_text：OpenAI 兼容路径此前在这里静默 return None，
     # 截断后空 choices、thinking-only 响应全部无声失败（issue #102）。
     raise AIRequestError("empty_response", "AI 服务没有返回文本内容，可能只返回了思考过程")
