@@ -339,3 +339,23 @@ def test_parse_detail_province_prefixed_address_city(city, address, expected):
     }
     candidate = parse_detail(page, city, KEYWORD, LINK)
     assert candidate.city == expected
+
+
+@pytest.mark.parametrize("tail,expected", [
+    ("任职要求：本科及以上学历，3年经验。", "本科"),
+    ("任职要求：学历要求：硕士，熟悉算法。", "硕士"),
+    ("任职要求：学历不限，经验优先。", "学历不限"),
+    ("任职要求：大专及以下勿投，需本科及以上学历。", "本科"),
+    ("任职要求：硕士学历优先，本科及以上学历即可。", "本科"),
+    # Incidental degree mentions after the opening are not requirements.
+    ("团队由博士领衔，服务本科院校客户。", ""),
+])
+def test_detail_education_requirement_after_long_duties(tail, expected):
+    duties = "岗位职责：" + "负责系统开发与维护，参与需求评审、联调与上线。" * 6
+    assert len(duties) > 100
+    page = {
+        "heading": "工程师", "company": "示例公司",
+        "body": f"职位详情\n{duties}{tail}\n工作地址\n成都市\n公司名称\n示例公司\n",
+    }
+    candidate = parse_detail(page, "成都", "工程师", LINK)
+    assert candidate.education == expected
