@@ -272,6 +272,18 @@ async function connect() {
         const { sessionId, targetInfo } = msg.params;
         sessions.set(targetInfo.targetId, sessionId);
       }
+      if (msg.method === 'Target.detachedFromTarget' || msg.method === 'Target.targetDestroyed') {
+        // Chrome detaches the session when a tab is discarded/frozen or the
+        // target goes away. Drop the cached mapping so the next command
+        // re-attaches instead of failing on the dead session forever.
+        const { sessionId, targetId } = msg.params || {};
+        for (const [cachedTargetId, cachedSessionId] of sessions) {
+          if (cachedTargetId === targetId || cachedSessionId === sessionId) {
+            sessions.delete(cachedTargetId);
+            portGuardedSessions.delete(cachedSessionId);
+          }
+        }
+      }
       if (msg.method === 'Fetch.requestPaused') {
         const { requestId, sessionId } = msg.params;
         sendCDP('Fetch.failRequest', { requestId, errorReason: 'ConnectionRefused' }, sessionId).catch(() => {});
