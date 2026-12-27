@@ -2,8 +2,11 @@
 
 import json
 import os
+import re
 import sqlite3
+import unicodedata
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +27,7 @@ DB_PATH = Path("./data/bosshunter.db")
 MAX_JOB_IDS = 1000
 DELETION_PROTECTED_STATUSES = {"sent", "replied", "resume_sent", "needs_resume", "follow_up_sent"}
 GREETING_ALLOWED_STATUSES = {"ready", "approved", "error"}
+DELIVERED_JOB_STATUSES = frozenset({"sent", "replied", "resume_sent", "needs_resume", "follow_up_sent"})
 REJECT_ALLOWED_STATUSES = {"ready", "approved", "error"}
 MANUAL_STATUS_TARGETS = {"ready", "filtered", "skipped", "rejected"}
 MANUAL_STATUS_PROTECTED = {"sent", "replied", "resume_sent", "needs_resume", "follow_up_sent"}
@@ -273,6 +277,76 @@ def job_identity_exists(
     if source_platform == "boss":
         fallback_id = str(legacy_job_id or source_job_id)
         return job_exists(conn, fallback_id)
+    return False
+
+
+@lru_cache(maxsize=8192)
+def _normalize_cross_platform_text(value: str) -> str:
+    """Normalize company/title for cross-platform comparison.
+
+    Platforms render the same posting with different width, case and
+    spacing (e.g. ``ＡＢＣ 科技`` vs ``abc科技``); those differences must
+    not defeat duplicate-delivery protection. Anything beyond that
+    (company suffixes, title decorations) is left alone so distinct
+    postings are not merged on a guess.
+    """
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    return re.sub(r"[\s\u200b-\u200d\ufeff]+", "", normalized)
+
+
+def _normalize_cross_platform_city(value: Any) -> str:
+    city = _normalize_cross_platform_text(str(value or ""))
+    city = re.split(r"[·\-/（(]", city, maxsplit=1)[0]
+    if len(city) > 2 and city.endswith("市"):
+        city = city[:-1]
+    return city
+
+
+def cross_platform_delivered_duplicate_exists(
+    conn: sqlite3.Connection,
+    *,
+    source_platform: Any,
+    company: Any,
+    title: Any,
+    city: Any = "",
+    exclude_job_id: str | None = None,
+) -> bool:
+    """True when the same posting was already delivered via another platform.
+
+    Identity dedup (``job_identity_exists``) is per platform, so the same
+    company/title collected from a second platform looks brand new and
+    would be greeted/applied to again. Only an already-delivered match
+    (sent or beyond) blocks: an undelivered copy on another platform is
+    still a legitimate candidate, and a different city is a distinct
+    posting. Blank company/title never matches, so malformed rows cannot
+    block unrelated jobs. A delivered row counts even in the recycle
+    bin -- recycling it does not undo the delivery.
+    """
+    company_key = _normalize_cross_platform_text(str(company or ""))
+    title_key = _normalize_cross_platform_text(str(title or ""))
+    if not company_key or not title_key:
+        return False
+    platform = str(source_platform or "boss").strip().casefold() or "boss"
+    city_key = _normalize_cross_platform_city(city)
+    placeholders = ",".join("?" for _ in DELIVERED_JOB_STATUSES)
+    rows = conn.execute(
+        f"SELECT id, source_platform, company, title, city FROM jobs WHERE status IN ({placeholders})",
+        sorted(DELIVERED_JOB_STATUSES),
+    ).fetchall()
+    for row in rows:
+        if exclude_job_id is not None and str(row["id"]) == exclude_job_id:
+            continue
+        other_platform = str(row["source_platform"] or "boss").strip().casefold() or "boss"
+        if other_platform == platform:
+            continue
+        if _normalize_cross_platform_text(str(row["company"] or "")) != company_key:
+            continue
+        if _normalize_cross_platform_text(str(row["title"] or "")) != title_key:
+            continue
+        other_city = _normalize_cross_platform_city(row["city"])
+        if city_key and other_city and city_key != other_city:
+            continue
+        return True
     return False
 
 
@@ -1235,7 +1309,19 @@ def get_jobs_ready_to_send(
           ))
         ORDER BY score DESC
     """).fetchall()
-    return [dict(row) for row in rows]
+    # A copy collected before the same posting was delivered through
+    # another platform must not be greeted a second time.
+    return [
+        job for job in (dict(row) for row in rows)
+        if not cross_platform_delivered_duplicate_exists(
+            conn,
+            source_platform=job.get("source_platform"),
+            company=job.get("company"),
+            title=job.get("title"),
+            city=job.get("city"),
+            exclude_job_id=str(job["id"]),
+        )
+    ]
 
 
 def get_jobs_with_send_errors(conn: sqlite3.Connection) -> list[dict]:
