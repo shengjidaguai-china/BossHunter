@@ -292,6 +292,7 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
     if user_cfg:
         _deep_merge(cfg, user_cfg)
     _normalize_config_sections(cfg)
+    _inherit_legacy_boss_search(cfg, credentials, user_cfg)
     user_ai = user_cfg.get("ai") if isinstance(user_cfg.get("ai"), dict) else {}
     service = cfg["ai"].get("service")
     # A hand-edited non-string service must reach _validate_ai_provider as a
@@ -448,6 +449,37 @@ def _normalize_internship_salary_filter(config: dict[str, Any]) -> None:
     profile = config.get("profile")
     if isinstance(profile, dict) and profile.get("allow_internship") is True:
         profile["filter_unparsed_salary"] = False
+
+
+def _inherit_legacy_boss_search(
+    config: dict[str, Any], *raw_configs: dict[str, Any]
+) -> None:
+    """Let pre-platform ``search`` values fill missing BOSS search fields.
+
+    Keywords/cities/city_codes/filters have empty platform defaults, so the
+    collection layer can already tell an unset platform field from a legacy
+    value. ``max_pages``/``sort`` have non-empty defaults (3/``default``),
+    which would silently shadow an old config that only sets the top-level
+    ``search`` section. Inherit those two here, where the raw files still
+    show whether the platform field was written explicitly.
+    """
+    platforms = config.get("platforms")
+    boss = platforms.get("boss") if isinstance(platforms, dict) else None
+    boss_search = boss.get("search") if isinstance(boss, dict) else None
+    legacy_search = config.get("search")
+    if not isinstance(boss_search, dict) or not isinstance(legacy_search, dict):
+        return
+    explicit: set[str] = set()
+    for raw in raw_configs:
+        raw_platforms = raw.get("platforms") if isinstance(raw, dict) else None
+        raw_boss = raw_platforms.get("boss") if isinstance(raw_platforms, dict) else None
+        raw_search = raw_boss.get("search") if isinstance(raw_boss, dict) else None
+        if isinstance(raw_search, dict):
+            explicit.update(raw_search)
+    for field in ("max_pages", "sort"):
+        value = legacy_search.get(field)
+        if field not in explicit and value not in (None, ""):
+            boss_search[field] = value
 
 
 def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
