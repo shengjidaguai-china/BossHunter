@@ -1936,7 +1936,8 @@ def get_collected_combos(conn: sqlite3.Connection, source: str, within_hours: in
     if within_hours is not None:
         rows = conn.execute(
             "SELECT city, keyword FROM collect_progress "
-            "WHERE source = ? AND finished_at >= datetime('now', ?)",
+            "WHERE source = ? AND datetime(finished_at) >= datetime('now', ?) "
+            "AND datetime(finished_at) <= datetime('now')",
             (source, f"-{int(within_hours)} hours"),
         ).fetchall()
     else:
@@ -2025,7 +2026,8 @@ def get_page_progress(
         row = conn.execute(
             "SELECT page FROM collect_progress_page "
             "WHERE source = ? AND city = ? AND keyword = ? "
-            "AND finished_at >= datetime('now', ?)",
+            "AND datetime(finished_at) >= datetime('now', ?) "
+            "AND datetime(finished_at) <= datetime('now')",
             (source, city, keyword, f"-{int(within_hours)} hours"),
         ).fetchone()
     else:
