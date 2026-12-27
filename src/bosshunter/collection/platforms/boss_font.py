@@ -19,6 +19,13 @@ from typing import Any
 _PUA_MIN = 0xE000
 _PUA_MAX = 0xF8FF
 _ASCII_DIGITS = "0123456789"
+# The font file is page-supplied. A crafted font can pack thousands of PUA
+# glyphs with huge (or deeply composite) outlines into the size-capped
+# download, and signature building would burn unbounded CPU in the
+# collector. Real digit glyphs have a few dozen outline ops; anything far
+# beyond that is not a digit copy and is skipped instead of normalized.
+_MAX_GLYPH_OPS = 4096
+_MAX_PUA_GLYPHS_SCANNED = 2048
 
 # BOSS lists obfuscated glyphs inside the private use area block.
 _RANGE_CODE = re.compile(r"[Uu]\+([0-9A-Fa-f]{4})")
@@ -105,6 +112,8 @@ def _glyph_signature(glyph_set: Any, glyph_name: str) -> tuple | None:
 		glyph_set[glyph_name].draw(pen)
 	except Exception:
 		return None
+	if len(pen.value) > _MAX_GLYPH_OPS:
+		return None
 	points: list[tuple[float, float]] = []
 	for _operator, args in pen.value:
 		for arg in args:
@@ -119,6 +128,14 @@ def _glyph_signature(glyph_set: Any, glyph_name: str) -> tuple | None:
 	for operator, args in pen.value:
 		normalized: list[tuple[float, float]] = []
 		for arg in args:
+			if arg is None:
+				# fontTools marks the implied on-curve point of an
+				# all-off-curve outline with None (qCurveTo's trailing
+				# argument). The point-collection loop above skips it, so
+				# skip it here too; returning None here would drop the whole
+				# glyph from the dynamic map and fall back to the stale
+				# static digit table.
+				continue
 			if not (isinstance(arg, tuple) and len(arg) == 2):
 				return None
 			normalized.append((
@@ -156,9 +173,13 @@ def build_boss_digit_map(font_bytes: bytes) -> dict[str, str]:
 			return {}
 		signatures = {name: _glyph_signature(glyph_set, name) for name in digit_names}
 		mapping: dict[str, str] = {}
+		scanned = 0
 		for code, glyph_name in cmap.items():
 			if not (_PUA_MIN <= code <= _PUA_MAX):
 				continue
+			scanned += 1
+			if scanned > _MAX_PUA_GLYPHS_SCANNED:
+				break
 			signature = _glyph_signature(glyph_set, glyph_name)
 			if signature is None:
 				continue
@@ -166,6 +187,8 @@ def build_boss_digit_map(font_bytes: bytes) -> dict[str, str]:
 				if signatures.get(name) == signature:
 					mapping[chr(code)] = digit
 					break
+			if len(set(mapping.values())) >= len(digit_names):
+				break
 		return mapping
 	except Exception:
 		return {}
