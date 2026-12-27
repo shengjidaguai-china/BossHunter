@@ -318,9 +318,16 @@ def _scoring_run_conflicts(
     for row in rows:
         try:
             remaining = json.loads(row["remaining_job_ids_json"] or "[]")
-        except (TypeError, json.JSONDecodeError):
+        except (TypeError, ValueError, RecursionError):
             remaining = []
-        for job_id in sorted(job_ids & {str(value) for value in remaining if str(value)}):
+        if not isinstance(remaining, list):
+            remaining = []
+        remaining_ids = {
+            str(value).strip()
+            for value in remaining
+            if not isinstance(value, bool) and isinstance(value, (str, int)) and str(value).strip()
+        }
+        for job_id in sorted(job_ids & remaining_ids):
             conflicts.append({
                 "job_id": job_id,
                 "reasons": ["独立评分任务仍在运行或等待恢复"],
