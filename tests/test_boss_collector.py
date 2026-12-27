@@ -934,8 +934,12 @@ class BossDetailScriptTests(TestCase):
         from bosshunter.collection.platforms.boss import HR_ACTIVE_PATTERN
 
         labels = [
-            "在线", "刚刚活跃", "今日活跃", "本周活跃", "本月活跃", "半年前活跃",
+            "在线", "当前在线", "刚刚活跃", "今日活跃", "今天活跃", "昨日活跃", "昨天活跃",
+            "本周活跃", "本月活跃", "半年前活跃", "近半年活跃",
             "3日内活跃", "3天内活跃", "两天内活跃", "2周内活跃", "二周内活跃", "2月内活跃", "3个月内活跃", "十天内活跃",
+            # parse_hr_active_days 已能解析的相对时间文案，卡片兜底提取也必须抓得到，
+            # 否则 hr_active 为空会被当作未知活跃度，绕过新鲜度过滤。
+            "30分钟前活跃", "2小时前活跃", "近7天活跃", "最近7天活跃", "1年前活跃",
         ]
         for label in labels:
             with self.subTest(label=label):
@@ -981,7 +985,8 @@ console.log(eval(script));
         return json.loads(proc.stdout)
 
     def test_multi_day_activity_labels_reach_hr_active(self):
-        for label in ["3日内活跃", "3天内活跃", "两天内活跃", "2周内活跃", "2月内活跃", "3个月内活跃", "半年前活跃"]:
+        for label in ["3日内活跃", "3天内活跃", "两天内活跃", "2周内活跃", "2月内活跃", "3个月内活跃", "半年前活跃",
+                      "昨日活跃", "2小时前活跃", "近7天活跃", "1年前活跃", "近半年活跃"]:
             with self.subTest(label=label):
                 info = self._run_detail_script(
                     name_text="张经理", name_children=label, card_text=f"张经理{label}\n招聘者",
