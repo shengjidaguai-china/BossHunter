@@ -261,6 +261,34 @@ def _json_greeting_text(value: object, _depth: int = 0) -> str | None:
     return None
 
 
+# Unfilled template slots a model sometimes leaves in the draft
+# ("[您的姓名]", "XX公司", "{company}"). Such a greeting is malformed
+# output, not a message that may be saved or sent to an HR, so it degrades
+# to None and the existing retry path regenerates it. Patterns stay narrow
+# (bracketed slot names, known format tokens, XX/××/blank runs) so ordinary
+# brackets, parentheticals and tech names such as TODO or DirectX survive.
+_GREETING_PLACEHOLDER_RE = re.compile(
+    r"[\[【<（(]\s*(?:您|你|贵)?的?\s*(?:"
+    r"应聘者(?:姓名|名字)?|姓名|名字|公司(?:名称|名)?|企业名称|"
+    r"岗位(?:名称|名)?|职位(?:名称|名)?|应聘(?:岗位|职位)|"
+    r"目标(?:岗位|职位|公司)|贵(?:公司|司)|"
+    r"请(?:填写|补充|替换)(?:姓名|名字|公司|岗位|职位)?|"
+    r"待(?:填写|补充|定)|占位符|placeholder|todo|tbd|x{2,}"
+    r")\s*[\]】>）)]"
+    r"|\{\{[^{}\n]{1,40}\}\}|\$\{[^{}\n]{1,40}\}"
+    r"|\{\s*(?:name|company|title|position|job|role|hr|salary|resume|"
+    r"applicant\w*|\w+_(?:name|title))\s*\}"
+    r"|\{[^{}]{0,12}(?:姓名|名字|公司|岗位|职位)[^{}]{0,12}\}|\{\d+\}"
+    r"|%(?:\([A-Za-z_]\w*\))?s(?![A-Za-z])"
+    r"|(?<![A-Za-z0-9_/.])x{2,}(?![A-Za-z0-9_/]|\.[A-Za-z])"
+    r"|×{2,}|(?<![A-Za-z0-9_/])_{3,}(?![A-Za-z0-9_/])"
+    r"|某某(?:公司|企业|岗位|职位)"
+    r"|待(?:填写|补充)|请(?:填写|补充|替换)|占位符"
+    r"|我(?:是|叫)\s*(?:您|你)的(?:姓名|名字)",
+    flags=re.IGNORECASE,
+)
+
+
 def _normalize_greeting_response(response: str | None) -> str | None:
     """Accept common provider wrappers while rejecting non-answer payloads."""
     if not isinstance(response, str):
@@ -319,6 +347,8 @@ def _normalize_greeting_response(response: str | None) -> str | None:
     if not greeting:
         return None
     if re.fullmatch(r"(?is)(?:抱歉|无法|不能).{0,80}", greeting):
+        return None
+    if _GREETING_PLACEHOLDER_RE.search(greeting):
         return None
 
     return greeting.strip() or None
@@ -524,6 +554,14 @@ def _generate_greeting_once(
     token_limit = max_tokens if max_tokens is not None else ai_cfg.get("greeting_max_tokens", 8192)
     response = _call_claude(prompt, config, token_limit)
     greeting = _normalize_greeting_response(response)
+    if greeting is None and response and _GREETING_PLACEHOLDER_RE.search(response):
+        if failure_feedback is not None:
+            failure_feedback.append("上一稿包含未填写的占位符（如[您的姓名]、XX、{company}）；重新生成时直接写真实内容，不要留模板占位。")
+        _notify(
+            config,
+            f"{job['company']}｜{job['title']} 的招呼语包含未填写的占位符，已拒绝并重试。",
+        )
+        return None
     if greeting and _has_untrusted_greeting_url(greeting, resume_summary, config):
         if failure_feedback is not None:
             failure_feedback.append("上一稿包含来源未提供的网址；重新生成时删除这些网址，只使用已提供的真实信息。")
@@ -593,7 +631,13 @@ def _generate_with_token_retry(
             max_attempts = 2
         for attempt in range(2, max_attempts + 1):
             retry_critique = _retry_critique()
-            reason = "招呼语包含未提供的网址" if failure_feedback else "未返回完整招呼语"
+            reason = (
+                "招呼语包含未提供的网址"
+                if any("网址" in item for item in failure_feedback)
+                else "招呼语包含未填写的占位符"
+                if failure_feedback
+                else "未返回完整招呼语"
+            )
             _notify(
                 config,
                 f"{job['company']}｜{job['title']} {reason}，正在重试（{attempt}/{max_attempts}）。",
