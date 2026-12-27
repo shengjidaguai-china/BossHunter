@@ -244,7 +244,10 @@ async function connect() {
       chromeWsUrl = null;
       chromeProduct = null;
       chromeName = null;
+      sessions.clear();
+      portGuardedSessions.clear();
       const msg = event.message || event.error?.message || 'connection failed';
+      rejectPending(new Error(msg));
       console.error('[BossHunter Browser Runtime] Connection error:', msg);
       reject(new Error(msg));
     };
@@ -258,6 +261,7 @@ async function connect() {
       chromeName = null;
       sessions.clear();
       portGuardedSessions.clear();
+      rejectPending(new Error('Chrome connection closed'));
     };
     const onMessage = (event) => {
       const data = typeof event === 'string' ? event : (event.data || event);
@@ -301,6 +305,14 @@ async function connect() {
   return connectingPromise;
 }
 
+function rejectPending(err) {
+  for (const [id, entry] of pending.entries()) {
+    clearTimeout(entry.timer);
+    pending.delete(id);
+    entry.reject(err);
+  }
+}
+
 function sendCDP(method, params = {}, sessionId = null) {
   return new Promise((resolve, reject) => {
     if (!ws || (ws.readyState !== WS.OPEN && ws.readyState !== 1)) {
@@ -314,7 +326,7 @@ function sendCDP(method, params = {}, sessionId = null) {
       pending.delete(id);
       reject(new Error(`CDP command timeout: ${method}`));
     }, 30000);
-    pending.set(id, { resolve, timer });
+    pending.set(id, { resolve, reject, timer });
     ws.send(JSON.stringify(msg));
   });
 }
@@ -421,6 +433,8 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, { targetId });
     } else if (pathname === '/close') {
       const resp = await sendCDP('Target.closeTarget', { targetId: q.target });
+      const sessionId = sessions.get(q.target);
+      if (sessionId) portGuardedSessions.delete(sessionId);
       sessions.delete(q.target);
       sendJson(res, resp.result || { ok: true });
     } else if (pathname === '/navigate') {
