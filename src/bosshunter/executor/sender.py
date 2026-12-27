@@ -7,6 +7,7 @@ import json
 from threading import Event
 from urllib.parse import urljoin
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
 
 from bosshunter.browser import (
@@ -180,6 +181,22 @@ def _sleep_or_stop(seconds: float, stop_event) -> bool:
         return bool(stop_event.wait(seconds))
     time.sleep(seconds)
     return False
+
+
+def _daily_send_limit(value: object) -> int:
+    """Sanitize throttle.daily_limit from hand-edited config.
+
+    YAML accepts .inf/.nan and quoted numbers; a raw float/str/bool here
+    crashes the quota arithmetic and job slicing before any send. Malformed
+    values fall back to the default 30, while an explicit 0 (or negative)
+    still means "send nothing today" and is preserved as 0.
+    """
+    if isinstance(value, bool):
+        return 30
+    try:
+        return max(int(value), 0)
+    except (TypeError, ValueError, OverflowError):
+        return 30
 
 
 def _detect_greet_popup(target_id: str) -> dict:
@@ -1274,7 +1291,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     if not force and not window_checker.is_active():
         info = window_checker.next_window_info()
         console.print("[yellow]⏰ 当前不在发送时间窗口内，暂不发送[/yellow]")
-        console.print(f"[dim]  {info}[/dim]")
+        console.print(f"[dim]  {escape(str(info))}[/dim]")
         add_risk_event(db, "outside_window", info)
         send_report["stop_reason"] = "outside_window"
         db.close()
@@ -1284,7 +1301,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     type_blocked = [job for job in jobs if internship_rejection(job, config)]
     send_report["employment_blocked_ids"] = [str(job["id"]) for job in type_blocked]
     for job in type_blocked:
-        console.print(f"[yellow]跳过岗位：{job.get('title', '')}（{internship_rejection(job, config)}）[/yellow]")
+        console.print(f"[yellow]跳过岗位：{escape(str(job.get('title', '')))}（{escape(str(internship_rejection(job, config)))}）[/yellow]")
     jobs = [job for job in jobs if not internship_rejection(job, config)]
     # Review choices made during generation require a separate send confirmation.
     pending_review_ids = config.get("_workbench_pending_review_ids", set())
@@ -1298,7 +1315,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     if unsupported_jobs:
         send_report["unsupported_platform_ids"] = [str(job["id"]) for job in unsupported_jobs]
         for job in unsupported_jobs:
-            console.print(f"[yellow]跳过岗位：{job.get('company', '')}｜{job.get('title', '')}（来源平台未提供发送适配器）[/yellow]")
+            console.print(f"[yellow]跳过岗位：{escape(str(job.get('company', '')))}｜{escape(str(job.get('title', '')))}（来源平台未提供发送适配器）[/yellow]")
         jobs = [job for job in jobs if job not in unsupported_jobs]
     send_report["eligible_count"] = len(jobs)
     send_report["deferred_count"] = len(workbench_job_ids) if workbench_job_ids else len(jobs)
@@ -1310,7 +1327,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
         return 0
 
     # Check daily limit
-    daily_limit = throttle_config.get("daily_limit", 30)
+    daily_limit = _daily_send_limit(throttle_config.get("daily_limit", 30))
     interval_min = throttle_config.get("interval_min", 60)
     interval_max = throttle_config.get("interval_max", 180)
 
@@ -1405,7 +1422,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                     workbench_log(
                         f"招呼语进度 {index + 1}/{len(jobs_to_send)}\n正在发送：{current_job}\n{next_label}"
                     )
-                progress.update(task, description=f"发送: {job['company'][:10]} - {job['title'][:15]}")
+                progress.update(task, description=f"发送: {escape(str(job['company'])[:10])} - {escape(str(job['title'])[:15])}")
 
                 result_data, failed_target_id = _send_greeting_once(job, greeting, throttle_config)
                 if result_data.get("error") == "outside_window":
@@ -1432,7 +1449,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                 send_report["attempted_count"] += 1
 
                 if not result_data.get("success"):
-                    console.print(f"[yellow]    ! 发送失败，已记录并关闭任务页面: {result_data.get('error', 'unknown')}[/yellow]")
+                    console.print(f"[yellow]    ! 发送失败，已记录并关闭任务页面: {escape(str(result_data.get('error', 'unknown')))}[/yellow]")
                     if failed_target_id:
                         close_tab(failed_target_id)
                         failed_target_id = None
@@ -1468,7 +1485,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
 
                     # If we encounter rate limiting, stop immediately
                     if error in ["captcha", "rate_limit", "blocked"]:
-                        console.print(f"\n[red]⚠ 检测到风控信号: {error}，安全暂停[/red]")
+                        console.print(f"\n[red]⚠ 检测到风控信号: {escape(str(error))}，安全暂停[/red]")
                         add_risk_event(db, error, f"触发风控: {error}")
                         lock_minutes = config.get("safety", {}).get("risk_lock_minutes", 10)
                         try:

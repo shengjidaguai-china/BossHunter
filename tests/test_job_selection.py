@@ -713,6 +713,49 @@ class JobSelectionTests(unittest.TestCase):
         self.assertEqual(report["remaining_quota"], 2)
         self.assertEqual(report["stop_reason"], "daily_limit")
 
+    def test_send_greetings_sanitizes_malformed_daily_limit(self):
+        import math
+
+        job = _job("daily-limit-sanitize")
+        job["greeting"] = "您好，我对这个岗位很感兴趣。"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "bosshunter.db"
+            db = get_db(db_path)
+            try:
+                insert_job(db, job)
+                update_job_status(db, job["id"], "ready")
+                update_job_greeting(db, job["id"], job["greeting"])
+            finally:
+                db.close()
+
+            # An explicit 0 still means send nothing today.
+            config = {"throttle": {"daily_limit": 0, "interval_min": 0, "interval_max": 0}}
+            with patch("bosshunter.db.DB_PATH", db_path), \
+                 patch("bosshunter.executor.sender.should_take_day_off", return_value=False), \
+                 patch("bosshunter.executor.sender.SendWindowChecker.is_active", return_value=True), \
+                 patch("bosshunter.executor.sender._send_greeting_once") as send_once:
+                sent = send_greetings(config, force=True)
+
+            self.assertEqual(sent, 0)
+            send_once.assert_not_called()
+            self.assertEqual(config["_workbench_send_report"]["stop_reason"], "daily_limit")
+
+            # YAML .inf used to crash quota slicing before any send.
+            config = {"throttle": {"daily_limit": math.inf, "interval_min": 0, "interval_max": 0}}
+            with patch("bosshunter.db.DB_PATH", db_path), \
+                 patch("bosshunter.executor.sender.should_take_day_off", return_value=False), \
+                 patch("bosshunter.executor.sender.SendWindowChecker.is_active", return_value=True), \
+                 patch(
+                     "bosshunter.executor.sender._send_greeting_once",
+                     return_value=({"success": True}, None),
+                 ) as send_once:
+                sent = send_greetings(config, force=True)
+
+            self.assertEqual(sent, 1)
+            send_once.assert_called_once()
+            self.assertEqual(config["_workbench_send_report"]["daily_limit"], 30)
+
     def test_send_greetings_reports_current_and_next_job_to_workbench(self):
         jobs = [_job("first", "AI Agent"), _job("second", "Backend")]
         jobs[0]["company"] = "First Company"
