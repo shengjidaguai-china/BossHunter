@@ -156,4 +156,15 @@ describe('ScoreJobsDialog cooperative end', () => {
     render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
     expect(await screen.findByText('无法刷新评分进度，请检查服务连接。')).toBeTruthy()
   })
+
+  it('exposes dialog semantics and closes on Escape when idle', async () => {
+    const onClose = vi.fn()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+      String(input) === '/api/scoring/runs' ? [] : { eligible_jobs: 0 }
+    ), { status: 200 })))
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={onClose} onStart={vi.fn()} />)
+    await screen.findByRole('dialog')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
 })
