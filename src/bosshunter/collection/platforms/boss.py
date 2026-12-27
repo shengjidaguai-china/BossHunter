@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import random
 import re
 import socket
@@ -21,7 +22,7 @@ from bosshunter.employment import (
     internship_only, internship_rejection,
 )
 from bosshunter.browser import close_tab, evaluate, navigate, new_tab, scroll, wait_for_load
-from bosshunter.cities import get_city_code
+from bosshunter.cities import get_city_code, valid_boss_city_code
 from bosshunter.collection.city_yield import CityYieldTracker, TERMINAL_CITIES, normalize_city_policy
 from bosshunter.collection.base import CollectionError, CollectorHooks
 from bosshunter.collection.models import JobCandidate, PlatformCollectionRequest, PlatformCollectionResult
@@ -450,6 +451,27 @@ def generate_boss_job_id(url: str) -> str:
     return hashlib.md5(str(url or "").encode()).hexdigest()[:16]
 
 
+def _normalize_job_url(url: str) -> str:
+    """Return the site-relative /job_detail/... path, or "" if not a BOSS job link.
+
+    List extraction reads the literal href attribute, which may be relative,
+    protocol-relative, or absolute; callers build the detail URL by prefixing
+    the host, so anything else (foreign host, non-job path, other scheme)
+    must be rejected instead of producing a malformed double-host URL.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    if parts.scheme and parts.scheme not in ("http", "https"):
+        return ""
+    if parts.netloc and parts.netloc != "www.zhipin.com":
+        return ""
+    if not parts.path.startswith("/job_detail/"):
+        return ""
+    return parts.path + (f"?{parts.query}" if parts.query else "")
+
+
 def _wait_or_stop(stop_event, seconds: float, sleep: Callable[[float], None] = time.sleep) -> bool:
     seconds = max(0.0, float(seconds))
     if stop_event is not None:
@@ -460,16 +482,23 @@ def _wait_or_stop(stop_event, seconds: float, sleep: Callable[[float], None] = t
 
 def _positive_int(value: object, default: int) -> int:
     try:
+        # YAML .inf/.nan are legal literals in hand-edited config;
+        # int(inf) raises OverflowError, int(nan) raises ValueError.
         return max(int(value), 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
 def _bounded_float(value: object, default: float, minimum: float, maximum: float) -> float:
     try:
-        return min(max(float(value), minimum), maximum)
-    except (TypeError, ValueError):
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
         return default
+    # NaN slips through min/max unchanged and would silently disable the
+    # delay multiplier; infinities still clamp to the bounds.
+    if math.isnan(number):
+        return default
+    return min(max(number, minimum), maximum)
 
 
 @dataclass
@@ -506,7 +535,7 @@ class BossCollector:
 
     @staticmethod
     def resolve_city_code(city: str, request: PlatformCollectionRequest) -> str | None:
-        return str(request.city_codes.get(city) or get_city_code(city) or "") or None
+        return valid_boss_city_code(request.city_codes.get(city)) or get_city_code(city)
 
     def collect(self, request: PlatformCollectionRequest, hooks: CollectorHooks) -> PlatformCollectionResult:
         type_config = {
@@ -1166,7 +1195,7 @@ class BossCollector:
         if not isinstance(raw, dict):
             return None
         raw = _decode_fields(raw)
-        url = str(raw.get("url") or "").strip()
+        url = _normalize_job_url(str(raw.get("url") or "").strip())
         if not url:
             return None
         return JobCandidate(
