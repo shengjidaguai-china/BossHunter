@@ -827,6 +827,41 @@ class ResumePaginationTests(unittest.TestCase):
             self.assertIn("%20", url)
         self.assertNotEqual(opened_urls[0], opened_urls[1])
 
+    def test_render_cdp_helpers_ignore_tempdir_cleanup_errors(self):
+        from bosshunter.ai.resume import _render_pdf_via_cdp, _render_png_via_cdp
+
+        real_tempdir = tempfile.TemporaryDirectory
+        recorded_kwargs = []
+
+        def tracking_tempdir(*args, **kwargs):
+            recorded_kwargs.append(kwargs)
+            return real_tempdir(*args, **kwargs)
+
+        def fake_print_pdf(_target, out_path):
+            out_path.write_bytes(b"%PDF-1.4\n")
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_out = Path(tmp) / "resume.pdf"
+            png_out = Path(tmp) / "resume.png"
+            with (
+                patch("tempfile.TemporaryDirectory", side_effect=tracking_tempdir),
+                patch("bosshunter.ai.resume.new_tab", return_value="tab-1"),
+                patch("bosshunter.ai.resume.wait_for_load", return_value=True),
+                patch("bosshunter.ai.resume._balance_pdf_pages"),
+                patch("bosshunter.ai.resume.print_pdf", side_effect=fake_print_pdf),
+                patch("bosshunter.ai.resume.evaluate", return_value={"width": 800, "height": 1200, "endInside": True}),
+                patch("bosshunter.ai.resume.screenshot", return_value=True),
+                patch("bosshunter.ai.resume._png_dimensions", return_value=(800, 1200)),
+                patch("bosshunter.ai.resume.close_tab"),
+                patch("time.sleep"),
+            ):
+                self.assertTrue(_render_pdf_via_cdp("<html></html>", pdf_out))
+                self.assertTrue(_render_png_via_cdp("<html></html>", png_out))
+
+        self.assertEqual(len(recorded_kwargs), 2)
+        self.assertTrue(all(kw.get("ignore_cleanup_errors") is True for kw in recorded_kwargs))
+
 
 if __name__ == "__main__":
     unittest.main()

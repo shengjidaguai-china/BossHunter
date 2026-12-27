@@ -386,6 +386,14 @@ class ParseSalaryRangeTests(TestCase):
         self.assertAlmostEqual(lo, 25 * 10000 / 12 / 1000, places=1)
         self.assertAlmostEqual(hi, 38 * 10000 / 12 / 1000, places=1)
 
+    def test_single_yearly_salary_converts_to_monthly_k(self):
+        self.assertEqual(_parse_salary_range("25万/年"), (20.8, 20.8))
+        self.assertEqual(_parse_salary_range("24万 / 年"), (20.0, 20.0))
+
+    def test_single_daily_salary_is_not_monthly(self):
+        self.assertIsNone(_parse_salary_range("1千/天"))
+        self.assertIsNone(_parse_salary_range("0.2万/天"))
+
     def test_cn_range_wan_to_wan(self):
         lo, hi = _parse_salary_range("1万-2万")
         self.assertEqual(lo, 10.0)
@@ -1103,3 +1111,32 @@ class Job51ResumeTTLAndStitchGapTests(TestCase):
                 allow_internship=False, salary_min=15, salary_max=20,
             )
         self.assertIn(2, fetched_pages)
+
+
+class MalformedItemTests(TestCase):
+    def test_non_dict_item_returns_none(self):
+        for item in (None, "x", 123, ["jobId"]):
+            self.assertIsNone(Job51Collector._item_to_candidate(item, "上海", "020000", "AI"))
+
+    def test_non_string_fields_do_not_crash(self):
+        item = {
+            "jobId": "1", "jobName": 123, "fullCompanyName": ["x"],
+            "jobDescribe": {"text": "jd"}, "provideSalaryString": 15000,
+        }
+        self.assertIsNone(Job51Collector._item_to_candidate(item, "上海", "020000", "AI"))
+
+    def test_non_string_optional_fields_degrade_to_empty(self):
+        item = {
+            "jobId": "1", "jobName": "工程师", "fullCompanyName": ["x"],
+            "companyName": "示例公司", "jobDescribe": {"text": "jd"},
+            "provideSalaryString": 15000, "workYearString": 3,
+            "degreeString": None, "jobHref": 42, "hrName": ["hr"],
+        }
+        candidate = Job51Collector._item_to_candidate(item, "上海", "020000", "AI")
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate.title, "工程师")
+        self.assertEqual(candidate.company, "示例公司")
+        self.assertEqual(candidate.jd, "")
+        self.assertEqual(candidate.salary, "")
+        self.assertEqual(candidate.url, "")
+        self.assertEqual(candidate.hr_name, "")
