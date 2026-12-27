@@ -242,5 +242,19 @@ class SelectResumeMarkdownFilenameOrphanPdfTests(unittest.TestCase):
 			self.assertEqual(name, "resume-3.md")
 
 
+class ResolveActiveResumePathMalformedTests(unittest.TestCase):
+	def test_malformed_configured_path_is_treated_as_inactive(self):
+		# A hand-edited config can hold a path that can never name a file:
+		# embedded NUL / lone surrogate (ValueError from resolve) or a
+		# component past the filesystem limit (ENAMETOOLONG from is_file).
+		# It must degrade to "no active resume" so a fresh upload can
+		# replace the bad config instead of failing with a 500.
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			for raw in ("a\x00b.md", "\ud800.md", "x" * 300 + ".md"):
+				with self.subTest(raw=raw[:20]):
+					self.assertIsNone(resolve_active_resume_path(raw, root))
+
+
 if __name__ == "__main__":
 	unittest.main()

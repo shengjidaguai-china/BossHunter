@@ -262,5 +262,14 @@ class ConfiguredResumeExistsTests(unittest.TestCase):
 			self.assertTrue(configured_resume_exists(str(root / "resume.md"), root))
 
 
+class ConfiguredResumeExistsMalformedTests(unittest.TestCase):
+	def test_malformed_configured_path_does_not_exist(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			for raw in ("a\x00b.md", "\ud800.md", "x" * 300 + ".md"):
+				with self.subTest(raw=raw[:20]):
+					self.assertFalse(configured_resume_exists(raw, root))
+
+
 if __name__ == "__main__":
 	unittest.main()
