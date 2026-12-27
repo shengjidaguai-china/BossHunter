@@ -440,6 +440,15 @@ const server = http.createServer(async (req, res) => {
     } else if (pathname === '/navigate') {
       const sessionId = await ensureSession(q.target);
       const resp = await sendCDP('Page.navigate', { url: q.url }, sessionId);
+      // Page.navigate reports a failed navigation in the result's errorText
+      // (and protocol failures as a top-level error) instead of throwing.
+      // Answering 200 here made clients treat the previously loaded page as
+      // the navigation target.
+      const navigateError = resp.error?.message || resp.result?.errorText;
+      if (navigateError) {
+        sendJson(res, { error: `Navigation failed: ${navigateError}` }, 502);
+        return;
+      }
       await waitForLoad(sessionId);
       sendJson(res, resp.result || { ok: true });
     } else if (pathname === '/back') {
