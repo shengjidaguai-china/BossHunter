@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
+import stat
 import tempfile
 import threading
 
@@ -15,6 +16,35 @@ _local = threading.local()
 
 class BrowserBusyError(RuntimeError):
     pass
+
+
+def _lock_path(key: str) -> Path:
+    # Windows 的临时目录按用户隔离，保持原文件名；POSIX 共享 /tmp 下把
+    # uid 编入文件名，避免其他本地用户预创建同名文件占位（见 _open_lock_file）。
+    if os.name == "nt":
+        return Path(tempfile.gettempdir()) / f"bosshunter-browser-{key}.lock"
+    return Path(tempfile.gettempdir()) / f"bosshunter-browser-{os.getuid()}-{key}.lock"
+
+
+def _open_lock_file(path: Path):
+    if os.name == "nt":
+        return path.open("a+b")
+    # O_NOFOLLOW 拒绝预置的符号链接；属主校验拒绝他人预创建的普通文件
+    # （否则对方持有 flock 即可长期拒绝服务，或以只读权限使 open 崩溃）。
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError as exc:
+        raise BrowserBusyError(f"浏览器锁文件异常（{path}），请删除该文件后重试") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise BrowserBusyError(f"浏览器锁文件异常（{path}），请删除该文件后重试")
+        os.fchmod(fd, 0o600)
+    except BaseException:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "r+b")
 
 
 @contextmanager
@@ -32,8 +62,8 @@ def browser_execution():
     acquired = False
     try:
         key = hashlib.sha256(get_runtime_url().encode()).hexdigest()[:20]
-        path = Path(tempfile.gettempdir()) / f"bosshunter-browser-{key}.lock"
-        stream = path.open("a+b")
+        path = _lock_path(key)
+        stream = _open_lock_file(path)
         stream.seek(0)
         if os.name == "nt":
             import msvcrt
