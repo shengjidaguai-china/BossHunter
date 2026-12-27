@@ -155,7 +155,7 @@ class MonitorThrottleTests(unittest.TestCase):
     def test_mark_makes_configured_request_interval_effective(self):
         throttle = RequestThrottle(delay_min=60, delay_max=60)
 
-        with patch("bosshunter.throttle.time.time", return_value=100), \
+        with patch("bosshunter.throttle.time.monotonic", return_value=100), \
              patch("bosshunter.throttle.random.gauss", return_value=60), \
              patch("bosshunter.throttle.random.random", return_value=1), \
              patch("bosshunter.throttle.time.sleep") as sleep:
