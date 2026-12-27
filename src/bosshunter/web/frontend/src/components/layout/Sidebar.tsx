@@ -55,7 +55,7 @@ export function Sidebar({ collapsed = false, mobileOpen = false, onToggle, onNav
         </button>
         <div className="sidebar-label ml-3 whitespace-nowrap">
           <div className="font-black text-sm tracking-tight text-foreground">BossHunter</div>
-          <div className="text-[11px] text-muted">v2.4.0 · 本地控制台</div>
+          <div className="text-[11px] text-muted">v2.5.0 · 本地控制台</div>
         </div>
         <button type="button" onClick={onToggle} aria-label="收起导航" title="收起导航"
           aria-controls="main-navigation" aria-expanded={!collapsed}

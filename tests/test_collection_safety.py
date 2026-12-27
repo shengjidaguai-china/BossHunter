@@ -199,6 +199,7 @@ platforms:
                      False,
                      json.dumps([]),
                      json.dumps({"risk": None}),
+                     json.dumps({"ready": True}),  # JS_VERIFY_SEARCH_PAGE
                      True,
                  ],
              ), \
