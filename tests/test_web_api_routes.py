@@ -2409,6 +2409,28 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertIn("猎聘", payload["error"])
 
+    def test_web_api_cities_rejects_unknown_platform_instead_of_boss_fallback(self):
+        # A typo'd platform must not silently return the BOSS catalog (wrong
+        # city codes for that platform) nor trigger a BOSS network refresh.
+        status, _, body = self._request("/api/cities?platform=zhilain")
+
+        payload = json.loads(body)
+        self.assertTrue(status.startswith("400"), body)
+        self.assertFalse(payload["ok"])
+        self.assertIn("platform", payload["error"])
+
+        with patch.object(
+            server, "refresh_city_cache", return_value={"cities": [], "source": "cache"}
+        ) as refresh:
+            status, _, body = self._request(
+                "/api/cities/refresh?platform=zhilain", method="POST"
+            )
+
+        payload = json.loads(body)
+        self.assertTrue(status.startswith("400"), body)
+        self.assertFalse(payload["ok"])
+        refresh.assert_not_called()
+
     def test_web_api_deliver_rejects_already_sent_jobs(self):
         with tempfile.TemporaryDirectory() as tmp:
             base_dir = Path(tmp)
