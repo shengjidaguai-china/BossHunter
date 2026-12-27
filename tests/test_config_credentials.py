@@ -77,6 +77,29 @@ class ConfigCredentialsTests(unittest.TestCase):
             self.assertEqual(loaded["ai"]["api_key"], api_key)
             self.assertEqual(loaded["ai"]["auth_token"], auth_token)
 
+    def test_migrate_blank_legacy_field_preserves_existing_private_credential(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.yaml"
+            private_path = credentials_path_for(config_path)
+            private_path.write_text(
+                yaml.safe_dump({"ai": {"api_key": "real-saved-key"}}), encoding="utf-8"
+            )
+            config_path.write_text(
+                yaml.safe_dump(
+                    {"ai": {"service": "deepseek", "api_key": "", "auth_token": None}},
+                    sort_keys=False,
+                ),
+                encoding="utf-8",
+            )
+
+            self.assertTrue(migrate_legacy_credentials(config_path))
+
+            self.assertTrue(private_path.exists())
+            self.assertEqual(load_config(config_path)["ai"]["api_key"], "real-saved-key")
+            public_ai = yaml.safe_load(config_path.read_text(encoding="utf-8"))["ai"]
+            self.assertNotIn("api_key", public_ai)
+            self.assertNotIn("auth_token", public_ai)
+
     def test_save_config_removes_cleared_credentials(self):
         with tempfile.TemporaryDirectory() as tmp:
             config_path = Path(tmp) / "config.yaml"

@@ -378,8 +378,10 @@ def migrate_legacy_credentials(config_path: Path | None = None) -> bool:
     for field, value in legacy_values.items():
         if value is not None and str(value).strip():
             private_ai[field] = value
-        else:
-            private_ai.pop(field, None)
+        # A blank legacy field (e.g. restoring a public config backup or a
+        # template with api_key: "") is not a request to clear credentials:
+        # it must never delete a real key already in the private file.
+        # Clearing goes through save_config / the UI clear action instead.
 
     if private_ai:
         _write_yaml_atomic(private_path, private_config)
