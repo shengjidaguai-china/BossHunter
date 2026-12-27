@@ -339,3 +339,25 @@ def test_parse_detail_province_prefixed_address_city(city, address, expected):
     }
     candidate = parse_detail(page, city, KEYWORD, LINK)
     assert candidate.city == expected
+
+
+@pytest.mark.parametrize("jd,expected", [
+    # Postposed negation: the rejected degree precedes the negation verb.
+    ("大专学历不接受，需本科及以上学历。负责开发。", "本科"),
+    ("博士后不招，本科学历即可。负责数据标注。", "本科"),
+    ("硕士学历不要求，本科即可。负责运营。", "本科"),
+    ("本科不作要求，大专及以上即可。负责销售。", "大专"),
+    ("大专学历者请勿投递，需本科。负责开发。", "本科"),
+    ("本科以下不考虑，需硕士学历。负责研究。", "硕士"),
+    # Guards: the negation targets something else, or 非 inverts it.
+    ("非本科不招。负责开发。", "本科"),
+    ("本科学历不要求工作经验。负责开发。", "本科"),
+    ("本科不接受应届生投递。负责开发。", "本科"),
+])
+def test_detail_education_ignores_postposed_negated_degrees(jd, expected):
+    page = {
+        "heading": "工程师", "company": "示例公司",
+        "body": f"职位详情\n{jd}\n工作地址\n成都市\n公司名称\n示例公司\n",
+    }
+    candidate = parse_detail(page, "成都", "工程师", LINK)
+    assert candidate.education == expected
