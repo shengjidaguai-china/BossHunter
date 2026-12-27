@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from rich.console import Console
+from rich.markup import escape
 
-from bosshunter.browser import evaluate, find_boss_tab, find_zhilian_tab
+from bosshunter.browser import evaluate
+from bosshunter.browser.client import RuntimeClient
 from bosshunter.browser.runtime import check_node_available, ensure_runtime, get_runtime_url, runtime_health, runtime_targets
 
 
@@ -33,7 +36,24 @@ ZHILIAN_PAGE_STATE_SCRIPT = """
 """
 
 
-def inspect_zhilian_page(target: dict[str, Any] | None) -> dict[str, str]:
+def _find_tab(targets: list[dict[str, Any]], domain: str) -> dict[str, Any] | None:
+    """Exact/dot-boundary hostname match, mirroring the browser facade: a
+    lookalike tab must not be reported as the platform page or inspected as
+    one."""
+    for target in targets:
+        if not isinstance(target, dict) or not isinstance(target.get("url"), str):
+            continue
+        try:
+            parts = urlsplit(target["url"])
+        except ValueError:
+            continue
+        host = (parts.hostname or "").rstrip(".").lower()
+        if parts.scheme in {"http", "https"} and (host == domain or host.endswith("." + domain)):
+            return target
+    return None
+
+
+def inspect_zhilian_page(target: dict[str, Any] | None, config: dict[str, Any] | None = None) -> dict[str, str]:
     """Inspect only the visible DOM state of an existing Zhilian tab."""
     if not isinstance(target, dict):
         return {"status": "missing", "message": "未发现智联招聘页面"}
@@ -41,7 +61,10 @@ def inspect_zhilian_page(target: dict[str, Any] | None) -> dict[str, str]:
     if not target_id:
         return {"status": "unknown", "message": "智联页面缺少可检查的标签页标识"}
     try:
-        raw = evaluate(target_id, ZHILIAN_PAGE_STATE_SCRIPT, timeout=5)
+        if config is not None:
+            raw = RuntimeClient(config).evaluate(target_id, ZHILIAN_PAGE_STATE_SCRIPT, timeout=5)
+        else:
+            raw = evaluate(target_id, ZHILIAN_PAGE_STATE_SCRIPT, timeout=5)
     except Exception:
         return {"status": "unknown", "message": "智联页面状态检查失败，请重新检查浏览器连接"}
 
@@ -74,9 +97,9 @@ def run_browser_diagnostics(config: dict[str, Any] | None = None) -> dict[str, A
         # so browser product/version information is available to diagnostics.
         health = runtime_health(config) or health
     chrome_ready = isinstance(targets, list)
-    boss_tab = find_boss_tab() if chrome_ready else None
-    zhilian_tab = find_zhilian_tab() if chrome_ready else None
-    zhilian_page = inspect_zhilian_page(zhilian_tab) if zhilian_tab else None
+    boss_tab = _find_tab(targets, "zhipin.com") if chrome_ready else None
+    zhilian_tab = _find_tab(targets, "zhaopin.com") if chrome_ready else None
+    zhilian_page = inspect_zhilian_page(zhilian_tab, config=config) if zhilian_tab else None
     browser_product, browser_name = _browser_identity(health)
 
     errors: list[str] = []
@@ -141,15 +164,16 @@ def print_browser_diagnostics(config: dict[str, Any] | None = None, console: Con
 
     node = result["node"]
     if node.get("available"):
-        out.print(f"[green]✓[/green] Node.js 可用: {node.get('version') or 'unknown'}")
+        out.print(f"[green]✓[/green] Node.js 可用: {escape(str(node.get('version') or 'unknown'))}")
     else:
         out.print("[red]✗[/red] Node.js 不可用")
         out.print("  BossHunter 内置浏览器运行时需要 Node.js。请安装 Node.js 22+ 后重试。")
 
+    runtime_url = escape(str(result["runtime_url"]))
     if result["runtime"]:
-        out.print(f"[green]✓[/green] BossHunter CDP Runtime 已启动: {result['runtime_url']}")
+        out.print(f"[green]✓[/green] BossHunter CDP Runtime 已启动: {runtime_url}")
     else:
-        out.print(f"[red]✗[/red] BossHunter CDP Runtime 未就绪: {result['runtime_url']}")
+        out.print(f"[red]✗[/red] BossHunter CDP Runtime 未就绪: {runtime_url}")
         if any("non-BossHunter" in error for error in result["errors"]):
             out.print("  端口已被非 BossHunter 服务占用，请停止旧的 CDP Proxy 或在 config.yaml 中修改 browser.proxy_port。")
         elif any("could not be started" in error for error in result["errors"]):
@@ -167,7 +191,8 @@ def print_browser_diagnostics(config: dict[str, Any] | None = None, console: Con
         out.print("  或使用: chrome.exe --remote-debugging-port=9222")
 
     if result["boss_tab"]:
-        out.print(f"[green]✓[/green] 发现 BOSS直聘 页面: {result['boss_tab'].get('title', '')}")
+        title = escape(str(result["boss_tab"].get("title", "")))
+        out.print(f"[green]✓[/green] 发现 BOSS直聘 页面: {title}")
     else:
         out.print("[yellow]![/yellow] 未发现 BOSS直聘 页面，请在 Chrome 中打开 www.zhipin.com 并登录")
 

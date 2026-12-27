@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from threading import Event
 from typing import Any
+from urllib.parse import urlsplit
 
 from bosshunter.browser.client import RuntimeClient
 from bosshunter.browser.runtime import ensure_runtime, get_runtime_url, set_browser_config
@@ -45,10 +46,23 @@ def get_page_targets() -> list[dict]:
     return _client().targets()
 
 
+def _is_platform_tab(url: object, domain: str) -> bool:
+    """Exact/dot-boundary hostname match; a lookalike or mentioning URL is not
+    the platform, so it must not satisfy the logged-in page check."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").rstrip(".").lower()
+    return parts.scheme in {"http", "https"} and (host == domain or host.endswith("." + domain))
+
+
 def find_boss_tab() -> dict | None:
     """Find a BOSS直聘 tab in Chrome."""
     for target in get_page_targets():
-        if "zhipin.com" in target.get("url", ""):
+        if isinstance(target, dict) and _is_platform_tab(target.get("url"), "zhipin.com"):
             return target
     return None
 
@@ -56,8 +70,7 @@ def find_boss_tab() -> dict | None:
 def find_zhilian_tab() -> dict | None:
     """Find a 智联招聘 tab in Chrome without opening or logging in."""
     for target in get_page_targets():
-        url = str(target.get("url", ""))
-        if "zhaopin.com" in url:
+        if isinstance(target, dict) and _is_platform_tab(target.get("url"), "zhaopin.com"):
             return target
     return None
 

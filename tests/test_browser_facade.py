@@ -152,6 +152,37 @@ class BrowserFacadeTests(unittest.TestCase):
 
     @patch("bosshunter.browser.RuntimeClient")
     @patch("bosshunter.browser.ensure_runtime")
+    def test_find_platform_tab_rejects_lookalike_and_mentioning_urls(self, ensure_runtime, client_cls):
+        import bosshunter.browser as browser
+
+        ensure_runtime.return_value = True
+        client_cls.return_value.targets.return_value = [
+            {"targetId": "evil", "url": "https://zhipin.com.evil.example/web/geek/chat"},
+            {"targetId": "lookalike", "url": "https://evilzhipin.com/web/geek/chat"},
+            {"targetId": "mention", "url": "https://example.com/?next=zhipin.com"},
+            {"targetId": "zhilian-evil", "url": "https://zhaopin.com.evil.example/"},
+            {"targetId": "real", "url": "https://www.zhipin.com/web/geek/job"},
+            {"targetId": "zhilian", "url": "https://sou.zhaopin.com/?kw=python"},
+        ]
+
+        self.assertEqual(browser.find_boss_tab()["targetId"], "real")
+        self.assertEqual(browser.find_zhilian_tab()["targetId"], "zhilian")
+
+    @patch("bosshunter.browser.RuntimeClient")
+    @patch("bosshunter.browser.ensure_runtime")
+    def test_find_platform_tab_returns_none_without_real_platform_tab(self, ensure_runtime, client_cls):
+        import bosshunter.browser as browser
+
+        ensure_runtime.return_value = True
+        client_cls.return_value.targets.return_value = [
+            {"targetId": "evil", "url": "https://zhipin.com.evil.example/"},
+            {"targetId": "mention", "url": "https://example.com/zhipin.com"},
+        ]
+
+        self.assertIsNone(browser.find_boss_tab())
+
+    @patch("bosshunter.browser.RuntimeClient")
+    @patch("bosshunter.browser.ensure_runtime")
     def test_print_pdf_delegates_to_client(self, ensure_runtime, client_cls):
         import bosshunter.browser as browser
 
