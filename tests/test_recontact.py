@@ -96,6 +96,37 @@ class RecontactTests(unittest.TestCase):
         self.assertEqual([job["id"] for job in recontact.get_recontact_candidates(db)], ["eligible"])
         db.close()
 
+    def test_malformed_contact_timestamp_fails_closed_instead_of_bypassing_cooldown(self):
+        # A contact row whose time cannot be parsed must not be silently
+        # ignored by MIN/MAX: its real age is unknown, so the job may have
+        # been contacted moments ago and must not become eligible again.
+        self.seed("eligible")
+        malformed = [None, "", "garbage", " 2026-01-01 00:00:00 ", "1735689600"]
+        for index, created_at in enumerate(malformed):
+            job_id = f"malformed-followup-{index}"
+            self.seed(job_id, status="follow_up_sent")
+            db = get_db(self.path)
+            db.execute(
+                "INSERT INTO history(job_id,action,detail,created_at) VALUES (?,'follow_up_sent','再次联系',?)",
+                (job_id, created_at),
+            )
+            db.commit()
+            db.close()
+        self.seed("malformed-extra-sent")
+        db = get_db(self.path)
+        db.execute(
+            "INSERT INTO history(job_id,action,detail,created_at) VALUES ('malformed-extra-sent','sent','再次联系','garbage')"
+        )
+        db.commit()
+        try:
+            self.assertEqual(
+                [job["id"] for job in recontact.get_recontact_candidates(db, 1)],
+                ["eligible"],
+            )
+            self.assertEqual(recontact.get_recontact_sent_today(db), [])
+        finally:
+            db.close()
+
     def test_cooldown_uses_last_actual_contact_not_recent_metadata_edits(self):
         self.seed("eligible")
         db = get_db(self.path)
