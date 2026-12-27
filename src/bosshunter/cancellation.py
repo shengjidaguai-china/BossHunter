@@ -51,7 +51,10 @@ def run_cancellable(
     def worker() -> None:
         try:
             results.put((True, operation()))
-        except Exception as exc:  # Preserve the original provider exception.
+        except BaseException as exc:  # Preserve the original provider exception.
+            # BaseException (SystemExit/KeyboardInterrupt) must also be
+            # reported: letting the worker die silently would leave the
+            # polling loop waiting forever for a result that never arrives.
             results.put((False, exc))
 
     Thread(target=worker, name="bosshunter-cancellable-call", daemon=True).start()
