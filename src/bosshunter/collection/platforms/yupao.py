@@ -210,9 +210,23 @@ class YupaoCollector:
             if page is not None:
                 current = urlsplit(page["url"])
                 body = page["body"]
-                if _RISK.search(page["title"] + "\n" + body):
+                # Risk/login words also occur inside usable pages (a
+                # 安全验证 job's title/JD, 请先登录OA onboarding text), so
+                # only treat them as an interstitial when the page does not
+                # already show the requested listing or detail content.
+                if detail:
+                    usable = job_id(page["url"]) == job_id(url) and (
+                        job_is_offline(body) or "职位详情" in body
+                    )
+                else:
+                    usable = matches_search(url, page["url"], page["title"]) and (
+                        bool(page["links"]) or bool(_EMPTY.search(body))
+                    )
+                if not usable and _RISK.search(page["title"] + "\n" + body):
                     raise CollectionError("rate_limit", "平台要求验证或限制访问，已停止本渠道")
-                if re.search(r"/(?:login|passport)(?:/|$)", current.path) or _LOGIN.search(body):
+                if not usable and (
+                    re.search(r"/(?:login|passport)(?:/|$)", current.path) or _LOGIN.search(body)
+                ):
                     raise CollectionError("login_required", "请先在原平台登录")
                 if current.scheme != "https" or current.netloc != HOST:
                     raise CollectionError("unexpected_page", "页面跳转到其他站点")
