@@ -299,7 +299,10 @@ def monitor(ctx: click.Context, once: bool, interval: int | None) -> None:
                     summary = monitor_and_send_resumes(config)
                     if summary.get("stop_reason"):
                         console.print("[red]检测到平台风险信号，持续监测已安全停止[/red]")
-                        break
+                        # A risk stop ends monitoring abnormally; exit
+                        # nonzero so scripts/systemd can tell it apart
+                        # from a clean Ctrl+C stop (which stays exit 0).
+                        raise SystemExit(1)
                 except Exception as e:
                     console.print(f"[red]本轮监听出错: {e}[/red]")
                     console.print("[dim]将在下一轮重试...[/dim]")
