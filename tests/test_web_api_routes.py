@@ -481,6 +481,25 @@ class WebApiRouteTests(unittest.TestCase):
                 close()
         return status_headers["status"], status_headers["headers"], body
 
+    def test_city_lookup_rejects_non_string_city(self):
+        with patch.object(server, "lookup_city") as lookup, patch.object(
+            server, "get_city_map", return_value={}
+        ):
+            for city in ({"name": "成都"}, ["成都"], 123, True):
+                status, _, body = self._request(
+                    "/api/config/cities/lookup", "POST", {"city": city}
+                )
+                self.assertTrue(status.startswith("400"), body)
+                self.assertIn("城市名称必须是字符串", json.loads(body)["error"])
+            lookup.assert_not_called()
+
+            lookup.return_value = {"name": "成都", "code": "101270100"}
+            status, _, body = self._request(
+                "/api/config/cities/lookup", "POST", {"city": " 成都 "}
+            )
+            self.assertTrue(status.startswith("200"), body)
+            lookup.assert_called_once_with("成都")
+
     def test_fixed_greeting_settings_validate_and_persist(self):
         with tempfile.TemporaryDirectory() as tmp:
             server.set_base_dir(Path(tmp))
