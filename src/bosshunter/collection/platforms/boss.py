@@ -472,6 +472,23 @@ def _normalize_job_url(url: str) -> str:
     return parts.path + (f"?{parts.query}" if parts.query else "")
 
 
+def _detail_matches_candidate(detail: dict, candidate: JobCandidate) -> bool:
+    """True unless the detail tab actually rendered a different page.
+
+    JS_EXTRACT_DETAIL reports ``window.location.pathname``; a closed job can
+    redirect to another job (or home) and a stale tab can still show the
+    previous detail, whose JD would otherwise be saved under the list
+    job's id and URL. Extractors that omit the field keep the old behavior.
+    """
+    url = detail.get("url")
+    if url is None or (isinstance(url, str) and not url.strip()):
+        return True
+    if not isinstance(url, str):
+        return False
+    normalized = _normalize_job_url(url.strip())
+    return bool(normalized) and generate_boss_job_id(normalized) == candidate.source_job_id
+
+
 def _wait_or_stop(stop_event, seconds: float, sleep: Callable[[float], None] = time.sleep) -> bool:
     seconds = max(0.0, float(seconds))
     if stop_event is not None:
@@ -1063,6 +1080,13 @@ class BossCollector:
                                 combo_complete = False
                                 page_failures += 1
                                 hooks.on_parse_failed("BOSS 详情解析失败")
+                                if page_failures >= failure_limit:
+                                    return page_failure_stop()
+                                continue
+                            if not _detail_matches_candidate(detail, candidate):
+                                combo_complete = False
+                                page_failures += 1
+                                hooks.on_parse_failed("BOSS 详情页与列表岗位不一致，已跳过避免错记 JD")
                                 if page_failures >= failure_limit:
                                     return page_failure_stop()
                                 continue
