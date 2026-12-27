@@ -47,8 +47,13 @@ class AIRequestError(RuntimeError):
         )
 
 
-def _extract_text_content(value: object) -> str | None:
+def _extract_text_content(value: object, _depth: int = 0) -> str | None:
     """Normalize provider text blocks without treating reasoning as final output."""
+    # A malformed/hostile gateway can nest content blocks arbitrarily deep;
+    # degrade to no text (typed empty_response upstream) instead of letting
+    # RecursionError abort the whole calling batch.
+    if _depth > 20:
+        return None
     if isinstance(value, str):
         text = value.strip()
         # Some compatible providers put reasoning before the final answer in
@@ -61,7 +66,7 @@ def _extract_text_content(value: object) -> str | None:
         return text or None
 
     if isinstance(value, (list, tuple)):
-        parts = [_extract_text_content(item) for item in value]
+        parts = [_extract_text_content(item, _depth + 1) for item in value]
         text = "\n".join(part for part in parts if part)
         return text.strip() or None
 
@@ -71,7 +76,7 @@ def _extract_text_content(value: object) -> str | None:
             return None
         for key in ("text", "content", "output_text"):
             if key in value:
-                text = _extract_text_content(value.get(key))
+                text = _extract_text_content(value.get(key), _depth + 1)
                 if text:
                     return text
         return None
@@ -81,7 +86,7 @@ def _extract_text_content(value: object) -> str | None:
         return None
     for key in ("text", "content", "output_text"):
         if hasattr(value, key):
-            text = _extract_text_content(getattr(value, key))
+            text = _extract_text_content(getattr(value, key), _depth + 1)
             if text:
                 return text
     return None
@@ -181,9 +186,7 @@ def normalize_ai_error(exc: Exception, response: object | None = None) -> AIRequ
 def _coerce_int(value: object, default: int, minimum: int, maximum: int) -> int:
     try:
         parsed = int(value)
-    except (TypeError, ValueError, OverflowError):
-        # YAML .inf/-.inf parse to float infinity; int() raises OverflowError,
-        # which must fall back to the default like other malformed values.
+    except (TypeError, ValueError):
         parsed = default
     return max(minimum, min(parsed, maximum))
 
@@ -754,7 +757,7 @@ def call_openai_compatible_text(
         # JSONDecodeError/KeyError that aborts the whole calling batch.
         try:
             payload_data = response.json()
-        except ValueError:
+        except (ValueError, RecursionError):
             raise AIRequestError(
                 "invalid_response", "AI 接口未返回有效的 JSON，请检查 Base URL 或服务状态"
             ) from None
