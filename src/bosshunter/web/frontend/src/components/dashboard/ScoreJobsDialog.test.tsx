@@ -64,6 +64,22 @@ describe('ScoreJobsDialog progress polling', () => {
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50')
   })
 
+  it('shows a timeout error instead of swallowing aborted timeout polls', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === '/api/scoring/runs') {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+        })
+      }
+      return Promise.resolve(new Response(JSON.stringify({ eligible_jobs: 0 }), { status: 200 }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000) })
+    expect(screen.getByText('刷新评分进度超时，请检查服务连接。')).toBeTruthy()
+  })
+
 })
 
 
@@ -84,5 +100,13 @@ describe('ScoreJobsDialog cooperative end', () => {
     expect(await screen.findByText('已请求结束，正在等待评分处理退出。')).toBeTruthy()
     expect((screen.getByRole('button', { name: '结束' }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: '确认开始评分' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('shows an error instead of crashing when /api/scoring/runs returns a non-array', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+      String(input) === '/api/scoring/runs' ? { unexpected: true } : { eligible_jobs: 0 }
+    ), { status: 200 })))
+    render(<ScoreJobsDialog open selectedJobIds={[]} onClose={vi.fn()} onStart={vi.fn()} />)
+    expect(await screen.findByText('无法刷新评分进度，请检查服务连接。')).toBeTruthy()
   })
 })

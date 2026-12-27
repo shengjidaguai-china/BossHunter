@@ -106,6 +106,28 @@ class ZhilianFixtureTests(TestCase):
         self.assertEqual(items[0]["source_job_id"], "NOHREF-1")
         self.assertEqual(items[0]["url"], "https://www.zhaopin.com/jobdetail/NOHREF-1.htm")
 
+    def test_list_card_with_self_closing_void_elements_still_parses(self):
+        items = parse_zhilian_list_html(
+            """
+            <div class="positionlist__list">
+              <div class="joblist-box__item" data-positionid="VOID-1">
+                <br/>
+                <img src="logo.png"/>
+                <span class="jobinfo__name">人力专员</span>
+                <p class="jobinfo__salary">8千-1万</p>
+                <span class="jobinfo__other-info-item">深圳·南山</span>
+                <div class="companyinfo__name">示例公司</div>
+              </div>
+            </div>
+            """,
+            city="深圳",
+            source_keyword="人力",
+        )
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "人力专员")
+        self.assertEqual(items[0]["company"], "示例公司")
+
     def test_deeply_nested_html_parses_without_recursion_error(self):
         depth = 3000
         card = """
@@ -924,6 +946,46 @@ class ZhilianApiAnalyzeTests(TestCase):
         r = _analyze_api_response(200, "application/json", body)
         self.assertTrue(r["ok"])
         self.assertEqual(r["signal"], "no_results")
+
+    def test_non_numeric_total_with_results_falls_back_to_len(self):
+        for bad in ("abc", "1,234", "12.0", ["x"], {"n": 1}, True):
+            with self.subTest(total=bad):
+                body = _api_body(results=[_api_item(), _api_item()], num_total=bad)
+                r = _analyze_api_response(200, "application/json", body)
+                self.assertTrue(r["ok"])
+                self.assertEqual(r["total"], 2)
+
+    def test_non_numeric_total_empty_results_is_no_results(self):
+        body = _api_body(results=[], num_total="1,234")
+        r = _analyze_api_response(200, "application/json", body)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["signal"], "no_results")
+        self.assertEqual(r["total"], 0)
+
+    def test_non_numeric_total_on_error_code_does_not_raise(self):
+        body = _api_body(results=[], num_total="abc", code=403, message="请求过于频繁")
+        r = _analyze_api_response(200, "application/json", body)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["signal"], "api_limited")
+        self.assertEqual(r["total"], 0)
+
+    def test_negative_total_clamped_to_zero(self):
+        body = _api_body(results=[], num_total=-5)
+        r = _analyze_api_response(200, "application/json", body)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["signal"], "no_results")
+        self.assertEqual(r["total"], 0)
+
+    def test_numeric_string_total_still_parsed(self):
+        body = _api_body(results=[], num_total="42")
+        r = _analyze_api_response(200, "application/json", body)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["signal"], "empty_items")
+        self.assertEqual(r["total"], 42)
+
+    def test_rate_limiter_tolerates_non_numeric_total_requests(self):
+        limiter = _ApiRateLimiter(total_requests="abc")
+        self.assertEqual(limiter.per_min_limit, 30)
 
 
 class ZhilianApiRateLimiterTests(TestCase):

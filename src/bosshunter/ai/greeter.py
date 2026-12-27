@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from bosshunter.ai.credentials import AIRequestError, call_anthropic_text
@@ -228,7 +229,7 @@ def _has_untrusted_greeting_url(greeting: str, resume_text: str, config: dict) -
 
 
 def _notify(config: dict, message: str, *, error: bool = False) -> None:
-    console.print(f"[{'red' if error else 'yellow'}]{message}[/{'red' if error else 'yellow'}]")
+    console.print(f"[{'red' if error else 'yellow'}]{escape(message)}[/{'red' if error else 'yellow'}]")
     callback = config.get("_workbench_log")
     if callable(callback):
         callback(message)
@@ -390,13 +391,19 @@ def _parse_review_response(response: str | None) -> dict | None:
             continue
         try:
             parsed, _ = decoder.raw_decode(response[index:])
-        except (json.JSONDecodeError, TypeError):
+        except RecursionError:
+            # Deeply nested output cannot be a review object; rescanning
+            # every inner brace would repeat the same recursion failure.
+            return None
+        except (ValueError, TypeError):
+            # ValueError covers JSONDecodeError and Python's integer-string
+            # conversion limit for oversized numbers.
             continue
         if not isinstance(parsed, dict):
             continue
         try:
             avg = float(parsed.get("avg"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if not 1 <= avg <= 10:
             continue

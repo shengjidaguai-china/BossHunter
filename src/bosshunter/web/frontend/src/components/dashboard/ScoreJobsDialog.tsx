@@ -91,18 +91,20 @@ export function ScoreJobsDialog({ open, selectedJobIds, onClose, onStart }: Scor
     const controller = new AbortController()
     const revision = ++runsRequestRevisionRef.current
     runsRequestRef.current = controller
-    const timeout = window.setTimeout(() => controller.abort(), 15000)
+    let timedOut = false
+    const timeout = window.setTimeout(() => { timedOut = true; controller.abort() }, 15000)
     try {
       const res = await fetch('/api/scoring/runs', { cache: 'no-store', signal: controller.signal })
       if (!res.ok) throw new Error('无法刷新评分进度，请检查服务连接。')
-      const data: ScoringRun[] = await res.json()
+      const data: unknown = await res.json()
+      if (!Array.isArray(data)) throw new Error('无法刷新评分进度，请检查服务连接。')
       if (!controller.signal.aborted && runsRequestRef.current === controller && revision === runsRequestRevisionRef.current) {
-        setRuns(data)
+        setRuns(data as ScoringRun[])
         setRunsError('')
       }
     } catch {
-      if (!controller.signal.aborted && runsRequestRef.current === controller && revision === runsRequestRevisionRef.current) {
-        setRunsError('无法刷新评分进度，请检查服务连接。')
+      if ((timedOut || !controller.signal.aborted) && runsRequestRef.current === controller && revision === runsRequestRevisionRef.current) {
+        setRunsError(timedOut ? '刷新评分进度超时，请检查服务连接。' : '无法刷新评分进度，请检查服务连接。')
       }
     } finally {
       window.clearTimeout(timeout)
