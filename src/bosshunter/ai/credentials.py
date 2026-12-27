@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import threading
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -181,7 +182,9 @@ def normalize_ai_error(exc: Exception, response: object | None = None) -> AIRequ
 def _coerce_int(value: object, default: int, minimum: int, maximum: int) -> int:
     try:
         parsed = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # YAML .inf/-.inf parse to float infinity; int() raises OverflowError,
+        # which must fall back to the default like other malformed values.
         parsed = default
     return max(minimum, min(parsed, maximum))
 
@@ -189,7 +192,9 @@ def _coerce_int(value: object, default: int, minimum: int, maximum: int) -> int:
 def _coerce_timeout(value: object, default: float = 60.0) -> float:
     try:
         parsed = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # A huge YAML integer literal (e.g. timeout_seconds: 999...9) parses
+        # to an int too large for float(); fall back like other bad values.
         parsed = default
     return max(5.0, min(parsed, 600.0))
 
@@ -416,22 +421,55 @@ _RESERVED_HEADERS = frozenset({
 })
 
 
+def _endpoint_identity(value: object) -> tuple[str, str, int | None, str] | None:
+    """Canonical identity of an API endpoint for header scoping.
+
+    Scheme/host case, an explicit default port and trailing slashes name
+    the same endpoint, so they must not drop a gateway's required routing
+    header. Anything ambiguous (userinfo, query, fragment, backslashes,
+    embedded whitespace, non-http(s) scheme) has no identity and therefore
+    never matches, keeping headers bound to their intended origin+path.
+    """
+    text = str(value or "").strip()
+    if not text or "\\" in text or any(char.isspace() or ord(char) < 0x20 for char in text):
+        return None
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if (
+        scheme not in {"http", "https"}
+        or not host
+        or parts.username
+        or parts.password
+        or parts.query
+        or parts.fragment
+    ):
+        return None
+    if port == (443 if scheme == "https" else 80):
+        port = None
+    return scheme, host, port, parts.path.rstrip("/")
+
+
 def get_ai_extra_headers(config: dict) -> dict[str, str]:
     """Never carry a gateway's identifiers to another provider or URL."""
     ai = config.get("ai") if isinstance(config, dict) else None
     if not isinstance(ai, dict):
         return {}
     service = get_ai_service(config)
-    endpoint = str(get_ai_base_url(config) or "").strip().rstrip("/")
+    endpoint = _endpoint_identity(get_ai_base_url(config))
     preset = AI_SERVICE_PRESETS[service]
-    if not endpoint or preset["provider"] == "local_cli":
+    if endpoint is None or preset["provider"] == "local_cli":
         return {}
     sources = []
-    if endpoint == str(preset.get("base_url") or "").rstrip("/"):
+    if endpoint == _endpoint_identity(preset.get("base_url")):
         sources.append(preset.get("required_headers"))
     scope = ai.get("extra_headers_for")
     if (isinstance(scope, dict) and scope.get("service") == service
-            and str(scope.get("base_url") or "").strip().rstrip("/") == endpoint):
+            and _endpoint_identity(scope.get("base_url")) == endpoint):
         sources.append(ai.get("extra_headers"))
     headers = {}
     for source in sources:
@@ -499,7 +537,11 @@ def list_ai_models(config: dict) -> list[str]:
     params = {"limit": 1000} if anthropic else {}
     models: set[str] = set()
     cursors: set[str] = set()
-    while True:
+    # Bound pagination: a misbehaving gateway that always returns has_more
+    # with a fresh cursor would otherwise loop (and request) forever. At
+    # limit=1000 per page, 20 pages is far beyond any real model list.
+    max_pages = 20
+    for _page in range(max_pages):
         try:
             result = httpx.get(endpoint, headers=headers, params=params, timeout=15, trust_env=False, follow_redirects=False)
             # Some compatible services expose /v1/models at an unversioned base.
@@ -527,6 +569,7 @@ def list_ai_models(config: dict) -> list[str]:
             raise AIRequestError("invalid_response", "模型列表分页信息无效，可手动填写模型 ID")
         cursors.add(cursor)
         params["after_id"] = cursor
+    raise AIRequestError("invalid_response", "模型列表分页过多，可手动填写模型 ID")
 
 
 def build_anthropic_client_kwargs(config: dict) -> dict:

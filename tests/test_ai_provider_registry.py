@@ -286,6 +286,48 @@ class ProviderRegistryTests(unittest.TestCase):
         for changes in [{"service": "custom"}, {"base_url": "https://other.invalid/v1"}]:
             self.assertEqual(credentials.get_ai_extra_headers({"ai": {**ai, **changes}}), {})
 
+    def test_gateway_headers_survive_equivalent_endpoint_spelling(self):
+        # Scheme/host case, an explicit default port and a trailing slash
+        # name the same endpoint; dropping the preset routing header for
+        # those spellings makes the gateway reject every request with
+        # MissingSessionID even though the URL itself works.
+        for endpoint in (
+            "HTTPS://OPENCODE.AI/zen/go/v1",
+            "https://opencode.ai:443/zen/go/v1/",
+        ):
+            with self.subTest(endpoint=endpoint):
+                config = {"ai": {"service": "opencode_go", "base_url": endpoint}}
+                self.assertEqual(
+                    credentials.get_ai_extra_headers(config),
+                    {"x-opencode-session": "bosshunter"},
+                )
+
+        custom = {
+            "ai": {
+                "service": "custom",
+                "provider": "openai_compatible",
+                "base_url": "https://Gateway.Example:443/v1/",
+                "extra_headers_for": {
+                    "service": "custom",
+                    "base_url": "https://gateway.example/v1",
+                },
+                "extra_headers": {"x-tenant-id": "team"},
+            }
+        }
+        self.assertEqual(credentials.get_ai_extra_headers(custom), {"x-tenant-id": "team"})
+
+    def test_gateway_headers_still_bound_to_the_exact_origin_and_path(self):
+        for endpoint in (
+            "http://opencode.ai/zen/go/v1",
+            "https://opencode.ai:8443/zen/go/v1",
+            "https://opencode.ai/ZEN/GO/V1",
+            "https://opencode.ai@evil.example/zen/go/v1",
+            "https://opencode.ai/zen/go/v1?next=evil",
+        ):
+            with self.subTest(endpoint=endpoint):
+                config = {"ai": {"service": "opencode_go", "base_url": endpoint}}
+                self.assertEqual(credentials.get_ai_extra_headers(config), {})
+
     def test_browser_cannot_export_or_forward_stale_routing_headers(self):
         ai = {"service": "custom", "provider": "openai_compatible", "base_url": "https://one.invalid/v1",
               "extra_headers": {"x-tenant-id": "one"},
