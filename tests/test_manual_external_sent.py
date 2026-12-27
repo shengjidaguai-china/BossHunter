@@ -135,3 +135,42 @@ def test_manual_sent_falls_back_to_platform_code_when_label_missing(monkeypatch)
     assert [(row["action"], row["detail"]) for row in history] == [
         ("manual_sent", "用户在boss完成投递后手动标记"),
     ]
+
+
+def test_manual_sent_stale_snapshot_does_not_downgrade_replied(tmp_path, monkeypatch):
+    import bosshunter.db as db_module
+
+    db = get_db(tmp_path / "stale-manual-sent.db")
+    try:
+        insert_job(db, _job("external", "zhilian"))
+        db.execute("UPDATE jobs SET status = 'replied' WHERE id = 'external'")
+        db.commit()
+
+        # Simulate a concurrent connection moving the job to replied after
+        # this caller's snapshot was read as ready.
+        monkeypatch.setattr(
+            db_module,
+            "_job_rows_by_ids",
+            lambda conn, ids: [
+                {
+                    "id": "external",
+                    "deleted_at": None,
+                    "source_platform": "zhilian",
+                    "status": "ready",
+                }
+            ],
+        )
+        with pytest.raises(JobManualSentConflictError):
+            mark_external_jobs_sent(db, ["external"], confirmed=True)
+
+        status = db.execute(
+            "SELECT status FROM jobs WHERE id = 'external'"
+        ).fetchone()["status"]
+        history = db.execute(
+            "SELECT COUNT(*) FROM history WHERE job_id = 'external' AND action = 'manual_sent'"
+        ).fetchone()[0]
+    finally:
+        db.close()
+
+    assert status == "replied"
+    assert history == 0
