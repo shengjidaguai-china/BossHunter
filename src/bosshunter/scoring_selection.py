@@ -88,7 +88,18 @@ def _query_jobs(conn: sqlite3.Connection, options: dict[str, Any]) -> list[dict[
 			return []
 		where.append("id IN ({})".format(",".join("?" for _ in ids)))
 		params.extend(ids)
-	query = "SELECT * FROM jobs WHERE " + " AND ".join(where) + " ORDER BY score DESC, created_at DESC"
+	# SQLite orders by storage class before value (NULL < numbers < TEXT <
+	# BLOB), so a malformed stored score (TEXT/BLOB, +/-Inf, out of the
+	# legitimate 0-100 range) would outrank every real score and steal the
+	# limited slots. Rank only finite in-range numeric scores; anything else
+	# sorts below a real 0. id breaks score/created_at ties deterministically
+	# (bulk-collected jobs share both) instead of by insertion order.
+	order = (
+		" ORDER BY CASE WHEN typeof(score) IN ('integer', 'real')"
+		" AND score BETWEEN 0 AND 100 THEN score ELSE -1 END DESC,"
+		" created_at DESC, id ASC"
+	)
+	query = "SELECT * FROM jobs WHERE " + " AND ".join(where) + order
 	rows = [dict(row) for row in conn.execute(query, params).fetchall()]
 	if scope == "failed":
 		rows = [job for job in rows if _is_retryable_failure(job)]
