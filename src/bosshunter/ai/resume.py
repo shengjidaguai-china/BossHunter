@@ -148,6 +148,16 @@ BACKGROUND_SECTION_ALIASES = {
     "教育经历": ("教育", "学历", "学习经历"),
 }
 
+# _resume_display_markdown already treats 个人概述/专业技能 as the same
+# sections as 个人优势/相关技能 when rendering, so the quality check must
+# accept those headings too instead of reporting the section as missing and
+# burning the one correction retry on a rename.
+REQUIRED_SECTION_ALIASES = {
+    **BACKGROUND_SECTION_ALIASES,
+    "个人优势": ("个人优势", "个人概述", "职业概述"),
+    "相关技能": ("相关技能", "专业技能"),
+}
+
 ROLE_KEYWORD_GROUPS = [
     {
         "name": "媒体/PR/传播",
@@ -532,7 +542,7 @@ def _find_resume_quality_issues(
         issues.append(f"简历内容过长，默认应控制在 {max_pages} 页以内")
 
     for section in _required_sections_from_base(base_resume):
-        aliases = BACKGROUND_SECTION_ALIASES.get(section.removeprefix("## "), ())
+        aliases = REQUIRED_SECTION_ALIASES.get(section.removeprefix("## "), ())
         if aliases and any(any(alias in title for alias in aliases) for title, _ in _resume_sections(markdown_text)):
             continue
         if section not in markdown_text:
@@ -556,7 +566,18 @@ def _find_resume_quality_issues(
 
 
 def _required_sections_from_base(base_resume: str) -> list[str]:
-    return [section for section in REQUIRED_RESUME_SECTIONS if section in base_resume]
+    base_titles = [title for title, _ in _resume_sections(base_resume)]
+    required = []
+    for section in REQUIRED_RESUME_SECTIONS:
+        if section in base_resume:
+            required.append(section)
+            continue
+        # A master resume that calls the section 个人概述/专业技能 still has
+        # that section; dropping it must be reported just the same.
+        aliases = REQUIRED_SECTION_ALIASES.get(section.removeprefix("## "), ())
+        if any(any(alias in title for alias in aliases) for title in base_titles):
+            required.append(section)
+    return required
 
 
 def _last_content_line(markdown_text: str) -> str:
@@ -608,9 +629,11 @@ def _resume_max_chars_from_config(config: dict, max_pages: int) -> int:
 
 
 def _positive_int(value: object, default: int) -> int:
+    if isinstance(value, bool):
+        return default
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return number if number > 0 else default
 
@@ -642,7 +665,7 @@ def _call_claude(prompt: str, config: dict) -> str | None:
     _last_resume_api_error = ""
     try:
         ai_cfg = config.get("ai", {}) if isinstance(config, dict) else {}
-        max_tokens = int(ai_cfg.get("resume_max_tokens") or 8000)
+        max_tokens = _positive_int(ai_cfg.get("resume_max_tokens"), 8000)
         return run_cancellable(
             lambda: call_anthropic_text(prompt, config, max_tokens),
             config,
@@ -715,10 +738,18 @@ def _resume_html(markdown_text: str, *, image_mode: bool = False) -> str:
         f'<main data-resume-sheet>{html_body}<span data-resume-end aria-hidden="true"></span></main>'
         if image_mode else html_body
     )
+    # This HTML is opened as file:// in the user's logged-in Chrome for
+    # PDF/PNG rendering. The CSP blocks every subresource load except
+    # data: images, so a Markdown image pointing at a tracker or an
+    # intranet address is never fetched. The template needs no network:
+    # styles are the inline <style> below ('unsafe-inline') and fonts are
+    # local system families, so rendering is unchanged. CDP evaluation
+    # used for pagination is not page script and is unaffected.
     return f"""<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 <style>
     {page_rule}
     * {{ box-sizing: border-box; }}
