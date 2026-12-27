@@ -113,3 +113,58 @@ class TestPageProgressLifecycle:
         assert get_page_progress(db_conn, "liepin", "北京", "python", within_hours=24) == 3
         assert get_page_progress(db_conn, "liepin", "上海", "java", within_hours=24) == 7
         assert get_page_progress(db_conn, "liepin", "北京", "java", within_hours=24) == 0
+
+class TestMalformedOrOffsetFinishedAt:
+    """finished_at 不是规范 UTC 文本时，TTL 必须按真实时刻判断。
+
+    旧实现直接拿 finished_at 与 datetime('now', ...) 做字符串比较：
+    畸形文本（如 'not-a-timestamp'）和未来时间戳在字典序上都大于
+    截止点，于是断点永远不过期、整词被永久跳过；带时区偏移的
+    时间戳则按墙钟时间误判新鲜/过期。
+    """
+
+    def test_malformed_finished_at_expires(self, db_conn: sqlite3.Connection) -> None:
+        mark_combo_collected(db_conn, "liepin", "北京", "python")
+        upsert_page_progress(db_conn, "liepin", "北京", "python", 3)
+        db_conn.execute("UPDATE collect_progress SET finished_at = 'not-a-timestamp'")
+        db_conn.execute("UPDATE collect_progress_page SET finished_at = 'not-a-timestamp'")
+        db_conn.commit()
+        assert ("北京", "python") not in get_collected_combos(db_conn, "liepin", within_hours=24)
+        assert get_page_progress(db_conn, "liepin", "北京", "python", within_hours=24) == 0
+
+    def test_future_finished_at_expires(self, db_conn: sqlite3.Connection) -> None:
+        mark_combo_collected(db_conn, "liepin", "北京", "python")
+        upsert_page_progress(db_conn, "liepin", "北京", "python", 3)
+        db_conn.execute("UPDATE collect_progress SET finished_at = datetime('now', '+48 hours')")
+        db_conn.execute("UPDATE collect_progress_page SET finished_at = datetime('now', '+48 hours')")
+        db_conn.commit()
+        assert ("北京", "python") not in get_collected_combos(db_conn, "liepin", within_hours=24)
+        assert get_page_progress(db_conn, "liepin", "北京", "python", within_hours=24) == 0
+
+    def test_offset_timestamp_expired_by_real_instant(self, db_conn: sqlite3.Connection) -> None:
+        # 墙钟是 17 小时前、带 +08:00，真实时刻是 25 小时前，已超 24h TTL。
+        mark_combo_collected(db_conn, "liepin", "北京", "python")
+        upsert_page_progress(db_conn, "liepin", "北京", "python", 3)
+        db_conn.execute(
+            "UPDATE collect_progress SET finished_at = datetime('now', '-17 hours') || '+08:00'"
+        )
+        db_conn.execute(
+            "UPDATE collect_progress_page SET finished_at = datetime('now', '-17 hours') || '+08:00'"
+        )
+        db_conn.commit()
+        assert ("北京", "python") not in get_collected_combos(db_conn, "liepin", within_hours=24)
+        assert get_page_progress(db_conn, "liepin", "北京", "python", within_hours=24) == 0
+
+    def test_offset_timestamp_fresh_by_real_instant(self, db_conn: sqlite3.Connection) -> None:
+        # 墙钟是 6 小时前、带 -05:00，真实时刻是 1 小时前，仍在 2h TTL 内。
+        mark_combo_collected(db_conn, "liepin", "北京", "python")
+        upsert_page_progress(db_conn, "liepin", "北京", "python", 3)
+        db_conn.execute(
+            "UPDATE collect_progress SET finished_at = datetime('now', '-6 hours') || '-05:00'"
+        )
+        db_conn.execute(
+            "UPDATE collect_progress_page SET finished_at = datetime('now', '-6 hours') || '-05:00'"
+        )
+        db_conn.commit()
+        assert ("北京", "python") in get_collected_combos(db_conn, "liepin", within_hours=2)
+        assert get_page_progress(db_conn, "liepin", "北京", "python", within_hours=2) == 3
