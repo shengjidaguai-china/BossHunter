@@ -328,6 +328,19 @@ def test_detail_education_ignores_negated_degrees(jd, expected):
     ("上海", "广东省深圳市南山区", "广东省深圳市南山区"),
     # A city name inside a street/building name is not the job's city.
     ("深圳", "广州市深圳大厦", "广州市深圳大厦"),
+    # A leading street named after another city (南京东路/北京路/广州大道
+    # exist in many cities) must not pass the location filter for that city;
+    # the explicit 市-suffixed city later in the address is the real one.
+    ("南京", "南京东路，上海市黄浦区", "南京东路，上海市黄浦区"),
+    ("全国", "南京东路，上海市黄浦区", "上海"),
+    ("北京", "北京路，广州市越秀区", "北京路，广州市越秀区"),
+    ("全国", "北京西路，广州市越秀区", "广州"),
+    ("广州", "广州大道南，深圳市福田区", "广州大道南，深圳市福田区"),
+    # Legitimate bare prefixes still match: district names starting with a
+    # direction character, and a 市-suffixed city before a foreign street.
+    ("北京", "北京东城区", "北京"),
+    ("杭州", "杭州西湖区", "杭州"),
+    ("南京", "南京市北京东路", "南京"),
 ])
 def test_parse_detail_province_prefixed_address_city(city, address, expected):
     page = {
