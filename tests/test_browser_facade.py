@@ -161,5 +161,26 @@ class BrowserFacadeTests(unittest.TestCase):
         self.assertTrue(browser.print_pdf("target-1", "out.pdf"))
 
 
+    @patch("bosshunter.browser.RuntimeClient")
+    @patch("bosshunter.browser.ensure_runtime", side_effect=OSError("spawn failed"))
+    def test_runtime_spawn_failure_degrades_like_unavailable_runtime(self, _ensure, client_cls):
+        import bosshunter.browser as browser
+
+        self.assertIsNone(browser.check_chrome_connection())
+        self.assertIsNone(browser.new_tab("https://example.com"))
+        self.assertFalse(browser.click("target-1", "button"))
+        self.assertEqual(browser.get_page_targets(), [])
+        client_cls.assert_not_called()
+
+    @patch("bosshunter.browser.ownership.browser_execution")
+    def test_browser_busy_still_propagates(self, execution):
+        import bosshunter.browser as browser
+        from bosshunter.browser.ownership import BrowserBusyError
+
+        execution.side_effect = BrowserBusyError("busy")
+        with self.assertRaises(BrowserBusyError):
+            browser.check_chrome_connection()
+
+
 if __name__ == "__main__":
     unittest.main()

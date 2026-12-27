@@ -28,7 +28,17 @@ def _client() -> RuntimeClient:
 def _ready() -> bool:
     from bosshunter.browser.ownership import browser_execution
     with browser_execution():
-        return ensure_runtime()
+        try:
+            return ensure_runtime()
+        except OSError:
+            # Spawning the Node.js runtime can fail after the availability
+            # check passed (executable removed, script missing from a broken
+            # install, resource limits). Facade callers expect the same
+            # degrade-to-None/False contract as an unavailable runtime;
+            # diagnostics calls ensure_runtime directly and still reports
+            # the specific startup failure. BrowserBusyError is not an
+            # OSError and keeps propagating.
+            return False
 
 
 def check_chrome_connection() -> dict | None:
