@@ -876,7 +876,14 @@ def _render_pdf(markdown_text: str, output_path: Path) -> bool:
     If Chrome is unavailable, keep the UTF-8 Markdown instead of producing a
     PDF with missing CJK glyphs through a font-less fallback renderer.
     """
-    full_html = _resume_html(markdown_text)
+    try:
+        full_html = _resume_html(markdown_text)
+    except Exception:
+        # Malformed model Markdown (e.g. thousands of nested blockquote
+        # markers) makes markdown2 recurse until RecursionError. Degrade
+        # like any other render failure so callers keep the Markdown
+        # instead of crashing generation.
+        return False
 
     # Strategy 1: Use Chrome CDP to print PDF (preferred, no extra deps)
     if _render_pdf_via_cdp(full_html, output_path):
@@ -897,7 +904,13 @@ def _png_dimensions(path: Path) -> tuple[int, int] | None:
 
 def _render_png(markdown_text: str, output_path: Path) -> bool:
     """Render an A4 PNG from the same editable Markdown source."""
-    return _render_png_via_cdp(_resume_html(markdown_text, image_mode=True), output_path)
+    try:
+        html_content = _resume_html(markdown_text, image_mode=True)
+    except Exception:
+        # See _render_pdf: deeply nested model Markdown must degrade to a
+        # render failure, not escape as RecursionError.
+        return False
+    return _render_png_via_cdp(html_content, output_path)
 
 
 def _render_png_via_cdp(html_content: str, output_path: Path) -> bool:
