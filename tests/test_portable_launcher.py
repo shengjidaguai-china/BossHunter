@@ -124,6 +124,62 @@ class ProbeHealthTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_oversized_health_body_is_unhealthy(self):
+        body = json.dumps({"status": "ok", "instance": "abc", "pad": "x" * (128 * 1024)}).encode()
+        server, port = _serve_once(200, body)
+        try:
+            self.assertEqual(probe_health(port, timeout=2), ("unhealthy", None))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_redirect_to_healthy_service_is_unhealthy_and_not_followed(self):
+        # A foreign service on the workbench port must not be able to make
+        # the identity probe report "healthy" by redirecting it to some
+        # other service (another install, an internal endpoint, or a
+        # remote URL echoing the expected instance id).
+        target_hits = []
+
+        class TargetHandler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                target_hits.append(self.path)
+                body = json.dumps({"status": "ok", "instance": "abc"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        target = HTTPServer(("127.0.0.1", 0), TargetHandler)
+        threading.Thread(target=target.serve_forever, daemon=True).start()
+        target_port = target.server_address[1]
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{target_port}/api/health")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        redirector = HTTPServer(("127.0.0.1", 0), RedirectHandler)
+        threading.Thread(target=redirector.serve_forever, daemon=True).start()
+        try:
+            state, payload = probe_health(redirector.server_address[1], timeout=2)
+        finally:
+            redirector.shutdown()
+            redirector.server_close()
+            target.shutdown()
+            target.server_close()
+        self.assertEqual(state, "unhealthy")
+        self.assertIsNone(payload)
+        self.assertEqual(target_hits, [])
+
     def test_closed_port_is_unreachable(self):
         self.assertEqual(probe_health(_free_port(), timeout=1), ("unreachable", None))
 
@@ -246,6 +302,26 @@ class LauncherCliTests(unittest.TestCase):
         with contextlib.redirect_stderr(stderr):
             self.assertEqual(main(["--dist-root", tempfile.gettempdir(), "--port", "0"]), 2)
         self.assertIn("Invalid port", stderr.getvalue())
+
+    def test_cli_rejects_non_positive_or_non_finite_timeout(self):
+        for timeout in ("0", "-1", "nan", "inf", "-inf"):
+            with self.subTest(timeout=timeout):
+                stderr = io.StringIO()
+                with patch("bosshunter.portable_launcher.ensure_workbench") as ensure, \
+                     contextlib.redirect_stderr(stderr):
+                    code = main(["--dist-root", tempfile.gettempdir(), f"--timeout={timeout}"])
+                self.assertEqual(code, 2)
+                self.assertIn("Invalid timeout", stderr.getvalue())
+                ensure.assert_not_called()
+
+    def test_cli_accepts_positive_timeout(self):
+        with patch(
+            "bosshunter.portable_launcher.ensure_workbench",
+            return_value=EnsureResult(True, False, "ok"),
+        ) as ensure, contextlib.redirect_stdout(io.StringIO()):
+            code = main(["--dist-root", tempfile.gettempdir(), "--timeout", "0.5"])
+        self.assertEqual(code, 0)
+        self.assertEqual(ensure.call_args.kwargs["timeout"], 0.5)
 
 
 if __name__ == "__main__":

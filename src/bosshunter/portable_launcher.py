@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -26,6 +27,7 @@ DEFAULT_PORT = 8686
 DEFAULT_TIMEOUT = 15.0
 HEALTH_PATH = "/api/health"
 LOG_TAIL_LINES = 20
+MAX_HEALTH_RESPONSE_BYTES = 64 * 1024
 
 
 @dataclass
@@ -42,6 +44,13 @@ def instance_id(base_dir: Path | str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects: the identity probe must answer for the port itself."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001, ANN202
+        return None
+
+
 def probe_health(port: int, timeout: float = 2.0) -> tuple[str, dict | None]:
     """Probe the workbench health endpoint.
 
@@ -51,9 +60,21 @@ def probe_health(port: int, timeout: float = 2.0) -> tuple[str, dict | None]:
     - ``unreachable``: no HTTP answer (connection refused, timeout, reset).
     """
     url = f"http://127.0.0.1:{port}{HEALTH_PATH}"
+    # Talk to the local port directly: never follow a redirect to some
+    # other service (which could echo a healthy payload for a port that
+    # is not this workbench), and never route the probe through an
+    # environment proxy.
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _NoRedirectHandler(),
+    )
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
-            raw = response.read()
+        with opener.open(url, timeout=timeout) as response:
+            # The health payload is a few dozen bytes; never let whatever
+            # owns the port make the launcher buffer an unbounded body.
+            raw = response.read(MAX_HEALTH_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_HEALTH_RESPONSE_BYTES:
+                return "unhealthy", None
     except urllib.error.HTTPError:
         return "unhealthy", None
     except (urllib.error.URLError, OSError, TimeoutError):
@@ -91,7 +112,25 @@ def _spawn_workbench(dist_root: Path, python_exe: Path, port: int, log_path: Pat
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     else:
         kwargs["start_new_session"] = True
-    with log_path.open("wb") as log_file:
+    # The default log (reply previews included) is owner-only on POSIX.
+    # A user-chosen --log path elsewhere keeps the user's permissions,
+    # and a symlinked default log is never chmodded through the link.
+    private_log = (
+        os.name != "nt"
+        and not log_path.is_symlink()
+        and log_path.resolve() == (Path(dist_root).resolve() / "workbench.log")
+    )
+    if private_log:
+        try:
+            os.chmod(log_path, 0o600)
+        except OSError:
+            pass
+        log_file = os.fdopen(
+            os.open(log_path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600), "wb"
+        )
+    else:
+        log_file = log_path.open("wb")
+    with log_file:
         return subprocess.Popen(
             command,
             cwd=str(dist_root),
@@ -193,6 +232,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         print(f"Invalid port: {args.port}", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        print(f"Invalid timeout: {args.timeout}", file=sys.stderr)
         return 2
     dist_root = Path(args.dist_root).resolve()
     log_path = Path(args.log_path).resolve() if args.log_path else dist_root / "workbench.log"
