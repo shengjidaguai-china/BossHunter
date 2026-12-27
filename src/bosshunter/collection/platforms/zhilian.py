@@ -1602,7 +1602,11 @@ class ZhilianCollector:
 
     @staticmethod
     def _candidate_from_detail(detail: dict[str, Any], base: JobCandidate) -> JobCandidate:
-        source_job_id = str(detail.get("source_job_id") or base.source_job_id)
+        # Strip like every other detail field: a padded attribute value
+        # would mint a second identity for the same job, and a
+        # whitespace-only value must fall back to the list candidate's id
+        # instead of collapsing distinct jobs onto one blank key.
+        source_job_id = str(detail.get("source_job_id") or "").strip() or base.source_job_id
         detail_url = _detail_url(str(detail.get("url") or ""), source_job_id) or base.url
         return JobCandidate(
             platform="zhilian", source_job_id=source_job_id,
