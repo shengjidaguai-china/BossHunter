@@ -249,6 +249,21 @@ class SalaryParseEdgeCaseTests(unittest.TestCase):
         self.assertEqual(parse_monthly_salary_k("1.5–2.5万"), (15.0, 25.0))
         self.assertEqual(parse_monthly_salary_k("8000–15000元"), (8.0, 15.0))
 
+    def test_dao_range_separator(self):
+        # 「到」与已支持的「至」同为中文区间写法，不能只解析出一个端点：
+        # 丢下限会误判远超上限，丢上限会误判低于硬性要求。
+        self.assertEqual(parse_monthly_salary_k("15到25K"), (15.0, 25.0))
+        self.assertEqual(parse_monthly_salary_k("15K到25K"), (15.0, 25.0))
+        self.assertEqual(parse_monthly_salary_k("1.5万到2万"), (15.0, 20.0))
+        self.assertEqual(parse_monthly_salary_k("8000到12000元"), (8.0, 12.0))
+        self.assertEqual(parse_monthly_salary_k("8千到1.2万"), (8.0, 12.0))
+        self.assertEqual(parse_monthly_salary_k("24万到36万/年"), (20.0, 30.0))
+        # 「到手」不是区间分隔，单值语义不变；日薪仍不可解析为月薪。
+        self.assertEqual(parse_monthly_salary_k("到手15K"), (15.0, 15.0))
+        self.assertEqual(parse_monthly_salary_k("15K到手"), (15.0, 15.0))
+        self.assertIsNone(parse_monthly_salary_k("300到400元/天"))
+        self.assertIsNone(parse_monthly_salary_k("15到25"))
+
     def test_thousands_separator_salary_formats(self):
         self.assertEqual(parse_monthly_salary_k("8,000-15,000元/月"), (8.0, 15.0))
         self.assertEqual(parse_monthly_salary_k("8，000-15，000元"), (8.0, 15.0))
