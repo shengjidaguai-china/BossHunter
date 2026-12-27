@@ -1301,6 +1301,21 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
         for job in unsupported_jobs:
             console.print(f"[yellow]跳过岗位：{escape(str(job.get('company', '')))}｜{escape(str(job.get('title', '')))}（来源平台未提供发送适配器）[/yellow]")
         jobs = [job for job in jobs if job not in unsupported_jobs]
+    # Generation deliberately keeps over-300 drafts intact for the user to
+    # trim (only a style issue is recorded), and every manual entry point
+    # enforces the 300-character cap -- but nothing stopped such a draft,
+    # saved as selection='generated', from being submitted over the limit
+    # (or silently truncated by the platform input). Block it here, before
+    # quota scheduling, leaving status and draft untouched for editing.
+    overlong_jobs = [
+        job for job in jobs
+        if len(str(job.get("greeting") or "").strip()) > 300
+    ]
+    send_report["overlong_greeting_ids"] = [str(job["id"]) for job in overlong_jobs]
+    for job in overlong_jobs:
+        console.print(f"[yellow]跳过岗位：{escape(str(job.get('company', '')))}｜{escape(str(job.get('title', '')))}（招呼语超过300字，请精简后再发送）[/yellow]")
+    if overlong_jobs:
+        jobs = [job for job in jobs if job not in overlong_jobs]
     send_report["eligible_count"] = len(jobs)
     send_report["deferred_count"] = len(workbench_job_ids) if workbench_job_ids else len(jobs)
 
