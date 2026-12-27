@@ -176,6 +176,37 @@ class JobSelectionTests(unittest.TestCase):
         self.assertIn("companyMatches && actualMessage.includes(expectedGreeting)", expression)
         close_tab.assert_called_once_with("chat-target")
 
+    def test_chat_list_verification_reserves_platform_access_before_opening(self):
+        from bosshunter.platform_safety import PlatformAccessGuard, PlatformSafetyStop
+
+        guard = PlatformAccessGuard.__new__(PlatformAccessGuard)
+        order = []
+        guard.reserve = lambda action: order.append(("reserve", action))
+        with patch(
+            "bosshunter.executor.sender.new_tab",
+            side_effect=lambda *a, **k: order.append(("new_tab",)) or "chat-target",
+        ), patch("bosshunter.executor.sender.wait_for_load"), \
+             patch(
+                 "bosshunter.executor.sender.evaluate",
+                 return_value='{"success": true, "matched": true}',
+             ), patch("bosshunter.executor.sender.close_tab"):
+            verified = _verify_greeting_in_chat_list(
+                {"company": "Example"}, "完整招呼语内容", None, access_guard=guard,
+            )
+        self.assertTrue(verified)
+        self.assertEqual(order, [("reserve", "chat_list_page"), ("new_tab",)])
+
+        def reject(action):
+            raise PlatformSafetyStop("daily_platform_page_limit")
+
+        guard.reserve = reject
+        with patch("bosshunter.executor.sender.new_tab") as new_tab:
+            verified = _verify_greeting_in_chat_list(
+                {"company": "Example"}, "完整招呼语内容", None, access_guard=guard,
+            )
+        self.assertFalse(verified)
+        new_tab.assert_not_called()
+
     def test_startchat_popup_reuses_chat_redirect_without_foreground_input(self):
         click_result = {"redirectUrl": "/web/geek/chat?jobId=first-contact"}
         with patch(
