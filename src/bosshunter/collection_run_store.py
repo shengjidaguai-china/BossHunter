@@ -90,9 +90,15 @@ def update_collection_run(
     conn = get_db(db_path)
     try:
         if collected_job_ids is not None:
+            # Take the write lock before reading the ids to merge: a plain
+            # SELECT holds no lock, so two concurrent updates could each
+            # merge from the same stale list and the later UPDATE would
+            # silently drop the earlier one's ids.
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT collected_job_ids_json FROM collection_runs WHERE id = ?", (run_id,)).fetchone()
             if row:
-                existing = _decode(row[0], [])
+                decoded = _decode(row[0], [])
+                existing = decoded if isinstance(decoded, list) else []
                 index = assignments.index("collected_job_ids_json = ?") - 1
                 values[index] = _serialize(list(dict.fromkeys([*existing, *collected_job_ids])))
         conn.execute(
@@ -201,10 +207,16 @@ def save_city_state(conn: sqlite3.Connection, run_id: str, city: str, state: dic
 
 
 def append_run_job(conn: sqlite3.Connection, run_id: str, job_id: str) -> None:
+    if not conn.in_transaction:
+        # Same read-merge-write race as update_collection_run; when the
+        # caller already holds a write transaction the lock is already ours.
+        conn.execute("BEGIN IMMEDIATE")
     row = conn.execute("SELECT collected_job_ids_json FROM collection_runs WHERE id = ?", (run_id,)).fetchone()
     if not row:
         raise RuntimeError("Collection run disappeared")
-    ids = list(dict.fromkeys([*_decode(row[0], []), job_id]))
+    decoded = _decode(row[0], [])
+    existing = decoded if isinstance(decoded, list) else []
+    ids = list(dict.fromkeys([*existing, job_id]))
     conn.execute("UPDATE collection_runs SET collected_job_ids_json = ? WHERE id = ?", (_serialize(ids), run_id))
 
 

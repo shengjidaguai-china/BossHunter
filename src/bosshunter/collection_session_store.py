@@ -107,4 +107,4 @@ def list_sessions(db_path: Path, *, active_only: bool = False) -> list[dict]:
         rows = conn.execute("SELECT id FROM collection_sessions " + ("WHERE status = 'running' " if active_only else "") + "ORDER BY created_at DESC LIMIT 100").fetchall()
     finally:
         conn.close()
-    return [get_session(db_path, row[0]) for row in rows]
+    return [item for row in rows if (item := get_session(db_path, row[0])) is not None]

@@ -81,6 +81,24 @@ def test_selected_jobs_do_not_rescore_existing_results_without_explicit_force(tm
 	assert {job["id"] for job in forced} == {"pending", "scored"}
 
 
+def test_scoring_selection_rejects_job_ids_outside_selected_scope(tmp_path):
+	for scope in ("pending", "failed", "all_scored"):
+		with pytest.raises(ValueError, match="scope=selected"):
+			validate_options(scope=scope, job_ids=["job-one"], force_rescore=True)
+	# Empty/absent ids stay valid for every scope, and selected keeps working.
+	assert validate_options(scope="pending", job_ids=[])["job_ids"] == []
+	assert validate_options(scope="selected", job_ids=["job-one"])["job_ids"] == ["job-one"]
+	db = get_db(tmp_path / "scope.db")
+	try:
+		insert_job(db, _job("only"))
+		with pytest.raises(ValueError, match="scope=selected"):
+			select_scoring_jobs(db, scope="pending", job_ids=["only"])
+		with pytest.raises(ValueError, match="scope=selected"):
+			preview_scoring(db, scope="pending", job_ids=["only"])
+	finally:
+		db.close()
+
+
 def test_scoring_selection_rejects_non_array_job_ids():
 	with pytest.raises(ValueError, match="岗位 ID 必须是数组"):
 		validate_options(scope="selected", job_ids="job-one")
@@ -262,3 +280,28 @@ def test_paused_run_still_protects_permanent_deletion(tmp_path):
         assert db.execute("SELECT COUNT(*) FROM jobs WHERE id='keep'").fetchone()[0] == 1
     finally:
         db.close()
+
+
+def test_stopping_run_protects_finished_at_and_diagnostics_from_late_updates(tmp_path):
+    path = tmp_path / "stopping-protect.db"
+    get_db(path).close()
+    create_scoring_run(path, run_id="sp", options={}, job_ids=["one"])
+    update_scoring_run(path, "sp", status="running")
+    update_scoring_run(path, "sp", status="stopping", pause_reason="用户结束", error="keep-me")
+
+    update_scoring_run(path, "sp", status="completed", remaining_job_ids=[])
+    after_completed = get_scoring_run(path, "sp")
+    assert after_completed["status"] == "stopping"
+    assert after_completed["finished_at"] is None
+
+    update_scoring_run(path, "sp", status="paused", pause_reason="late failure", error="overwrite")
+    after_paused = get_scoring_run(path, "sp")
+    assert after_paused["status"] == "stopping"
+    assert after_paused["pause_reason"] == "用户结束"
+    assert after_paused["error"] == "keep-me"
+
+    update_scoring_run(path, "sp", status="running")
+    after_running = get_scoring_run(path, "sp")
+    assert after_running["status"] == "stopping"
+    assert after_running["pause_reason"] == "用户结束"
+    assert after_running["error"] == "keep-me"
