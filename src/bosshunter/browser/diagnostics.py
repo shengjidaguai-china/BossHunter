@@ -119,21 +119,37 @@ def run_browser_diagnostics(config: dict[str, Any] | None = None) -> dict[str, A
 
 def _browser_identity(health: dict[str, Any] | None) -> tuple[str | None, str | None]:
     """Return browser identity, including fallback support for older runtimes."""
-    health = health or {}
-    product = health.get("browserProduct")
-    name = health.get("browserName")
+    health = health if isinstance(health, dict) else {}
+    raw_product = health.get("browserProduct")
+    raw_name = health.get("browserName")
+    product = raw_product.strip() if isinstance(raw_product, str) and raw_product.strip() else None
+    name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
     if product or name:
         return product, name
 
-    port = health.get("chromePort")
-    if not port:
+    raw_port = health.get("chromePort")
+    if isinstance(raw_port, bool):
+        return None, None
+    if isinstance(raw_port, int):
+        port = raw_port
+    elif isinstance(raw_port, float) and raw_port.is_integer():
+        port = int(raw_port)
+    elif isinstance(raw_port, str):
+        try:
+            port = int(raw_port.strip(), 10)
+        except ValueError:
+            return None, None
+    else:
+        return None, None
+    if not 1 <= port <= 65535:
         return None, None
     try:
-        result = httpx.get(f"http://127.0.0.1:{int(port)}/json/version", timeout=2, trust_env=False)
+        result = httpx.get(f"http://127.0.0.1:{port}/json/version", timeout=2, trust_env=False)
         result.raise_for_status()
-        product = result.json().get("Browser")
+        payload = result.json()
     except (httpx.HTTPError, TypeError, ValueError):
         return None, None
+    product = payload.get("Browser") if isinstance(payload, dict) else None
 
     if isinstance(product, str) and product.startswith("Edg/"):
         return product, "Microsoft Edge"
