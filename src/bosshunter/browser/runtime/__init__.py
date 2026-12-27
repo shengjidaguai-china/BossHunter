@@ -36,13 +36,67 @@ def set_browser_config(config: dict[str, Any] | None) -> None:
     _browser_config = get_browser_config(config)
 
 
+def _valid_port(value: Any) -> int | None:
+    """Return ``value`` as a TCP port, or None when it cannot be one."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, int) and 1 <= value <= 65535:
+        return value
+    return None
+
+
+def _normalize_browser_config(merged: dict[str, Any], defaults: dict[str, Any]) -> None:
+    """Replace hand-edited host/port values that cannot work with defaults.
+
+    Without this, a quoted or mistyped ``proxy_port`` crashed every browser
+    call in ``ensure_runtime`` (``int("abc")``), ``chrome_ports: "9222"`` was
+    forwarded to the runtime as ``9,2,2,2``, ``chrome_ports: null`` raised
+    ``TypeError`` while building the child environment, and a ``proxy_host``
+    containing ``/``/``?``/``@`` produced a runtime URL pointing somewhere
+    other than the configured local service.
+    """
+    port = _valid_port(merged.get("proxy_port"))
+    merged["proxy_port"] = port if port is not None else defaults["proxy_port"]
+
+    chrome_ports = merged.get("chrome_ports")
+    if isinstance(chrome_ports, (list, tuple)):
+        normalized: list[int] = []
+        for entry in chrome_ports:
+            valid = _valid_port(entry)
+            if valid is not None and valid not in normalized:
+                normalized.append(valid)
+        # An explicit empty list disables the common-port probe; a list of
+        # only invalid entries is a typo, so fall back to the defaults.
+        merged["chrome_ports"] = normalized if normalized or not chrome_ports else list(defaults["chrome_ports"])
+    else:
+        single = _valid_port(chrome_ports)
+        merged["chrome_ports"] = [single] if single is not None else list(defaults["chrome_ports"])
+
+    host = merged.get("proxy_host")
+    if isinstance(host, str):
+        host = host.strip()
+    if not isinstance(host, str) or not (
+        re.fullmatch(r"[A-Za-z0-9._-]+", host)
+        or re.fullmatch(r"\[[0-9A-Fa-f:.]+\]", host)
+        or re.fullmatch(r"[0-9A-Fa-f]*:[0-9A-Fa-f:.]+", host)
+    ):
+        host = defaults["proxy_host"]
+    merged["proxy_host"] = host
+
+
 def get_browser_config(config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return browser config merged with defaults."""
-    merged = _default_browser_config()
+    defaults = _default_browser_config()
+    merged = dict(defaults)
     source = config if config is not None else (_browser_config or {})
     browser = source.get("browser", source) if isinstance(source, dict) else {}
     if isinstance(browser, dict):
         merged.update(browser)
+    _normalize_browser_config(merged, defaults)
     return merged
 
 
@@ -50,6 +104,8 @@ def get_runtime_url(config: dict[str, Any] | None = None) -> str:
     """Return configured local runtime URL."""
     browser = get_browser_config(config)
     host = browser.get("proxy_host", "127.0.0.1")
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
     port = browser.get("proxy_port", 3456)
     return f"http://{host}:{port}"
 

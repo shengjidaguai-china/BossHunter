@@ -46,6 +46,60 @@ class BrowserRuntimeManagerTests(unittest.TestCase):
 
         self.assertEqual(url, "http://localhost:4567")
 
+    def test_malformed_proxy_port_falls_back_to_default(self):
+        from bosshunter.browser.runtime import get_browser_config, get_runtime_url
+
+        for bad in ("abc", 0, -1, 99999, True, None, 3.5):
+            config = get_browser_config({"browser": {"proxy_port": bad}})
+            self.assertEqual(config["proxy_port"], 3456, bad)
+        # A quoted port in YAML is a common hand-edit; keep the intent.
+        self.assertEqual(get_runtime_url({"browser": {"proxy_port": "4567"}}), "http://127.0.0.1:4567")
+
+    def test_malformed_proxy_host_falls_back_to_loopback(self):
+        from bosshunter.browser.runtime import get_runtime_url
+
+        for bad in ("evil.example.com/x?y=", "127.0.0.1@evil.example.com", "local host", "", None, 123):
+            url = get_runtime_url({"browser": {"proxy_host": bad, "proxy_port": 3456}})
+            self.assertEqual(url, "http://127.0.0.1:3456", bad)
+        self.assertEqual(
+            get_runtime_url({"browser": {"proxy_host": "::1", "proxy_port": 3456}}),
+            "http://[::1]:3456",
+        )
+
+    def test_malformed_chrome_ports_are_normalized(self):
+        from bosshunter.browser.runtime import _runtime_env, get_browser_config
+
+        cases = [
+            (None, [9222, 9229, 9333]),
+            ("9222", [9222]),
+            (9222, [9222]),
+            (["9222", 9229, "bad", 0, 99999, 9222], [9222, 9229]),
+            (["bad"], [9222, 9229, 9333]),
+            ([], []),
+        ]
+        for value, expected in cases:
+            config = get_browser_config({"browser": {"chrome_ports": value}})
+            self.assertEqual(config["chrome_ports"], expected, value)
+        env = _runtime_env({"browser": {"chrome_ports": "9222"}})
+        self.assertEqual(env["BOSSHUNTER_CHROME_PORTS"], "9222")
+
+    @patch("bosshunter.browser.runtime.start_runtime")
+    @patch("bosshunter.browser.runtime._is_port_available", return_value=True)
+    @patch("bosshunter.browser.runtime.runtime_health", return_value=None)
+    @patch(
+        "bosshunter.browser.runtime.check_node_available",
+        return_value={"available": True, "executable": "node"},
+    )
+    @patch("bosshunter.browser.runtime.runtime_targets", side_effect=[None, []])
+    def test_ensure_runtime_does_not_crash_on_malformed_port(self, _targets, _node, _health, _port, start):
+        from bosshunter.browser.runtime import ensure_runtime, set_browser_config
+
+        try:
+            self.assertTrue(ensure_runtime({"browser": {"proxy_port": "abc"}}, wait_seconds=0))
+        finally:
+            set_browser_config(None)
+        self.assertEqual(start.call_args.args[0]["proxy_port"], 3456)
+
     def test_runtime_script_path_points_to_bundled_proxy(self):
         from bosshunter.browser.runtime import get_runtime_script_path
 
