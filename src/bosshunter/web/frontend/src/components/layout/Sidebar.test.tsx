@@ -29,4 +29,21 @@ describe('Sidebar', () => {
     expect(onToggle).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: '收起导航' }).getAttribute('aria-expanded')).toBe('true')
   })
+
+  it('keeps the previous pending reply badge when a subsequent poll fails', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ count: 3 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('error', { status: 500 }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      render(<MemoryRouter><Sidebar onToggle={vi.fn()} /></MemoryRouter>)
+      await vi.waitFor(() => expect(screen.getByLabelText('有待处理事项')).not.toBeNull())
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(screen.getByLabelText('有待处理事项')).not.toBeNull()
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
 })

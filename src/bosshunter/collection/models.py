@@ -12,6 +12,17 @@ from bosshunter.collection.text import clean_job_description
 PlatformId = Literal["boss", "zhilian", "51job", "liepin", "yupao"]
 
 
+# Negated experience-year requirements, e.g. 不要求3年经验 / 无需5年以上工作经验 /
+# 3年经验不做要求. The years are explicitly not required, so they must not
+# count as an experienced-hire signal.
+_NEGATED_EXPERIENCE_YEARS_RE = re.compile(
+    r"(?:不强制要求|不要求|未要求|没有要求|无需|不需要|不需)\s*(?:有|具备)?\s*"
+    r"\d+\s*(?:[-–~至]\s*\d+\s*)?年(?:以上|及以上)?(?:工作)?经验"
+    r"|\d+\s*(?:[-–~至]\s*\d+\s*)?年(?:以上|及以上)?(?:工作)?经验"
+    r"\s*(?:不做要求|不作要求|非硬性要求|不是硬性要求|不强制)"
+)
+
+
 def classify_recruitment_type(title: str = "", experience: str = "", jd: str = "") -> str:
     """Classify explicit campus/social recruitment signals conservatively."""
     text = " ".join(str(value or "") for value in (title, experience, jd))
@@ -19,6 +30,9 @@ def classify_recruitment_type(title: str = "", experience: str = "", jd: str = "
         return "campus"
     if any(marker in text for marker in ("社招", "社会招聘")):
         return "experienced"
+    # Drop negated year requirements first: 不要求3年经验 is not an
+    # experienced-hire signal, but a separate positive requirement still is.
+    text = _NEGATED_EXPERIENCE_YEARS_RE.sub("", text)
     if re.search(r"\d+\s*(?:[-–~至]\s*\d+\s*)?年(?:以上|及以上)?(?:工作)?经验", text):
         return "experienced"
     if re.fullmatch(r"\s*\d+\s*(?:[-–~至]\s*\d+\s*)?年(?:以上|及以上)?\s*", str(experience or "")):

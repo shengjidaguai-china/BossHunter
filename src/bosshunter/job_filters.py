@@ -79,12 +79,35 @@ def matches_hr_activity(value: str | None, activity_filter: str) -> bool:
     return days is not None and days <= int(activity_filter[:-1])
 
 
+def _normalized_rules(rules: object) -> list[str]:
+    """Normalize hand-edited config rule values into a list of keywords.
+
+    A scalar string is one whole rule (not one rule per character), null
+    means no rules, numeric items like YAML ``[996]`` become ``"996"``, and
+    other non-string items are skipped instead of crashing the prefilter.
+    """
+    if rules is None:
+        return []
+    if isinstance(rules, str) or not isinstance(rules, (list, tuple)):
+        rules = [rules]
+    normalized = []
+    for rule in rules:
+        if isinstance(rule, str):
+            cleaned = rule.strip()
+        elif isinstance(rule, (int, float)) and not isinstance(rule, bool):
+            cleaned = str(rule)
+        else:
+            continue
+        if cleaned:
+            normalized.append(cleaned)
+    return normalized
+
+
 def matching_deal_breaker(text: str, deal_breakers: list[str]) -> str | None:
     """Return the first deal-breaker keyword found in text."""
     text_lower = text.lower()
-    for keyword in deal_breakers:
-        cleaned_keyword = keyword.strip()
-        if cleaned_keyword and cleaned_keyword.lower() in text_lower:
+    for keyword in _normalized_rules(deal_breakers):
+        if keyword.lower() in text_lower:
             return keyword
     return None
 
@@ -92,10 +115,9 @@ def matching_deal_breaker(text: str, deal_breakers: list[str]) -> str | None:
 def matching_blocked_company(company: str, blocked_companies: list[str]) -> str | None:
     """Return the first blocked-company rule contained in a company name."""
     company_lower = str(company or "").strip().lower()
-    for rule in blocked_companies or []:
-        cleaned_rule = str(rule or "").strip()
-        if cleaned_rule and cleaned_rule.lower() in company_lower:
-            return cleaned_rule
+    for rule in _normalized_rules(blocked_companies):
+        if rule.lower() in company_lower:
+            return rule
     return None
 
 
@@ -171,17 +193,20 @@ _NON_MONTHLY_UNIT_RE = re.compile(
 )
 _YEARLY_RE = re.compile(r"[/／]\s*(?:年|12\s*个月)|年薪")
 _K_RANGE_RE = re.compile(
-    r"(\d+(?:\.\d+)?)\s*[kK]?\s*[-~～—至]\s*(\d+(?:\.\d+)?)\s*[kK](?![A-Za-z0-9_])"
+    r"(\d+(?:\.\d+)?)\s*[kK]?\s*[-~～—–−至]\s*(\d+(?:\.\d+)?)\s*[kK](?![A-Za-z0-9_])"
 )
 _K_SINGLE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[kK](?![A-Za-z0-9_])")
 _CN_RANGE_RE = re.compile(
     r"(\d+(?:\.\d+)?)\s*(千|万|[wW](?![A-Za-z0-9_]))?\s*(元)?"
-    r"\s*[-~～—至]\s*"
+    r"\s*[-~～—–−至]\s*"
     r"(\d+(?:\.\d+)?)\s*(千|万|[wW](?![A-Za-z0-9_]))?\s*(元)?"
 )
 _CN_SINGLE_RE = re.compile(
     r"(\d+(?:\.\d+)?)\s*(?:(千|万|[wW](?![A-Za-z0-9_]))\s*元?|元)"
 )
+# 千分位分隔符（半角/全角逗号）：只去掉严格三位分组的逗号，
+# 避免把「15-25K,13薪」之类普通逗号误当数字的一部分。
+_THOUSANDS_COMMA_RE = re.compile(r"(?<=\d)[,，](?=\d{3}(?!\d))")
 
 
 def _cn_amount_to_k(value: str, unit: str | None) -> float:
@@ -214,7 +239,7 @@ def _parse_cn_salary_range_k(salary: str) -> tuple[float, float] | None:
 
 def parse_monthly_salary_k(salary: str) -> tuple[float, float] | None:
     """Parse monthly (or annualized) salary labels across platforms into K/month."""
-    normalized = str(salary or "").strip()
+    normalized = _THOUSANDS_COMMA_RE.sub("", str(salary or "").strip())
     if not normalized or _NON_MONTHLY_UNIT_RE.search(normalized):
         return None
 

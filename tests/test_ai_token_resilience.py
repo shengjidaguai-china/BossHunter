@@ -194,6 +194,24 @@ class ScorerTokenResilienceTests(unittest.TestCase):
 
         self.assertIsNone(scorer._validated_score_result(response))
 
+    def test_structured_score_rejects_nonfinite_component_score(self):
+        # json.loads accepts Infinity and 1e999 (both become float inf);
+        # int(inf) raises OverflowError, which must degrade to an invalid
+        # score instead of crashing the scoring run.
+        for bad in ("Infinity", "-Infinity", "1e999", "NaN"):
+            response = """{
+              "role_summary": "客户成功",
+              "core_duties": {"score": %s, "evidence": "畸形分数"},
+              "transferable_evidence": {"score": 20, "evidence": "匹配"},
+              "hard_requirements": {"score": 12, "evidence": "匹配"},
+              "tools_industry": {"score": 8, "evidence": "匹配"},
+              "practical_fit": {"score": 8, "evidence": "匹配"},
+              "caps": [], "hard_gaps": [], "reason": "匹配", "missing": ""
+            }""" % bad
+            with self.subTest(score=bad):
+                self.assertIsNone(scorer._validated_score_result(response))
+                self.assertIn("字段值无效", scorer._score_validation_failure_reason(response))
+
     def test_legacy_total_score_json_is_rejected(self):
         self.assertIsNone(
             scorer._validated_score_result('{"score": 82, "reason": "匹配", "missing": ""}')
@@ -264,6 +282,33 @@ class ScorerTokenResilienceTests(unittest.TestCase):
     def test_failure_reason_reports_empty_response(self):
         self.assertIn("AI 未返回评分内容", scorer._score_validation_failure_reason(None))
         self.assertIn("AI 未返回评分内容", scorer._score_validation_failure_reason("   "))
+
+    def test_malformed_score_json_is_invalid_not_a_crash(self):
+        # Provider/agent-controlled numbers: 1e999 parses to float inf,
+        # oversized integers hit Python's conversion limit, and deeply
+        # nested objects exhaust the JSON decoder recursion. All must be
+        # treated as an invalid score, not propagate as a crash.
+        inf_score = _score_response().replace('"score": 34', '"score": 1e999', 1)
+        self.assertIsNone(scorer._validated_score_result(inf_score))
+        payload = json.loads(_score_response())
+        payload["core_duties"]["score"] = float("inf")
+        self.assertIsNone(scorer.validate_structured_score_payload(payload))
+        self.assertIsNone(
+            scorer._validated_score_result('{"core_duties": {"score": ' + "9" * 5000 + "}}")
+        )
+        self.assertIsNone(
+            scorer._validated_score_result('{"a":' * 10000 + "1" + "}" * 10000)
+        )
+
+    def test_malformed_review_json_is_invalid_not_a_crash(self):
+        self.assertIsNone(greeter._parse_review_response('{"avg": ' + "9" * 5000 + "}"))
+        self.assertIsNone(greeter._parse_review_response('{"avg": ' + "9" * 4000 + "}"))
+        self.assertIsNone(
+            greeter._parse_review_response('{"a":' * 10000 + "1" + "}" * 10000)
+        )
+        self.assertEqual(
+            greeter._parse_review_response('{"avg": 8, "critique": "ok"}')["avg"], 8.0
+        )
 
     def test_alias_response_scores_successfully_end_to_end(self):
         db = MagicMock()

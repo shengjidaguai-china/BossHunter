@@ -181,7 +181,9 @@ def normalize_ai_error(exc: Exception, response: object | None = None) -> AIRequ
 def _coerce_int(value: object, default: int, minimum: int, maximum: int) -> int:
     try:
         parsed = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # YAML .inf/-.inf parse to float infinity; int() raises OverflowError,
+        # which must fall back to the default like other malformed values.
         parsed = default
     return max(minimum, min(parsed, maximum))
 
@@ -189,7 +191,9 @@ def _coerce_int(value: object, default: int, minimum: int, maximum: int) -> int:
 def _coerce_timeout(value: object, default: float = 60.0) -> float:
     try:
         parsed = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # A huge YAML integer literal (e.g. timeout_seconds: 999...9) parses
+        # to an int too large for float(); fall back like other bad values.
         parsed = default
     return max(5.0, min(parsed, 600.0))
 
@@ -499,7 +503,11 @@ def list_ai_models(config: dict) -> list[str]:
     params = {"limit": 1000} if anthropic else {}
     models: set[str] = set()
     cursors: set[str] = set()
-    while True:
+    # Bound pagination: a misbehaving gateway that always returns has_more
+    # with a fresh cursor would otherwise loop (and request) forever. At
+    # limit=1000 per page, 20 pages is far beyond any real model list.
+    max_pages = 20
+    for _page in range(max_pages):
         try:
             result = httpx.get(endpoint, headers=headers, params=params, timeout=15, trust_env=False, follow_redirects=False)
             # Some compatible services expose /v1/models at an unversioned base.
@@ -527,6 +535,7 @@ def list_ai_models(config: dict) -> list[str]:
             raise AIRequestError("invalid_response", "模型列表分页信息无效，可手动填写模型 ID")
         cursors.add(cursor)
         params["after_id"] = cursor
+    raise AIRequestError("invalid_response", "模型列表分页过多，可手动填写模型 ID")
 
 
 def build_anthropic_client_kwargs(config: dict) -> dict:

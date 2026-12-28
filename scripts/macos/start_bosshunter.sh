@@ -78,9 +78,13 @@ if [ "$SKIP_CHROME" -eq 0 ]; then
 fi
 
 launch_chrome() {
-	# `open -na` accepts an app name or a .app path and detaches the instance
-	# from this terminal, so closing the shell will not kill the debug Chrome.
-	open -na "$CHROME_APP" --args "$@"
+	# `open -na` accepts an app name or a .app bundle. When BOSS_HUNTER_CHROME
+	# points to a bare executable binary, launch it directly in the background.
+	if [ -f "$CHROME_APP" ]; then
+		nohup "$CHROME_APP" "$@" >/dev/null 2>&1 &
+	else
+		open -na "$CHROME_APP" --args "$@"
+	fi
 }
 
 # Chrome 136+ ignores --remote-debugging-port on the DEFAULT profile, so a
@@ -99,7 +103,7 @@ if [ "$SKIP_CHROME" -eq 0 ]; then
 	CHROME_READY=0
 	for _ in $(seq 1 20); do
 		sleep 0.5
-		if curl -s --max-time 2 "$DEBUG_URL" >/dev/null 2>&1; then
+		if curl -fsS --noproxy '127.0.0.1,localhost' --max-time 2 "$DEBUG_URL" >/dev/null 2>&1; then
 			CHROME_READY=1
 			break
 		fi
@@ -127,7 +131,7 @@ cd "$REPO_ROOT" && nohup "${RUNNER[@]}" ${RUNNER_PREFIX[@]+"${RUNNER_PREFIX[@]}"
 WEB_READY=0
 for _ in $(seq 1 20); do
 	sleep 0.5
-	if curl -s --max-time 2 "$WORKBENCH_URL" >/dev/null 2>&1; then
+	if curl -fsS --noproxy '127.0.0.1,localhost' --max-time 2 "$WORKBENCH_URL" >/dev/null 2>&1; then
 		WEB_READY=1
 		break
 	fi

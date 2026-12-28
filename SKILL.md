@@ -60,7 +60,7 @@
 
 > 我是 **BossHunter**，你的 某直聘智能投递助手。
 >
-> 我可以帮你自动完成：搜索岗位 → AI 评分筛选 → 生成个性化招呼语 → 人工确认 → 自动发送 → 监听 HR 回复 → 投递定制简历。
+> 我可以帮你自动完成：搜索岗位 → AI 评分筛选 → 人工确认 → 生成个性化招呼语 → 低频发送 → 监听 HR 回复 → 生成定制简历（手动发送）。
 >
 > 整个过程需要你确认后才会发送，不会偷跑。
 
@@ -144,7 +144,7 @@ cd /path/to/BossHunter && npm --prefix src/bosshunter/web/frontend ci && npm --p
 bosshunter run
 ```
 
-自动按顺序执行：连接检测 → 采集 → 评分 → 招呼语 → 人工确认 → 发送
+自动按顺序执行：连接检测 → 采集 → 评分 → 人工确认 → 招呼语 → 低频发送 → 持续监听
 
 ### 分步控制
 
@@ -154,8 +154,8 @@ bosshunter run
 |---------|------|
 | "帮我搜索/采集岗位" | `bosshunter scrape -k "关键词"` |
 | "评分/筛选一下" | `bosshunter score` |
-| "生成招呼语" | `bosshunter greet` |
 | "确认投递" | `bosshunter confirm` |
+| "生成招呼语" | `bosshunter greet` |
 | "发送" | `bosshunter send` |
 | "看看状态/数据" | `bosshunter status --full` |
 | "打开看板" | `bosshunter web` |
@@ -177,7 +177,7 @@ bosshunter monitor --once
 1. 打开 某直聘聊天页
 2. 检测哪些 HR 回复了
 3. 自动为回复的岗位生成定制简历
-4. 通过聊天窗口发送简历
+4. 标记为 `needs_resume`，提示用户审核后手动发送简历
 
 ## 状态流转
 
@@ -193,6 +193,7 @@ pending → scored → filtered (AI 过滤)
 - `approved`: 用户已确认，待发送
 - `sent`: 招呼语已发送
 - `replied`: HR 已回复
+- `needs_resume`: 定制简历已生成，待手动发送
 - `resume_sent`: 简历已发送
 - `follow_up_sent`: 跟进消息已发送
 

@@ -242,6 +242,22 @@ class SalaryParseEdgeCaseTests(unittest.TestCase):
         self.assertEqual(parse_monthly_salary_k("年薪30万"), (25.0, 25.0))
         self.assertEqual(parse_monthly_salary_k("240-360K/年"), (20.0, 30.0))
 
+    def test_en_dash_and_minus_sign_range_separators(self):
+        # 排版/复制文本常用 en dash（–）或减号（−）作区间分隔，不能误解析为单值。
+        self.assertEqual(parse_monthly_salary_k("15–25K"), (15.0, 25.0))
+        self.assertEqual(parse_monthly_salary_k("15−25K"), (15.0, 25.0))
+        self.assertEqual(parse_monthly_salary_k("1.5–2.5万"), (15.0, 25.0))
+        self.assertEqual(parse_monthly_salary_k("8000–15000元"), (8.0, 15.0))
+
+    def test_thousands_separator_salary_formats(self):
+        self.assertEqual(parse_monthly_salary_k("8,000-15,000元/月"), (8.0, 15.0))
+        self.assertEqual(parse_monthly_salary_k("8，000-15，000元"), (8.0, 15.0))
+        self.assertEqual(parse_monthly_salary_k("15,000元/月"), (15.0, 15.0))
+        self.assertEqual(parse_monthly_salary_k("120,000-180,000元/年"), (10.0, 15.0))
+        self.assertIsNone(parse_monthly_salary_k("1,500-2,000元/天"))
+        # 非千分位逗号不被吞掉：仍按原有 K 区间解析。
+        self.assertEqual(parse_monthly_salary_k("15-25K,13薪"), (15.0, 25.0))
+
     def test_non_monthly_and_ambiguous_salary_formats_return_none(self):
         for value in (
             "1.5k/天",
@@ -294,6 +310,26 @@ class CityMatchClauseTests(unittest.TestCase):
         self.assertEqual(self._query_cities(stored, ["%"]), ["%·测试区"])
         self.assertEqual(self._query_cities(stored, ["上_"]), ["上_·测试区"])
         self.assertEqual(self._query_cities(stored, ["a\\b"]), ["a\\b·测试区"])
+
+
+class MalformedRuleConfigTests(unittest.TestCase):
+    """Hand-edited YAML can produce scalar/null/non-string rule values."""
+
+    def test_scalar_string_is_one_rule_not_characters(self):
+        self.assertIsNone(matching_deal_breaker("海外岗位", "外包"))
+        self.assertEqual(matching_deal_breaker("外包岗位", "外包"), "外包")
+        self.assertIsNone(matching_blocked_company("某公司", "某外包公司"))
+        self.assertEqual(matching_blocked_company("某外包公司", "某外包公司"), "某外包公司")
+
+    def test_null_rules_mean_no_rules(self):
+        self.assertIsNone(matching_deal_breaker("需要996", None))
+        self.assertIsNone(matching_blocked_company("某公司", None))
+
+    def test_non_string_items_do_not_crash(self):
+        # YAML `deal_breakers: [996]` parses the item as int.
+        self.assertEqual(matching_deal_breaker("需要996加班", [996]), "996")
+        self.assertIsNone(matching_deal_breaker("正常工作制", [996, None, ["外包"], {"k": "v"}]))
+        self.assertIsNone(matching_blocked_company("正常公司", [None, ["某公司"]]))
 
 
 if __name__ == "__main__":
