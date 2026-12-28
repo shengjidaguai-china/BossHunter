@@ -260,7 +260,6 @@ def send_recontacts(config: dict, *, db_path: Path | None = None) -> dict:
             if not window.is_active():
                 report["stop_reason"] = "outside_window"
                 break
-            target_id = None
             with activity(job_id, "sending") if callable(activity) else nullcontext(True) as acquired:
                 if not acquired:
                     report["skipped_changed"] += 1
