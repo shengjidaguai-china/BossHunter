@@ -737,7 +737,9 @@ def _execute_monitor(task: WorkbenchTask, config: dict, *, initial_cooldown: boo
 	monitor_config["_monitor_runtime_state"] = {}
 	interval_min = get_effective_monitor_interval_minutes(config)
 	interval_sec = max(interval_min * 60, 1)
-	queue_lock = task.context.setdefault("monitor_queue_lock", Lock())
+	# Side-effect only: publish the lock into task.context for consumers; the
+	# local alias was never read (ruff F841).
+	task.context.setdefault("monitor_queue_lock", Lock())
 	wakeup_event = task.context.setdefault("monitor_wakeup_event", Event())
 	task.context["monitoring"] = True
 	try:
@@ -2005,7 +2007,9 @@ def api_workbench_task_start():
 				if platform not in selected_platforms and isinstance(platform_configs.get(platform), dict):
 					platform_configs[platform]["enabled"] = False
 			base_config["platforms"] = platform_configs
-			before_start = lambda: _write_config(base_config)
+
+			def before_start() -> None:
+				_write_config(base_config)
 		with job_mutation_lock:
 			task = task_runner.start(mode, {**base_config, **extra, "_workbench_live_greeting_settings": True}, before_start=before_start)
 		return _json_response(task)
@@ -2952,7 +2956,6 @@ def api_config_get():
 @app.route("/api/config", method="POST")
 def api_config_post():
 	try:
-		import yaml
 		data = request.json
 		if not data:
 			return _json_response({"error": "Empty body"}, 400)
