@@ -19,6 +19,16 @@ def _hint_web():
     console.print("[dim]💡 运行 bosshunter web 可打开可视化看板[/dim]")
 
 
+def _batch_report(config: dict, key: str) -> dict:
+    report = config.get(key)
+    return report if isinstance(report, dict) else {}
+
+
+def _report_count(report: dict, key: str) -> int:
+    value = report.get(key, 0)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def _project_root() -> Path:
     """Return the installed project root used for config.yaml and runtime data."""
     return Path(__file__).resolve().parents[2]
@@ -72,6 +82,13 @@ def _prompt_setup(port: int = 8686) -> None:
     console.print()
     console.print("[dim]如需跳过，可手动创建 config.yaml（参考 config.example.yaml）[/dim]")
     console.print()
+
+
+def _summary_count(summary: dict, key: str) -> int:
+    try:
+        return int(summary.get(key) or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 @click.group(name="bosshunter", invoke_without_command=True)
@@ -147,6 +164,52 @@ def ai_status(ctx: click.Context) -> None:
         raise SystemExit(1)
 
 
+# 采集硬失败原因：零新增时退出码为 1。健康空结果（no_jobs_for_search/
+# search_exhausted/low_yield）、用户停止与安全延期（daily_*_limit/
+# persistent_risk_lock）不在此列，仍为 0，避免误伤正常空结果与防封延期。
+_SCRAPE_HARD_STOP_REASONS = {
+    "captcha",
+    "blocked",
+    "rate_limit",
+    "login_required",
+    "internship_config_conflict",
+    "list_parse_failed",
+    "list_load_unconfirmed",
+    "consecutive_page_failures",
+    "cdp_empty_shell",
+    "no_jobs_extracted",
+    "timing_gap",
+    "persistence_error",
+    "browser_disconnected",
+}
+
+
+def _scrape_report_count(report: dict, key: str) -> int:
+    value = report.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _scrape_hard_failed(config: dict, count: int) -> str:
+    """Return the hard-failure reason when a scrape produced nothing, else ''."""
+    if count > 0:
+        return ""
+    report = config.get("_workbench_collect_report")
+    if not isinstance(report, dict):
+        return ""
+    stop_reason = report.get("stop_reason")
+    if isinstance(stop_reason, str) and stop_reason in _SCRAPE_HARD_STOP_REASONS:
+        return stop_reason
+    progress = _scrape_report_count(report, "duplicate_count") + _scrape_report_count(
+        report, "filtered_count"
+    )
+    failed = _scrape_report_count(report, "save_failed_count") + _scrape_report_count(
+        report, "parse_failed_count"
+    )
+    if failed > 0 and progress == 0:
+        return "save_or_parse_failed"
+    return ""
+
+
 @cli.command()
 @click.option("--keyword", "-k", default=None, help="搜索关键词（覆盖配置文件）")
 @click.option("--limit", "-l", default=None, type=int, help="最多抓取岗位数（默认不限制）")
@@ -160,6 +223,9 @@ def scrape(ctx: click.Context, keyword: str | None, limit: int | None) -> None:
 
     console.print(f"[bold]开始采集岗位...[/bold] 关键词: {escape(str(keywords))}")
     count = scrape_jobs(config, keywords, limit)
+    if failure := _scrape_hard_failed(config, count):
+        console.print(f"[red]✗[/red] 采集失败（{failure}），未获取新岗位")
+        raise SystemExit(1)
     console.print(f"[green]✓[/green] 采集完成，共获取 {count} 个新岗位")
     _hint_web()
     _hint_star_support()
@@ -176,6 +242,13 @@ def score(ctx: click.Context, rescore_filtered: bool) -> None:
     console.print("[bold]开始AI评分...[/bold]")
     scored, filtered = score_jobs(config, rescore_filtered=rescore_filtered)
     console.print(f"[green]✓[/green] 评分完成: {scored} 个通过, {filtered} 个过滤")
+    report = _batch_report(config, "_workbench_score_report")
+    # 全失败（简历不可读/AI 暂停/待评分岗位全部失败）退出码为 1，供脚本判断；
+    # 没有待评分岗位、预筛全部淘汰、部分成功仍为 0。
+    if scored + filtered == 0 and (
+        report.get("error") or report.get("pause_reason") or _report_count(report, "failed_count") > 0
+    ):
+        raise SystemExit(1)
     _hint_star_support()
 
 
@@ -189,6 +262,15 @@ def greet(ctx: click.Context) -> None:
     console.print("[bold]生成招呼语...[/bold]")
     count = generate_greetings(config)
     console.print(f"[green]✓[/green] 已生成 {count} 条招呼语")
+    report = _batch_report(config, "_workbench_greeting_report")
+    # 配置错误/简历不可读/AI 服务暂停或全部生成失败且无产出时退出码为 1；
+    # 没有已确认岗位、保留了现有招呼语、部分成功仍为 0。
+    if (
+        count == 0
+        and _report_count(report, "skipped_existing") == 0
+        and (report.get("pause_reason") or _report_count(report, "failed_count") > 0)
+    ):
+        raise SystemExit(1)
     _hint_star_support()
 
 
@@ -213,6 +295,20 @@ def send(ctx: click.Context, force: bool) -> None:
     console.print("[bold]开始发送招呼语...[/bold]")
     sent = send_greetings(config, force=force)
     console.print(f"[green]✓[/green] 发送完成: {sent} 条")
+    report = _batch_report(config, "_workbench_send_report")
+    # 实际尝试发送且全部失败（含风控拦截）时退出码为 1；没有待发送岗位、
+    # 休息日/发送窗口外/每日上限等安全延期未尝试发送，仍为 0。
+    if (
+        sent == 0
+        and _report_count(report, "attempted_count") > 0
+        and (
+            _report_count(report, "failed_count") > 0
+            or report.get("stop_reason")
+            in {"captcha", "rate_limit", "blocked", "consecutive_errors",
+                "daily_platform_page_limit", "persistent_risk_lock"}
+        )
+    ):
+        raise SystemExit(1)
     _hint_web()
     _hint_star_support()
 
@@ -238,7 +334,8 @@ def run(ctx: click.Context) -> None:
 
     config = ctx.obj["config"]
     console.print("[bold cyan]═══ BossHunter 启动 ═══[/bold cyan]\n")
-    run_pipeline(config)
+    if not run_pipeline(config):
+        raise SystemExit(1)
     _hint_web()
     _hint_star_support()
 
@@ -290,6 +387,16 @@ def monitor(ctx: click.Context, once: bool, interval: int | None) -> None:
         console.print(f"\n[bold]本次: {', '.join(parts)}[/bold]")
         if summary.get("stop_reason"):
             console.print("[red]检测到平台风险信号，本次监测已安全停止[/red]")
+        # Risk stop, or every handled conversation failed with no
+        # progress at all, is a failed cycle for scripts/CI. No new
+        # replies and outside-window deferral (all-zero summary with
+        # no stop_reason) stay exit 0.
+        progress = sum(
+            _summary_count(summary, key)
+            for key in ("replied", "skipped", "needs_resume", "follow_up", "rejected", "pending")
+        )
+        if summary.get("stop_reason") or (_summary_count(summary, "failed") > 0 and progress == 0):
+            raise SystemExit(1)
     else:
         console.print(f"[bold cyan]═══ 持续监听模式 (间隔 {interval_min:g} 分钟) ═══[/bold cyan]\n")
         console.print("[dim]按 Ctrl+C 停止[/dim]\n")

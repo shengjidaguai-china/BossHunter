@@ -139,7 +139,7 @@ def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = No
 	if minimum_score not in (None, ""):
 		try:
 			minimum_score = float(minimum_score)
-		except (TypeError, ValueError) as exc:
+		except (TypeError, ValueError, OverflowError) as exc:
 			raise ValueError("min_score 必须是数字") from exc
 		if not 0 <= minimum_score <= 100:
 			raise ValueError("min_score 超出允许范围")
@@ -166,7 +166,7 @@ def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = No
 	try:
 		minimum_salary = None if salary_min in (None, "") else float(salary_min)
 		maximum_salary = None if salary_max in (None, "") else float(salary_max)
-	except (TypeError, ValueError) as exc:
+	except (TypeError, ValueError, OverflowError) as exc:
 		raise ValueError("薪资范围必须是数字") from exc
 	if minimum_salary is not None and maximum_salary is not None and minimum_salary > maximum_salary:
 		raise ValueError("最低薪资不能高于最高薪资")

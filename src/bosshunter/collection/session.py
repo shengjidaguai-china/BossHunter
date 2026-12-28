@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import math
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -22,6 +23,105 @@ SESSION_DEFAULTS = {
 }
 QUOTA_REASONS = {"daily_search_page_limit", "daily_detail_page_limit", "daily_platform_page_limit"}
 ROUND_REASONS = {"search_exhausted", "no_new_jobs", "search_page_not_advanced", "repeated_search_page", "low_yield", "no_jobs_for_search"}
+_KNOWN_PHASES = {"collecting", "waiting_user", "waiting_quota", "waiting_risk", "waiting_retry", "waiting_round", "finished"}
+_COUNT_FIELDS = ("round", "zero_rounds", "technical_retries", "rate_limit_retries", "continue_version")
+
+
+def _state_count(value) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            return 0
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            return 0
+        value = int(value)
+    return value if isinstance(value, int) and value >= 0 else 0
+
+
+def _aware_datetime(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _clean_resumed_state(state: dict, now: datetime) -> dict:
+    """Sanitize persisted session state (hand-edited/legacy rows) before resume.
+
+    ``keyword_start`` is deliberately left alone; it has its own cleaning.
+    """
+    if not isinstance(state, dict):
+        state = {}
+    for field in _COUNT_FIELDS:
+        state[field] = _state_count(state.get(field))
+    if state.get("phase") not in _KNOWN_PHASES:
+        state["phase"] = "collecting"
+    if state.get("retry_kind") not in ("", "technical", "rate_limit"):
+        state["retry_kind"] = ""
+    if state.get("status") not in ("running", "failed", "stopped", "completed"):
+        state["status"] = "running"
+    if not isinstance(state.get("reason_code"), str):
+        state["reason_code"] = ""
+    for field in ("risk_reason", "manual_pending_reason"):
+        if field in state and not isinstance(state[field], str):
+            state.pop(field)
+    if not isinstance(state.get("run_id"), str) or not state["run_id"]:
+        state["run_id"] = None
+    state["stop_requested"] = state.get("stop_requested") is True
+    deadline = _aware_datetime(state.get("deadline_at"))
+    if deadline is None:
+        deadline = now  # Unparseable deadline: expire now instead of running unbounded.
+    state["deadline_at"] = min(deadline, now + timedelta(hours=24)).isoformat()
+    for field in ("started_at", "last_seen_at", "next_wake_at"):
+        parsed = _aware_datetime(state.get(field))
+        state[field] = parsed.isoformat() if parsed else None
+    history = state.get("history")
+    state["history"] = [entry for entry in history if isinstance(entry, dict)][-200:] if isinstance(history, list) else []
+    durations = state.get("phase_seconds")
+    state["phase_seconds"] = {
+        key: value for key, value in durations.items()
+        if isinstance(key, str) and isinstance(value, (int, float)) and not isinstance(value, bool)
+        and math.isfinite(value) and value >= 0
+    } if isinstance(durations, dict) else {}
+    return state
+
+
+def _keyword_start_value(value, keyword_count: int) -> int | None:
+    if type(value) is int:
+        candidate = value
+    elif isinstance(value, float) and value.is_integer():
+        candidate = int(value)
+    elif isinstance(value, str) and value.strip().isdigit() and len(value.strip()) <= 10:
+        candidate = int(value.strip())
+    else:
+        return None
+    return candidate if 0 <= candidate < keyword_count else None
+
+
+def _clean_keyword_start(value, keyword_count: int) -> dict:
+    """Drop malformed persisted cursors so a resumed session restarts those cities.
+
+    Session state is durable JSON that can be hand-edited or written by an older
+    version; the orchestrator rightly rejects non-integer/out-of-range cursors,
+    so without cleaning here one bad entry fails the whole resumed session.
+    """
+    if not isinstance(value, dict) or keyword_count <= 0:
+        return {}
+    cleaned = {}
+    for city, raw in value.items():
+        if not isinstance(city, str) or not city.strip():
+            continue
+        parsed = _keyword_start_value(raw, keyword_count)
+        if parsed is not None:
+            cleaned[city.strip()] = parsed
+    return cleaned
 
 
 def normalize_session_options(value) -> dict:
@@ -50,6 +150,36 @@ def normalize_session_options(value) -> dict:
             raise ValueError("结束时刻无效") from exc
         result.pop("max_duration_hours")
     return result
+
+
+def _clean_resumed_options(options) -> dict | None:
+    """Re-validate stored session options before resuming; None means invalid.
+
+    Creation validates strictly, but the stored JSON can be hand-edited or
+    written by an older version. Without re-validation, malformed settings
+    (string durations, ``enabled: "false"``, missing platforms) crash the
+    resume path before its try block and leave a zombie ``running`` session
+    that crashes again on every restart.
+    """
+    from bosshunter.collection.orchestrator import validate_collection_options
+
+    if not isinstance(options, dict):
+        return None
+    boss = options.get("platforms", {}).get("boss") if isinstance(options.get("platforms"), dict) else None
+    if isinstance(boss, dict):
+        # _clean_strings would str()-coerce non-scalars into repr searches.
+        for key in ("keywords", "cities"):
+            values = boss.get(key)
+            if isinstance(values, list) and any(not isinstance(value, str) for value in values):
+                return None
+    try:
+        normalized = validate_collection_options(deepcopy(options))
+    except (ValueError, TypeError, AttributeError, KeyError, OverflowError, RecursionError):
+        return None
+    settings = normalized.get("continuous_collection") or {}
+    if settings.get("enabled") is not True or normalized["platform_order"] != ["boss"]:
+        return None
+    return normalized
 
 
 class SessionSignal:
@@ -96,8 +226,8 @@ class CollectionSession:
                 raise RuntimeError("持续采集会话记录已丢失，停止访问")
             if saved["state"].get("owner") != self.owner:
                 raise RuntimeError("持续采集执行所有权已变化")
-            self.state["stop_requested"] = self.state.get("stop_requested", False) or saved["state"].get("stop_requested", False)
-            self.state["continue_version"] = saved["state"].get("continue_version", 0)
+            self.state["stop_requested"] = self.state.get("stop_requested") is True or saved["state"].get("stop_requested") is True
+            self.state["continue_version"] = _state_count(saved["state"].get("continue_version"))
             self.last_poll = self.clock()
         return bool(self.state.get("stop_requested") or self.now() >= self.deadline or self.clock() >= self.monotonic_deadline)
 
@@ -195,8 +325,18 @@ class CollectionSession:
                 saved = get_session(self.db_path, self.id)
                 if not saved or saved["status"] != "running":
                     raise ValueError("持续采集会话已结束或不存在")
-                options = saved["options"]
-                self.state = claim_session(self.db_path, self.id, self.owner)
+                self.state = _clean_resumed_state(claim_session(self.db_path, self.id, self.owner), self.now())
+                options = _clean_resumed_options(saved["options"])
+                if options is None:
+                    # Fail the session cleanly instead of crashing before the
+                    # try block and leaving a zombie running row.
+                    self.settings = {**SESSION_DEFAULTS, "enabled": True}
+                    self.deadline = self.now()
+                    self.monotonic_deadline = self.clock()
+                    self.phase_clock = self.clock()
+                    self.state["status"] = "failed"
+                    self.phase("finished", "invalid_session_options")
+                    return get_session(self.db_path, self.id)
             else:
                 options = normalize_collection_options(self.config, raw_options)
                 settings = options.get("continuous_collection", {})
@@ -210,6 +350,10 @@ class CollectionSession:
                               "rate_limit_retries": 0, "keyword_start": {}, "continue_version": 0}
                 create_session(self.db_path, self.id, options, self.state)
             self.settings = options["continuous_collection"]
+            boss_options = options.get("platforms", {}).get("boss", {}) if isinstance(options.get("platforms"), dict) else {}
+            keywords = boss_options.get("keywords") if isinstance(boss_options, dict) else None
+            keyword_count = len(keywords) if isinstance(keywords, (list, tuple)) else 0
+            self.state["keyword_start"] = _clean_keyword_start(self.state.get("keyword_start"), keyword_count)
             self.deadline = datetime.fromisoformat(self.state["deadline_at"])
             self.monotonic_deadline = self.clock() + max(0, (self.deadline - self.now()).total_seconds())
             self.phase_clock = self.clock()
@@ -279,8 +423,10 @@ class CollectionSession:
                         break
                     if reason in ROUND_REASONS and boss.get("status") in {"completed", "completed_with_shortage"}:
                         for city, state in boss.get("city_results", {}).items():
-                            if "next_keyword_index" in state:
-                                self.state["keyword_start"][city] = state["next_keyword_index"]
+                            if isinstance(state, dict) and "next_keyword_index" in state and isinstance(city, str) and city.strip():
+                                parsed = _keyword_start_value(state["next_keyword_index"], keyword_count)
+                                if parsed is not None:
+                                    self.state["keyword_start"][city.strip()] = parsed
                         self.state["run_id"] = None
                         round_new = result.get("round_new_job_ids", result.get("collected_job_ids"))
                         self.state["zero_rounds"] = 0 if round_new else self.state["zero_rounds"] + 1

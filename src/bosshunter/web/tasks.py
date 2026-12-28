@@ -34,6 +34,7 @@ DEADLINE_MODES = {"full", "monitor", "deliver", "recontact"}
 # active/last task (and the tail of its logs), never the full history.
 MAX_TASK_LOGS = 500
 MAX_RETAINED_TERMINAL_TASKS = 20
+DEFAULT_MAX_RETAINED_TASKS = 20
 
 
 class TaskAlreadyRunningError(RuntimeError):
@@ -58,9 +59,12 @@ class WorkbenchTask:
     context: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def append_log(self, message: str) -> None:
+        """Append a log line while keeping long-running tasks memory-bounded."""
+        if len(self.logs) >= MAX_TASK_LOGS:
+            # Leave room for the truncation marker and the new line.
+            del self.logs[: len(self.logs) - MAX_TASK_LOGS + 2]
+            self.logs.append("较早日志已省略")
         self.logs.append(message)
-        if len(self.logs) > MAX_TASK_LOGS:
-            del self.logs[: len(self.logs) - MAX_TASK_LOGS]
 
     def snapshot(self) -> dict:
         return {
@@ -105,11 +109,17 @@ def wait_for_initial_monitor_cooldown(
 
 
 class WorkbenchTaskRunner:
-    def __init__(self, executors: dict[str, Executor] | None = None):
+    def __init__(
+        self,
+        executors: dict[str, Executor] | None = None,
+        *,
+        max_retained_tasks: int = DEFAULT_MAX_RETAINED_TASKS,
+    ):
         self._executors = executors or {}
         self._tasks: dict[str, WorkbenchTask] = {}
         self._threads: dict[str, Thread] = {}
         self._deadline_timers: dict[str, Timer] = {}
+        self._max_retained_tasks = max(1, int(max_retained_tasks))
         self._lock = Lock()
 
     def start(
@@ -141,6 +151,7 @@ class WorkbenchTaskRunner:
                 task.updated_at = datetime.now().isoformat(timespec="seconds")
                 self._tasks[task.id] = task
                 self._prune_terminal_tasks_locked()
+                self._prune_locked()
                 return task.snapshot()
 
             # Persist start settings under the same lock as admission. A failed
@@ -234,8 +245,26 @@ class WorkbenchTaskRunner:
             with self._lock:
                 timer = self._deadline_timers.pop(task.id, None)
                 self._prune_terminal_tasks_locked()
+                # The worker has exited; drop the Thread object and its
+                # (task, config) argument references immediately.
+                self._threads.pop(task.id, None)
+                self._prune_locked()
             if timer:
                 timer.cancel()
+
+    def _prune_locked(self) -> None:
+        """Drop oldest terminal tasks and their thread/timer/config references."""
+        finished = [
+            task_id for task_id, task in self._tasks.items()
+            if task.status in TERMINAL_STATUSES
+        ]
+        excess = len(finished) - self._max_retained_tasks
+        if excess <= 0:
+            return
+        for task_id in finished[:excess]:
+            self._tasks.pop(task_id, None)
+            self._threads.pop(task_id, None)
+            self._deadline_timers.pop(task_id, None)
 
     def _stop_at_deadline(self, task_id: str) -> None:
         try:

@@ -17,6 +17,9 @@ from bosshunter.web.resume_text import sanitize_resume_text
 MAX_DOCX_XML_SIZE = 20 * 1024 * 1024
 SUPPORTED_RESUME_EXTENSIONS = {".md", ".docx", ".pdf"}
 _WINDOWS_INVALID_CHARS_RE = re.compile(r'[<>:"|?*]')
+# Bidi embedding/override/isolate controls can make the displayed filename
+# differ from the name actually stored (e.g. an RLO reversing the tail).
+_BIDI_CONTROL_CHARS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 _WINDOWS_RESERVED_STEM_RE = re.compile(r"^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])$", re.IGNORECASE)
 _WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _W = f"{{{_WORD_NAMESPACE}}}"
@@ -33,7 +36,11 @@ def safe_resume_filename(raw_filename: str) -> str:
 
 	name = unicodedata.normalize("NFC", str(raw_filename))
 	name = name.replace("\\", "/").rsplit("/", 1)[-1]
-	name = "".join(char for char in name if char >= " " and char != "\x7f")
+	name = "".join(
+		char
+		for char in name
+		if unicodedata.category(char) != "Cc" and char not in _BIDI_CONTROL_CHARS
+	)
 	name = name.strip().strip(".")
 	if not name:
 		raise ResumeUploadError("文件名不能为空")
@@ -64,11 +71,18 @@ def prepare_resume_content(filename: str, content: bytes) -> tuple[str, bytes]:
 			text = content.decode("utf-8")
 		except UnicodeDecodeError as exc:
 			raise ResumeUploadError("Markdown 文件必须使用 UTF-8 编码") from exc
-		return safe_name, sanitize_resume_text(text).encode("utf-8")
+		return safe_name, _cleaned_resume_bytes(text)
 
 	markdown = docx_to_markdown(content) if suffix == ".docx" else pdf_to_markdown(content)
 	output_name = f"{Path(safe_name).stem}.md"
-	return output_name, sanitize_resume_text(markdown).encode("utf-8")
+	return output_name, _cleaned_resume_bytes(markdown)
+
+
+def _cleaned_resume_bytes(text: str) -> bytes:
+	clean = sanitize_resume_text(text)
+	if not clean.strip():
+		raise ResumeUploadError("简历中未识别到可用文字")
+	return clean.encode("utf-8")
 
 
 def pdf_to_markdown(content: bytes) -> str:

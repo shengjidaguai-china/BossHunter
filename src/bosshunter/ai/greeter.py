@@ -1,8 +1,10 @@
 """AI Greeter - Generate personalized greeting messages with self-review."""
 
 import json
+import math
 from contextlib import nullcontext
 import re
+import unicodedata
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -69,6 +71,44 @@ URL_PATTERN = re.compile(
     r"[a-z]{2,63}(?:[/:?#][^\s<>()\[\]{}\"'，。！？；、：（）【】《》“”‘’「」『』`]+)?"
     r")"
 )
+
+# Bare IPv4 hosts have no alphabetic TLD, so URL_PATTERN misses them.
+_IPV4_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_@.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}"
+    r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![0-9]|\.[0-9])"
+    r"(?::\d{1,5})?(?:/[^\s<>()\[\]{}\"'，。！？；、：（）【】《》“”‘’「」『』`]*)?"
+)
+_ZERO_WIDTH_CHARS = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad"))
+# Full-width spellings (ｅｘａｍｐｌｅ．ｃｏｍ) fold to ASCII. Deliberately
+# not NFKC: that also rewrites Chinese punctuation (，。) into ASCII, which
+# would break the URL boundary the patterns rely on.
+_FULLWIDTH_CHARS = {
+    **{0xFF21 + i: chr(0x41 + i) for i in range(26)},
+    **{0xFF41 + i: chr(0x61 + i) for i in range(26)},
+    **{0xFF10 + i: chr(0x30 + i) for i in range(10)},
+    **{ord(k): v for k, v in {"．": ".", "／": "/", "：": ":", "－": "-", "＿": "_",
+                               "～": "~", "？": "?", "＃": "#", "＠": "@", "․": "."}.items()},
+}
+# "example。com" uses the ideographic full stop as a dot. Only convert it
+# before a well-known TLD so prose like "熟悉Vue。React也熟练" stays prose.
+_IDEOGRAPHIC_DOT_PATTERN = re.compile(
+    r"(?i)(?<=[a-z0-9-])。(?=(?:com|cn|net|org|io|co|me|dev|app|xyz|top|site|"
+    r"online|info|biz|cc|tv|ai|tech|blog|shop|store|club|vip|pro|work|life|"
+    r"world|today|edu|gov|hk|tw|jp|kr|uk|de|fr|us|ca|au|in|sg)(?![a-z]))"
+)
+
+
+def _normalize_url_candidate_text(text: str) -> str:
+    """Fold full-width/zero-width spellings so URL detection cannot be dodged.
+
+    Full-width letters/dots/slashes (ｅｘａｍｐｌｅ．ｃｏｍ) fold to
+    ASCII; zero-width characters glued to a dot (example\\u200b.com) are
+    dropped. Applied to both trusted sources and generated greetings, so a
+    user-provided URL written either way still matches itself.
+    """
+    normalized = str(text or "").translate(_FULLWIDTH_CHARS)
+    normalized = normalized.translate(_ZERO_WIDTH_CHARS)
+    return _IDEOGRAPHIC_DOT_PATTERN.sub(".", normalized)
 
 REVIEW_PROMPT = """请评估以下{platform}招呼语的质量。
 
@@ -197,29 +237,63 @@ def _normalize_url(value: str) -> str:
 
 
 def _extract_urls(text: str) -> set[str]:
+    candidate_text = _normalize_url_candidate_text(text)
     return {
         normalized
-        for match in URL_PATTERN.findall(str(text or ""))
+        for match in URL_PATTERN.findall(candidate_text) + _IPV4_PATTERN.findall(candidate_text)
         if (normalized := _normalize_url(match))
     }
+
+
+def _extra_highlights(profile: dict) -> list[str]:
+    """Normalize hand-written extra_highlights config into highlight lines.
+
+    The field has no DEFAULTS entry, so a scalar string written in YAML
+    reaches here unwrapped and must count as one highlight instead of
+    being iterated character by character. Non-scalar values (mapping,
+    nested list, bool, None) are dropped rather than rendered as repr.
+    """
+    highlights = profile.get("extra_highlights")
+    if isinstance(highlights, str):
+        highlights = [highlights]
+    if not isinstance(highlights, (list, tuple)):
+        return []
+    lines = []
+    for highlight in highlights:
+        if isinstance(highlight, bool) or highlight is None:
+            continue
+        if isinstance(highlight, (int, float)):
+            highlight = str(highlight)
+        if isinstance(highlight, str) and highlight.strip():
+            lines.append(highlight.strip())
+    return lines
+def _profile_text(config: dict, key: str) -> str:
+    """Return a profile text field only when it is actually a string.
+
+    Hand-edited YAML can turn ``portfolio_url``/``greeting_preference`` into
+    a mapping/list/number; str()-ing those would leak a Python repr into the
+    prompt and the trusted-URL set.  Malformed values count as unset.
+    """
+    profile = config.get("profile", {}) if isinstance(config, dict) else {}
+    if not isinstance(profile, dict):
+        return ""
+    value = profile.get(key, "")
+    return value.strip() if isinstance(value, str) else ""
 
 
 def _trusted_greeting_urls(resume_text: str, config: dict) -> set[str]:
     trusted_urls = _extract_urls(resume_text)
     trusted_urls.update(_extract_urls(_get_resume_text(config)))
-    profile = config.get("profile", {})
-    portfolio_url = str(profile.get("portfolio_url", "") or "").strip()
+    profile = config.get("profile", {}) if isinstance(config.get("profile", {}), dict) else {}
+    portfolio_url = _profile_text(config, "portfolio_url")
     if portfolio_url:
-        trusted_urls.add(_normalize_url(portfolio_url))
+        trusted_urls.add(_normalize_url(_normalize_url_candidate_text(portfolio_url)))
     # These are also user-supplied factual sources included in GREETING_PROMPT.
     # A portfolio link in preferences/highlights is no less trusted than the
     # same link in the separate portfolio field. Never trust URLs from the JD.
-    trusted_urls.update(_extract_urls(str(profile.get("greeting_preference") or "")))
-    highlights = profile.get("extra_highlights") or []
-    if not isinstance(highlights, list):
-        highlights = [highlights]
-    for highlight in highlights:
-        trusted_urls.update(_extract_urls(str(highlight)))
+    for highlight in _extra_highlights(profile):
+        trusted_urls.update(_extract_urls(highlight))
+    trusted_urls.update(_extract_urls(_profile_text(config, "greeting_preference")))
     return trusted_urls
 
 
@@ -235,13 +309,37 @@ def _notify(config: dict, message: str, *, error: bool = False) -> None:
         callback(message)
 
 
+_BIDI_CONTROL_CHARACTERS = frozenset(
+    chr(code) for code in (*range(0x202A, 0x202F), *range(0x2066, 0x206A))
+)
+
+
+def _strip_control_characters(text: str) -> str:
+    """Drop Cc/bidi controls from model text; keep whitespace and ZWJ.
+
+    ANSI escapes could repaint the confirmation terminal and bidi
+    overrides could make the confirmed greeting differ from what is
+    actually sent to HR. Tab/newline/carriage return stay untouched.
+    """
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    return "".join(
+        char
+        for char in text
+        if char in "\t\n\r"
+        or (
+            char not in _BIDI_CONTROL_CHARACTERS
+            and unicodedata.category(char) != "Cc"
+        )
+    )
+
+
 def _json_greeting_text(value: object, _depth: int = 0) -> str | None:
     # Provider wrappers nest a few levels at most; cap recursion so a
     # deeply nested payload degrades to "no greeting" instead of crashing.
     if _depth > 20:
         return None
     if isinstance(value, str):
-        return value.strip() or None
+        return _strip_control_characters(value).strip() or None
     if isinstance(value, list):
         for item in value:
             nested = _json_greeting_text(item, _depth + 1)
@@ -250,11 +348,7 @@ def _json_greeting_text(value: object, _depth: int = 0) -> str | None:
         return None
     if not isinstance(value, dict):
         return None
-    for key in ("greeting", "message", "text", "content"):
-        nested = _json_greeting_text(value.get(key), _depth + 1)
-        if nested:
-            return nested
-    for key in ("data", "result", "output"):
+    for key in ("greeting", "message", "text", "content", "data", "result", "output"):
         nested = _json_greeting_text(value.get(key), _depth + 1)
         if nested:
             return nested
@@ -308,6 +402,7 @@ def _normalize_greeting_response(response: str | None) -> str | None:
     if parsed_greeting is not None:
         greeting = parsed_greeting
 
+    greeting = _strip_control_characters(greeting)
     greeting = re.sub(
         r"^\s*(?:最终)?(?:打招呼语|招呼语|消息内容|回复)\s*[:：]\s*",
         "",
@@ -418,7 +513,9 @@ def _parse_review_response(response: str | None) -> dict | None:
         if not 1 <= avg <= 10:
             continue
         parsed["avg"] = avg
-        parsed["critique"] = str(parsed.get("critique") or "")
+        parsed["critique"] = _strip_control_characters(
+            str(parsed.get("critique") or "")
+        ).strip()
         return parsed
     return None
 
@@ -446,7 +543,7 @@ def _review_greeting(
         company=job["company"],
         greeting=greeting,
         greeting_preference=_truncate_prompt_text(
-            config.get("profile", {}).get("greeting_preference", "") or "（无额外偏好）", 500,
+            _profile_text(config, "greeting_preference") or "（无额外偏好）", 500,
         ),
         question_review_rule=(
             "该用户明确要求不提问，不得建议补问句或反问。"
@@ -476,9 +573,9 @@ def _generate_greeting_once(
 
     # Build extra highlights from config (portfolio URL, personal strengths, etc.)
     profile_cfg = config.get("profile", {})
-    highlights = profile_cfg.get("extra_highlights", [])
     portfolio_url = profile_cfg.get("portfolio_url", "")
-    highlight_lines = [f"- {h}" for h in highlights]
+    highlight_lines = [f"- {h}" for h in _extra_highlights(profile_cfg)]
+    portfolio_url = _profile_text(config, "portfolio_url")
     portfolio_context = f"{job.get('title', '')} {job.get('jd', '')}".lower()
     portfolio_requested = any(
         keyword in portfolio_context
@@ -508,7 +605,7 @@ def _generate_greeting_once(
             or "（暂无）"
         ),
         greeting_preference=_truncate_prompt_text(
-            profile_cfg.get("greeting_preference", "") or "（无额外偏好）",
+            _profile_text(config, "greeting_preference") or "（无额外偏好）",
             500,
         ),
         question_rule=(
@@ -536,7 +633,7 @@ def _generate_greeting_once(
 
 
 def _has_no_question_preference(config: dict) -> bool:
-    preference = str(config.get("profile", {}).get("greeting_preference", ""))
+    preference = _profile_text(config, "greeting_preference")
     # Only a clear global prohibition; e.g. “不主动询问薪资” is not a ban on all questions.
     return bool(re.search(
         r"(?:^|[，,。；;\s])(?:请)?(?:不要问问题|不要提问|不提问|不问问题|不用问句|不要问句)(?=$|[，,。；;！!\s])",
@@ -650,6 +747,26 @@ def _generate_with_token_retry(
             )
             return None
         raise
+
+
+def _greeting_review_threshold(ai_cfg: dict) -> float:
+    """Normalize the review threshold; malformed values fall back to 7.0.
+
+    A hand-edited YAML value such as ``greeting_review_threshold: high``
+    (or a mapping/list/null) used to reach the ``avg < threshold``
+    comparison verbatim and raise TypeError after the greeting was already
+    generated but before it was saved, aborting the whole batch. Numeric
+    strings keep their value; bool and non-finite values are malformed
+    (``True`` silently acted as 1, ``nan`` disabled critiques entirely).
+    """
+    raw = ai_cfg.get("greeting_review_threshold", 7.0)
+    if isinstance(raw, bool):
+        return 7.0
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return 7.0
+    return value if math.isfinite(value) else 7.0
 
 
 def greeting_config_error(config: dict) -> str:
@@ -773,7 +890,7 @@ def generate_greetings(config: dict, job_ids: list[str] | None = None, db_path=N
         resume_summary = f"{graduation_context}\n\n{resume_summary}"
 
     ai_cfg = config.get("ai", {})
-    review_threshold = ai_cfg.get("greeting_review_threshold", 7.0)
+    review_threshold = _greeting_review_threshold(ai_cfg)
     style_suggestions_enabled = ai_enabled and ai_cfg.get("greeting_style_suggestions", False) is not False
 
     recent_rows = db.execute(

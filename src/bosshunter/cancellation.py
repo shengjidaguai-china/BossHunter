@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from queue import Empty, Queue
 from threading import Event, Thread
 from typing import Callable, TypeVar
@@ -46,6 +47,17 @@ def run_cancellable(
     if stop_event.is_set():
         raise OperationCancelled("用户已请求停止")
 
+    # A non-finite or non-numeric interval must not reach Queue.get: inf
+    # overflows the wait, nan busy-spins, and a bad type would only raise
+    # after the worker thread has already started. Fall back to the default.
+    try:
+        timeout = float(poll_seconds)
+    except (TypeError, ValueError):
+        timeout = 0.1
+    if not math.isfinite(timeout):
+        timeout = 0.1
+    timeout = max(timeout, 0.01)
+
     results: Queue[tuple[bool, object]] = Queue(maxsize=1)
 
     def worker() -> None:
@@ -56,7 +68,6 @@ def run_cancellable(
 
     Thread(target=worker, name="bosshunter-cancellable-call", daemon=True).start()
 
-    timeout = max(float(poll_seconds), 0.01)
     while True:
         if stop_event.is_set():
             raise OperationCancelled("用户已请求停止")

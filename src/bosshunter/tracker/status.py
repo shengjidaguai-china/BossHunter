@@ -64,7 +64,7 @@ def show_status() -> None:
     table.add_column("占比", width=8, justify="right")
 
     for status, count in sorted(stats.items(), key=lambda x: list(STATUS_LABELS.keys()).index(x[0]) if x[0] in STATUS_LABELS else 99):
-        label = STATUS_LABELS.get(status, status)
+        label = STATUS_LABELS.get(status) or (str(status) if status else "未知状态")
         style = STATUS_STYLES.get(status, "")
         pct = f"{count/total*100:.0f}%" if total > 0 else "0%"
         # Unknown statuses have no style; "[]label[/]" is invalid Rich markup,
@@ -248,10 +248,22 @@ def _build_history_panel(history: list[dict]) -> Panel:
     """Build recent activity panel."""
     lines = []
     for row in history:
-        ts = row["created_at"][11:16] if row["created_at"] and len(row["created_at"]) > 16 else "??:??"
         action = HISTORY_ACTION_LABELS.get(row["action"], escape(str(row["action"] or "")))
         company = escape((row["company"] or "")[:8])
         title = escape((row["title"] or "")[:12])
+        # created_at is a TIMESTAMP column: manually edited/imported rows can
+        # hold integer/float epochs or blobs, which have no len()/slice text.
+        created_at = row["created_at"]
+        candidate = created_at[11:16] if isinstance(created_at, str) and len(created_at) > 16 else ""
+        ts = (
+            candidate
+            if len(candidate) == 5
+            and candidate[2] == ":"
+            and candidate[:2].isascii() and candidate[:2].isdigit()
+            and candidate[3:].isascii() and candidate[3:].isdigit()
+            and int(candidate[:2]) <= 23 and int(candidate[3:]) <= 59
+            else "??:??"
+        )
         lines.append(f"[dim]{ts}[/dim] {action} → {company} {title}")
 
     text = "\n".join(lines)

@@ -1,5 +1,6 @@
 """Sender module - Auto-send greetings with throttle control."""
 
+import math
 import time
 from bosshunter.employment import internship_rejection
 from contextlib import nullcontext
@@ -22,7 +23,8 @@ from bosshunter.browser import (
     wait_for_load,
 )
 from bosshunter.db import (
-    get_db, get_jobs_ready_to_send, update_job_status, update_job_last_error,
+    count_today_sent, get_db, get_jobs_ready_to_send, update_job_status, update_job_last_error,
+    get_db, get_jobs_ready_to_send, update_job_last_error,
     add_history, add_risk_event, set_platform_safety_lock,
 )
 from bosshunter.collection.capabilities import platform_supports
@@ -474,8 +476,12 @@ def _wait_for_chat_page(
                 return {"success": True, "target_id": target_id}
         if job is not None:
             for candidate in get_page_targets():
-                candidate_id = str(candidate.get("targetId") or "")
-                candidate_url = str(candidate.get("url") or "")
+                if not isinstance(candidate, dict):
+                    continue
+                raw_candidate_id = candidate.get("targetId")
+                raw_candidate_url = candidate.get("url")
+                candidate_id = raw_candidate_id if isinstance(raw_candidate_id, str) else ""
+                candidate_url = raw_candidate_url if isinstance(raw_candidate_url, str) else ""
                 if (
                     candidate_id
                     and candidate_id != target_id
@@ -838,6 +844,30 @@ def _sender_progress(throttle_config: dict, text: str) -> None:
         callback(text)
 
 
+def _browse_duration_range(throttle_config: dict) -> tuple[float, float]:
+    """Sanitize browse_duration_min/max from hand-edited config.
+
+    Quoted numbers (``"15"``) are parsed, booleans/containers/non-finite
+    values fall back to the 15/30 defaults, negatives clamp to 0 and an
+    inverted range is swapped, so ``random.uniform`` + sleep never raise.
+    """
+
+    def parse(value, default: float) -> float:
+        if isinstance(value, bool):
+            return default
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return default
+        if not math.isfinite(number):
+            return default
+        return max(number, 0.0)
+
+    low = parse(throttle_config.get("browse_duration_min", 15), 15.0)
+    high = parse(throttle_config.get("browse_duration_max", 30), 30.0)
+    return (low, high) if low <= high else (high, low)
+
+
 def _recontact_conversation_state(target_id: str, job: dict) -> str:
     """Reuse the conservative conversation parser before a recontact send."""
     from bosshunter.executor import recontact
@@ -849,6 +879,25 @@ def _recontact_conversation_state(target_id: str, job: dict) -> str:
 
 
 def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tuple[dict, str | None]:
+    tab_holder: dict[str, str] = {}
+    try:
+        return _send_greeting_once_impl(job, greeting, throttle_config, tab_holder)
+    except BaseException:
+        # Normal return paths close the tab themselves or hand its id to the
+        # caller; only an unexpected exception leaves it orphaned. Close the
+        # current tab (which may be the adopted chat tab) and re-raise.
+        target_id = tab_holder.get("target_id")
+        if target_id:
+            try:
+                close_tab(target_id)
+            except Exception:
+                pass
+        raise
+
+
+def _send_greeting_once_impl(
+    job: dict, greeting: str, throttle_config: dict, tab_holder: dict[str, str]
+) -> tuple[dict, str | None]:
     stop_event = throttle_config.get("_workbench_stop_event")
     existing_only = bool(throttle_config.get("_recontact_existing_only"))
     window_checker = throttle_config.get("_send_window_checker")
@@ -878,6 +927,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
     target_id = new_tab(job["url"], background=True)
     if not target_id:
         return {"success": False, "error": "open_page_failed", "history_detail": "无法打开页面", "skip_backoff": True}, None
+    tab_holder["target_id"] = target_id
 
     _sender_progress(throttle_config, "岗位详情已打开，检查是否仍在招聘") if existing_only else None
 
@@ -885,8 +935,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
         close_tab(target_id)
         return {"success": False, "error": "stopped", "history_detail": "用户已请求停止", "skip_backoff": True}, None
 
-    browse_min = throttle_config.get("browse_duration_min", 15)
-    browse_max = throttle_config.get("browse_duration_max", 30)
+    browse_min, browse_max = _browse_duration_range(throttle_config)
     if throttle_config.get("browse_before_greet", True):
         import random
         browse_time = random.uniform(browse_min, browse_max)
@@ -964,6 +1013,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
     )
     if chat_ready.get("success"):
         target_id = _adopt_chat_target(target_id, chat_ready)
+        tab_holder["target_id"] = target_id
     if chat_ready.get("error") == "stopped":
         return chat_ready, None
     if not chat_ready.get("success") and not existing_only and contact_action not in {
@@ -997,6 +1047,7 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
             )
             if chat_ready.get("success"):
                 target_id = _adopt_chat_target(target_id, chat_ready)
+                tab_holder["target_id"] = target_id
             if chat_ready.get("error") == "stopped":
                 return chat_ready, None
 
@@ -1220,6 +1271,23 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
     }, target_id
 
 
+def _record_send_status(db, job_id: str, status: str) -> bool:
+    """Write the send outcome only if the job is still awaiting send.
+
+    Sending takes a while (browse, wait, page interactions); meanwhile the
+    user may manually change the status or the monitor may mark the job
+    replied/rejected. Those newer states must not be overwritten by the
+    stale send outcome. Returns True when the status was updated.
+    """
+    cursor = db.execute(
+        "UPDATE jobs SET status = ?, updated_at = CURRENT_TIMESTAMP "
+        "WHERE id = ? AND deleted_at IS NULL AND status IN ('ready', 'approved')",
+        (status, job_id),
+    )
+    db.commit()
+    return cursor.rowcount == 1
+
+
 def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     """Send generated greetings. Returns count of successfully sent.
 
@@ -1315,11 +1383,8 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
     interval_min = throttle_config.get("interval_min", 60)
     interval_max = throttle_config.get("interval_max", 180)
 
-    # Count today's sent
-    today_sent = db.execute(
-        "SELECT COUNT(*) as cnt FROM history WHERE action IN ('sent','follow_up_sent') AND date(created_at)=date('now')"
-    ).fetchone()
-    already_sent = today_sent["cnt"] if today_sent else 0
+    # Count today's sent using the shared +08:00 business day
+    already_sent = count_today_sent(db)
 
     remaining_quota = daily_limit - already_sent
     send_report["already_sent"] = already_sent
@@ -1359,6 +1424,17 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                 send_report["stop_reason"] = "stopped"
                 break
 
+            # Recheck inside the loop: CLI/workbench and recontact can share the
+            # same SQLite file, so the pre-loop snapshot alone can over-send.
+            live_sent = count_today_sent(db)
+            if live_sent >= int(daily_limit):
+                console.print(f"[yellow]循环中复核：今日已达发送上限 ({daily_limit})，结束发送[/yellow]")
+                send_report["already_sent"] = live_sent
+                send_report["remaining_quota"] = 0
+                send_report["quota_deferred_count"] += len(jobs_to_send) - index
+                send_report["stop_reason"] = "daily_limit"
+                break
+
             current_job = f"{job.get('company') or '公司未知'}｜{job.get('title') or '职位未知'}"
             next_job = jobs_to_send[index + 1] if index + 1 < len(jobs_to_send) else None
             next_label = (
@@ -1395,8 +1471,8 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                     job = dict(row)
                 greeting = job.get("greeting", "")
                 if not greeting:
-                    update_job_status(db, job["id"], "error")
-                    update_job_last_error(db, job["id"], "该岗位没有已生成的招呼语，无法发送", "no_greeting")
+                    if _record_send_status(db, job["id"], "error"):
+                        update_job_last_error(db, job["id"], "该岗位没有已生成的招呼语，无法发送", "no_greeting")
                     send_report["attempted_count"] += 1
                     send_report["failed_count"] += 1
                     progress.update(task, advance=1)
@@ -1440,8 +1516,8 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
 
                 if result_data.get("success"):
                     throttle.mark()
-                    update_job_status(db, job["id"], "sent")
-                    update_job_last_error(db, job["id"], "")
+                    if _record_send_status(db, job["id"], "sent"):
+                        update_job_last_error(db, job["id"], "")
                     add_history(db, job["id"], "sent", greeting[:50])
                     sent_count += 1
                     send_report["sent_count"] = sent_count
@@ -1454,8 +1530,8 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
                         break
                     send_report["failed_count"] += 1
                     history_detail = result_data.get("history_detail", f"发送失败: {error}")
-                    update_job_status(db, job["id"], "error")
-                    update_job_last_error(db, job["id"], history_detail, error)
+                    if _record_send_status(db, job["id"], "error"):
+                        update_job_last_error(db, job["id"], history_detail, error)
                     add_history(db, job["id"], "error", history_detail)
                     if result_data.get("skip_backoff"):
                         progress.update(task, advance=1)

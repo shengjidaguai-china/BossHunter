@@ -41,6 +41,7 @@ from bosshunter.db import (
     prune_page_progress,
     upsert_page_progress,
 )
+from bosshunter.employment import title_is_internship_role
 from bosshunter.job_filters import matching_blocked_company, matching_deal_breaker
 from bosshunter.throttle import SendWindowChecker, should_take_day_off
 
@@ -48,7 +49,6 @@ from bosshunter.throttle import SendWindowChecker, should_take_day_off
 SEARCH_URL = "https://www.zhaopin.com/sou/jl{city_code}/"
 DETAIL_BASE_URL = "https://www.zhaopin.com"
 CITY_SNAPSHOT_PATH = Path(__file__).resolve().parents[2] / "data" / "zhilian_cities.json"
-_INTERNSHIP_TITLE_TERMS = ("实习", "intern", "internship", "管培")
 LIST_ITEM_CLASSES = ("joblist-box__item", "joblist-item", "job-card")
 TITLE_CLASSES = ("summary-planes__title", "jobinfo__name", "job-name", "job-title")
 SALARY_CLASSES = ("summary-planes__salary", "jobinfo__salary", "job-salary", "salary")
@@ -96,7 +96,7 @@ def load_zhilian_city_snapshot() -> dict[str, Any]:
     """Load the isolated, local-only 智联 city snapshot without network access."""
     try:
         payload = json.loads(CITY_SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (OSError, json.JSONDecodeError, TypeError, RecursionError):
         payload = {}
     cities = payload.get("cities") if isinstance(payload, dict) and isinstance(payload.get("cities"), list) else []
     return {
@@ -110,8 +110,7 @@ def load_zhilian_city_snapshot() -> dict[str, Any]:
 
 def _is_internship(title: str) -> bool:
     """判断岗位是否为实习/管培（只查标题）。"""
-    t = (title or "").lower()
-    return any(s in t for s in _INTERNSHIP_TITLE_TERMS)
+    return title_is_internship_role(title)
 
 
 def _city_name_variants(city: str) -> set[str]:
@@ -370,7 +369,7 @@ def _payload(raw: Any) -> dict[str, Any]:
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             return {}
     return raw if isinstance(raw, dict) else {}
 
@@ -392,6 +391,30 @@ def _parse_total(value: object, fallback: int = 0) -> int:
         return max(int(value), 0)  # type: ignore[arg-type]
     except (TypeError, ValueError, OverflowError):
         return max(fallback, 0)
+def _scalar_text(value: Any) -> str:
+    """API 字段归一化为文本：只接受字符串与数字（不含 bool）。
+
+    平台 API 的字段类型可能漂移成嵌套对象/列表（如 company 为
+    ``{"name": ...}``、salary 为 ``{"min": ..., "max": ...}``），
+    直接 ``str()`` 会把 Python repr 当公司名/薪资入库。这类非标量
+    一律降级为空字符串，由调用方走别名字段回退或必填校验。
+    """
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        return str(value)
+    return ""
+
+
+def _first_scalar_text(item: dict, *keys: str) -> str:
+    """按别名顺序取第一个非空标量文本，畸形主字段不堵住回退。"""
+    for key in keys:
+        text = _scalar_text(item.get(key))
+        if text:
+            return text
+    return ""
 
 
 def _analyze_api_response(http_status: int, content_type: str, body: str) -> dict:
@@ -423,7 +446,7 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
 
     try:
         data = json.loads(stripped)
-    except (json.JSONDecodeError, TypeError):
+    except (json.JSONDecodeError, TypeError, RecursionError):
         return {"ok": False, "level": 1, "signal": "parse_error",
                 "note": "JSON 解析失败", "jobs": [], "total": 0}
 
@@ -951,7 +974,7 @@ class ZhilianCollector:
         if isinstance(value, str):
             try:
                 value = json.loads(value)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, RecursionError):
                 return {}
         return value if isinstance(value, dict) else {}
 
@@ -1103,37 +1126,17 @@ class ZhilianCollector:
         """
         if not isinstance(item, dict):
             return None
-        job_id = str(
-            item.get("number") or item.get("jobId") or item.get("positionId") or ""
-        ).strip()
-        title = str(
-            item.get("jobName") or item.get("positionName") or item.get("name") or ""
-        ).strip()
+        job_id = _first_scalar_text(item, "number", "jobId", "positionId")
+        title = _first_scalar_text(item, "jobName", "positionName", "name")
         if not job_id or not title:
             return None
-        company = str(
-            item.get("companyName") or item.get("company")
-            or item.get("fullCompanyName") or ""
-        ).strip()
-        salary = str(
-            item.get("salary") or item.get("salaryStr")
-            or item.get("jobSalary") or ""
-        ).strip()
-        city_str = str(
-            item.get("cityName") or item.get("workCity")
-            or item.get("city") or city
-        ).strip()
-        jd = str(
-            item.get("jobDesc") or item.get("positionDesc")
-            or item.get("jobDescribe") or ""
-        ).strip()
-        experience = str(
-            item.get("workingExp") or item.get("workYear") or ""
-        ).strip()
-        education = str(
-            item.get("education") or item.get("degree") or ""
-        ).strip()
-        url_str = str(item.get("url") or item.get("positionURL") or "").strip()
+        company = _first_scalar_text(item, "companyName", "company", "fullCompanyName")
+        salary = _first_scalar_text(item, "salary", "salaryStr", "jobSalary")
+        city_str = _first_scalar_text(item, "cityName", "workCity", "city") or city
+        jd = _first_scalar_text(item, "jobDesc", "positionDesc", "jobDescribe")
+        experience = _first_scalar_text(item, "workingExp", "workYear")
+        education = _first_scalar_text(item, "education", "degree")
+        url_str = _first_scalar_text(item, "url", "positionURL")
         if not url_str:
             url_str = _detail_url("", job_id)
         return JobCandidate(
@@ -1418,7 +1421,7 @@ class ZhilianCollector:
                                 raise CollectionError("selector_changed", "智联列表返回格式无效")
                         except CollectionBlockedError as exc:
                             return PlatformCollectionResult(self.platform, "blocked", exc.code, exc.message)
-                        except (CollectionError, json.JSONDecodeError, TypeError) as exc:
+                        except (CollectionError, json.JSONDecodeError, TypeError, RecursionError) as exc:
                             code = exc.code if isinstance(exc, CollectionError) else "selector_changed"
                             message = str(exc) or "智联列表解析失败，可能是页面结构变化"
                             return PlatformCollectionResult(self.platform, "blocked", code, message)
@@ -1478,7 +1481,7 @@ class ZhilianCollector:
                                     final = self._candidate_from_detail(detail, base)
                                     if not final.title or not final.company or not final.url or not final.jd:
                                         raise CollectionError("parse_failed", "智联侧栏详情缺少职位、公司、链接或 JD")
-                                except (CollectionError, json.JSONDecodeError, TypeError, ValueError) as exc:
+                                except (CollectionError, json.JSONDecodeError, TypeError, ValueError, RecursionError) as exc:
                                     hooks.on_parse_failed(str(exc) or "智联侧栏详情解析失败")
                                     continue
                                 salary_reason = self._salary_block_reason(final)
@@ -1563,7 +1566,7 @@ class ZhilianCollector:
                                     raise CollectionError("parse_failed", "智联详情缺少职位、公司、链接或 JD")
                             except CollectionBlockedError as exc:
                                 return PlatformCollectionResult(self.platform, "blocked", exc.code, exc.message)
-                            except (CollectionError, json.JSONDecodeError, TypeError) as exc:
+                            except (CollectionError, json.JSONDecodeError, TypeError, RecursionError) as exc:
                                 hooks.on_parse_failed(str(exc) or "智联详情解析失败")
                                 continue
                             if not hooks.on_candidate(final):

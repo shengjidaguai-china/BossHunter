@@ -1,11 +1,11 @@
 """Monitor module - Watch for HR replies, auto-reply, and send resumes."""
 
+import math
 import time
 import json
 import re
 
 from rich.console import Console
-from rich.markup import escape
 
 from bosshunter.ai.credentials import call_anthropic_text
 from bosshunter.browser import new_tab, close_tab, evaluate, click, wait_for_load, get_page_info
@@ -17,7 +17,7 @@ from bosshunter.cancellation import (
 )
 from bosshunter.db import (
     get_db, get_jobs_by_status,
-    update_job_status, add_history, add_risk_event, set_platform_safety_lock,
+    add_history, add_risk_event, set_platform_safety_lock,
 )
 from bosshunter.throttle import RequestThrottle, SendWindowChecker
 from bosshunter.platform_safety import (
@@ -27,6 +27,24 @@ from bosshunter.platform_safety import (
 )
 
 console = Console()
+
+
+def _record_monitor_status(db, job_id: str, status: str, allowed_from: tuple[str, ...]) -> bool:
+    """CAS status write-back: only advance from an expected current status.
+
+    Monitor decisions are based on snapshots taken before slow page/AI work;
+    a manual status change or a concurrent advance meanwhile must not be
+    overwritten by the stale write-back. Returns whether the row changed.
+    """
+    placeholders = ", ".join("?" for _ in allowed_from)
+    changed = db.execute(
+        "UPDATE jobs SET status = ?, updated_at = CURRENT_TIMESTAMP "
+        f"WHERE id = ? AND deleted_at IS NULL AND status IN ({placeholders})",
+        (status, job_id, *allowed_from),
+    ).rowcount
+    db.commit()
+    return bool(changed)
+
 
 PORTFOLIO_URL = None  # Set via config: profile.portfolio_url
 _SHARED_MONITOR_TARGETS: set[str] = set()
@@ -40,12 +58,42 @@ def close_tab(target_id: str) -> bool:
     return _browser_close_tab(target_id)
 
 
+def _config_bool(value: object, *, default: bool) -> bool:
+    """Parse a boolean config switch; quoted YAML strings must not enable it."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"false", "off", "no", "0"}:
+            return False
+        if normalized in {"true", "on", "yes", "1"}:
+            return True
+    return default
+def _close_tab_on_error(tab_holder: dict) -> None:
+    """Close the tab recorded in ``tab_holder`` without masking the real error.
+
+    Long monitor flows close their tab manually on every return path; this is
+    only for the exception path, where the target id would otherwise be lost
+    with the stack frame and the tab leaked. Closing an already-closed tab is
+    harmless (the client degrades HTTP errors to False), and the shared chat
+    tab stays alive via ``close_tab`` above.
+    """
+    target_id = tab_holder.get("target_id")
+    if target_id:
+        try:
+            close_tab(str(target_id))
+        except Exception:
+            pass
+
+
 def get_boss_operation_interval_multiplier(config: dict) -> float:
     """Return the bounded BOSS page-operation interval multiplier."""
     raw_value = config.get("collection", {}).get("collection_delay_multiplier", 1.5)
     try:
         value = float(raw_value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         value = 1.5
     return min(max(value, 1.0), 5.0)
 
@@ -53,7 +101,7 @@ def get_boss_operation_interval_multiplier(config: dict) -> float:
 def _positive_interval_seconds(value: object, default: float) -> float:
     try:
         parsed = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         parsed = default
     return max(parsed, 1.0)
 
@@ -70,9 +118,31 @@ def get_effective_monitor_interval_minutes(
     )
     try:
         interval = float(raw_interval)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         interval = 30.0
     return max(interval, 1.0) * get_boss_operation_interval_multiplier(config)
+
+
+def _follow_up_interval_hours(config: dict) -> float:
+    """Return a safe follow-up interval; malformed config falls back to 48h.
+
+    A raw value goes straight into ``timedelta(hours=...)``: quoted strings,
+    containers and None raise TypeError, inf/nan/huge ints raise
+    OverflowError/ValueError, and zero/negative values make every sent job
+    immediately stale. Numeric strings keep their value; the result is
+    capped at 720h (30 days, same bound as recontact).
+    """
+    follow_up_cfg = config.get("follow_up", {})
+    raw_value = follow_up_cfg.get("interval_hours", 48) if isinstance(follow_up_cfg, dict) else 48
+    if isinstance(raw_value, bool):
+        return 48.0
+    try:
+        hours = float(raw_value)
+    except (TypeError, ValueError, OverflowError):
+        return 48.0
+    if not math.isfinite(hours) or hours <= 0:
+        return 48.0
+    return min(hours, 720.0)
 
 
 # JS: Extract chat list with full message context
@@ -319,7 +389,7 @@ def _call_claude(prompt: str, config: dict) -> str | None:
     except OperationCancelled:
         raise
     except Exception as e:
-        console.print(f"[red]API 调用失败: {escape(str(e))}[/red]")
+        console.print(f"[red]API 调用失败: {e}[/red]")
         return None
 
 
@@ -421,9 +491,19 @@ def _open_monitor_tab(url: str, config: dict, *, background: bool = True) -> str
             raise MonitorRiskDetected(exc.reason) from exc
     _monitor_progress(config, "正在打开已有聊天列表" if "/chat" in url else "正在打开岗位页面")
     target_id = new_tab(url, background=background)
-    if throttle is not None and hasattr(throttle, "mark"):
-        # Record attempts as well as successful opens so retries cannot become a burst.
-        throttle.mark()
+    try:
+        if throttle is not None and hasattr(throttle, "mark"):
+            # Record attempts as well as successful opens so retries cannot become a burst.
+            throttle.mark()
+    except BaseException:
+        # The caller never receives the id when recording the attempt fails,
+        # so close the fresh tab here instead of leaking it.
+        if target_id:
+            try:
+                close_tab(str(target_id))
+            except Exception:
+                pass
+        raise
     return target_id
 
 
@@ -433,6 +513,9 @@ def _get_monitor_chat_target(chat_url: str, config: dict) -> tuple[str | None, b
         return _open_monitor_tab(chat_url, config), False
 
     runtime_state = config.setdefault("_monitor_runtime_state", {})
+    if not isinstance(runtime_state, dict):
+        runtime_state = {}
+        config["_monitor_runtime_state"] = runtime_state
     target_id = runtime_state.get("chat_target_id")
     if target_id:
         try:
@@ -440,7 +523,10 @@ def _get_monitor_chat_target(chat_url: str, config: dict) -> tuple[str | None, b
                 return str(target_id), True
         except Exception:
             pass
-        runtime_state.pop("chat_target_id", None)
+        # Forget *and close* the stale tab: merely popping the id leaked a
+        # still-live tab and left it in the shared set, where close_tab
+        # would keep it alive forever.
+        _discard_monitor_chat_target(config, str(target_id))
 
     target_id = _open_monitor_tab(chat_url, config)
     if target_id:
@@ -887,7 +973,9 @@ def _check_if_i_already_replied(messages: list[dict]) -> bool:
 
 def _check_if_portfolio_sent(messages: list[dict], portfolio_url: str = "") -> bool:
     """Check if portfolio URL was already sent in conversation."""
-    if not portfolio_url:
+    if not isinstance(portfolio_url, str) or not portfolio_url:
+        # Unset or malformed (mapping/list/number from hand-edited YAML):
+        # never crash on ``in`` or send its repr to HR.
         return True  # No portfolio configured, treat as already sent
     for msg in messages:
         if msg["sender"] == "me" and portfolio_url in msg["text"]:
@@ -967,6 +1055,16 @@ def _send_message_in_chat(target_id: str, message: str, config: dict | None = No
 
 
 def _open_conversation(job: dict, config: dict) -> str | None:
+    """Open a conversation, closing the job tab if anything raises midway."""
+    tab_holder: dict = {}
+    try:
+        return _open_conversation_impl(job, config, tab_holder)
+    except BaseException:
+        _close_tab_on_error(tab_holder)
+        raise
+
+
+def _open_conversation_impl(job: dict, config: dict, tab_holder: dict) -> str | None:
     """Open a conversation with HR. Returns target_id or None.
 
     Strategies tried in order:
@@ -984,6 +1082,7 @@ def _open_conversation(job: dict, config: dict) -> str | None:
         for attempt in range(2):
             _monitor_progress(config, f"定位原会话：岗位页面尝试 {attempt + 1}/2")
             target_id = _open_monitor_tab(job_url, config)
+            tab_holder["target_id"] = target_id
             if not target_id:
                 _record_page_failure_unless_stopped(config)
                 if attempt == 0:
@@ -1036,10 +1135,13 @@ def _open_conversation(job: dict, config: dict) -> str | None:
                     return None
                 # Verify we're in a chat page
                 info = get_page_info(target_id)
-                if info and "chat" in (info.get("url") or ""):
+                page_url = info.get("url") if info else None
+                if not isinstance(page_url, str):
+                    page_url = ""
+                if "chat" in page_url:
                     return target_id
                 # Sometimes click navigates to chat
-                if info and "zhipin.com" in (info.get("url") or ""):
+                if "zhipin.com" in page_url:
                     return target_id
 
             close_tab(target_id)
@@ -1060,6 +1162,24 @@ def _open_conversation_from_chat_list(
     *,
     background: bool = True,
 ) -> str | None:
+    """Open from the chat list, closing the list tab if anything raises."""
+    tab_holder: dict = {}
+    try:
+        return _open_conversation_from_chat_list_impl(
+            job, config, background=background, tab_holder=tab_holder,
+        )
+    except BaseException:
+        _close_tab_on_error(tab_holder)
+        raise
+
+
+def _open_conversation_from_chat_list_impl(
+    job: dict,
+    config: dict,
+    *,
+    background: bool = True,
+    tab_holder: dict,
+) -> str | None:
     """Open conversation from chat list. Matches by name+company, then company-only fallback."""
     if stop_requested(config):
         return None
@@ -1071,6 +1191,7 @@ def _open_conversation_from_chat_list(
     monitor_cfg = config.get("monitor", {})
     chat_url = monitor_cfg.get("chat_url", "https://www.zhipin.com/web/geek/chat")
     target_id = _open_monitor_tab(chat_url, config, background=background)
+    tab_holder["target_id"] = target_id
     if not target_id:
         _record_page_failure_unless_stopped(config)
         return None
@@ -1238,10 +1359,10 @@ def _deliver_resume_to_chat(target_id: str) -> bool:
         return False
 
     if not dialog_data.get("success"):
-        console.print(f"[dim]    简历选择框未出现: {escape(str(dialog_data.get('error', '')))}[/dim]")
+        console.print(f"[dim]    简历选择框未出现: {dialog_data.get('error', '')}[/dim]")
         return False
 
-    console.print(f"[dim]    可选简历: {escape(str(dialog_data.get('names', [])))}[/dim]")
+    console.print(f"[dim]    可选简历: {dialog_data.get('names', [])}[/dim]")
 
     # Select first resume item
     if not click(target_id, ".choose-resume-dialog .list-item"):
@@ -1267,12 +1388,47 @@ def _deliver_resume_to_chat(target_id: str) -> bool:
     return True  # Optimistic - resume dialog appeared and we clicked send
 
 
+def _cleanup_monitor_check_on_error(holder: dict) -> None:
+    """Best-effort tab/db cleanup after a monitor check raised.
+
+    Cleanup failures are suppressed so they never mask the original error.
+    The chat-list tab is discarded (forgetting any reusable-tab state);
+    a conversation tab goes through close_tab, which keeps the shared
+    monitor tab alive.
+    """
+    target_id = holder.get("target_id")
+    if target_id:
+        try:
+            if holder.get("discard_target"):
+                _discard_monitor_chat_target(holder["config"], target_id)
+            else:
+                close_tab(target_id)
+        except Exception:
+            pass
+    db = holder.get("db")
+    if db is not None:
+        try:
+            db.close()
+        except Exception:
+            pass
+
+
 def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) -> list[dict]:
+    holder: dict = {"config": config, "discard_target": True}
+    try:
+        return _check_boss_replies_impl(config, tracked_jobs, holder)
+    except BaseException:
+        _cleanup_monitor_check_on_error(holder)
+        raise
+
+
+def _check_boss_replies_impl(config: dict, tracked_jobs: list[dict] | None, holder: dict) -> list[dict]:
     """Open BOSS chat page and detect conversations with HR replies.
 
     Returns list of conversations with replies (including matched job info).
     """
     db = get_db()
+    holder["db"] = db
     if stop_requested(config):
         db.close()
         return []
@@ -1301,6 +1457,8 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
 
     # Open chat page
     target_id, reused_chat_target = _get_monitor_chat_target(chat_url, config)
+    if target_id:
+        holder["target_id"] = target_id
     if not target_id:
         console.print("[red]无法打开聊天页面[/red]")
         db.close()
@@ -1312,6 +1470,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
         or not _wait_for_page_or_stop(target_id, config, timeout=10)
     ):
         _discard_monitor_chat_target(config, target_id)
+        holder["target_id"] = None
         db.close()
         if not stop_requested(config):
             _monitor_safety_guard(config).record_page_failure()
@@ -1320,10 +1479,12 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
         _inspect_monitor_page(target_id, config)
     except MonitorRiskDetected:
         _discard_monitor_chat_target(config, target_id)
+        holder["target_id"] = None
         db.close()
         raise
     if not reused_chat_target and _wait_or_stop(config, 2):
         _discard_monitor_chat_target(config, target_id)
+        holder["target_id"] = None
         db.close()
         return []
 
@@ -1331,6 +1492,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
     raw = evaluate(target_id, JS_EXTRACT_CHAT_LIST)
     if not config.get("_monitor_reuse_chat_tab"):
         close_tab(target_id)
+        holder["target_id"] = None
     if stop_requested(config):
         db.close()
         return []
@@ -1339,6 +1501,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
         console.print("[yellow]未能获取聊天列表[/yellow]")
         if config.get("_monitor_reuse_chat_tab"):
             _discard_monitor_chat_target(config, target_id)
+        holder["target_id"] = None
         db.close()
         _monitor_safety_guard(config).record_page_failure()
         return []
@@ -1349,6 +1512,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
         console.print("[yellow]聊天列表解析失败[/yellow]")
         if config.get("_monitor_reuse_chat_tab"):
             _discard_monitor_chat_target(config, target_id)
+        holder["target_id"] = None
         db.close()
         _monitor_safety_guard(config).record_page_failure()
         return []
@@ -1357,6 +1521,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
         console.print("[yellow]聊天列表格式异常[/yellow]")
         if config.get("_monitor_reuse_chat_tab"):
             _discard_monitor_chat_target(config, target_id)
+        holder["target_id"] = None
         db.close()
         _monitor_safety_guard(config).record_page_failure()
         return []
@@ -1426,7 +1591,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
                     continue
                 results.append({"job": matched_job, "conversation": conv})
                 console.print(
-                    f"[green]  ✓ {escape(str(matched_job['company']))} - {escape(str(matched_job['title']))} 有待同步的已发送回复[/green]"
+                    f"[green]  ✓ {matched_job['company']} - {matched_job['title']} 有待同步的已发送回复[/green]"
                 )
                 if len(results) >= max_conversations:
                     console.print(f"[dim]本轮已达到对话处理上限 {max_conversations}[/dim]")
@@ -1438,19 +1603,19 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
             pending = _get_unresolved_pending_reply(db, matched_job["id"])
             if pending and _pending_matches_chat_list(_row_text(pending, "detail"), conv):
                 console.print(
-                    f"[dim]  跳过已有待确认回复: {escape(str(matched_job['company']))} - {escape(str(matched_job['title']))}[/dim]"
+                    f"[dim]  跳过已有待确认回复: {matched_job['company']} - {matched_job['title']}[/dim]"
                 )
                 continue
             handled = _get_latest_handled_reply(db, matched_job["id"])
             if handled and _handled_reply_matches_chat_list(_row_text(handled, "detail"), conv):
                 console.print(
-                    f"[dim]  跳过已处理的相同HR消息: {escape(str(matched_job['company']))} - {escape(str(matched_job['title']))}[/dim]"
+                    f"[dim]  跳过已处理的相同HR消息: {matched_job['company']} - {matched_job['title']}[/dim]"
                 )
                 continue
 
             # Update status to replied if it was 'sent'
             if matched_job.get("status") == "sent":
-                update_job_status(db, matched_job["id"], "replied")
+                _record_monitor_status(db, matched_job["id"], "replied", ("sent",))
                 add_history(
                     db,
                     matched_job["id"],
@@ -1463,7 +1628,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
                 "conversation": conv,
             })
             console.print(
-                f"[green]  ✓ {escape(str(matched_job['company']))} - {escape(str(matched_job['title']))} 有新回复[/green]"
+                f"[green]  ✓ {matched_job['company']} - {matched_job['title']} 有新回复[/green]"
             )
             if len(results) >= max_conversations:
                 console.print(f"[dim]本轮已达到对话处理上限 {max_conversations}[/dim]")
@@ -1547,7 +1712,8 @@ def _open_scanned_conversation(
         page_info = get_page_info(target_id)
     except Exception:
         return None
-    if not page_info or "chat" not in str(page_info.get("url") or ""):
+    page_url = page_info.get("url") if page_info else None
+    if not isinstance(page_url, str) or "chat" not in page_url:
         return None
 
     raw_index = (conversation or {}).get("element_index", -1)
@@ -1593,6 +1759,18 @@ def _open_scanned_conversation(
 
 
 def _handle_conversation(job: dict, config: dict, conversation: dict | None = None) -> str:
+    """Handle one conversation, closing its tab if anything raises midway."""
+    tab_holder: dict = {}
+    try:
+        return _handle_conversation_impl(job, config, conversation, tab_holder)
+    except BaseException:
+        _close_tab_on_error(tab_holder)
+        raise
+
+
+def _handle_conversation_impl(
+    job: dict, config: dict, conversation: dict | None, tab_holder: dict,
+) -> str:
     """Handle a single conversation that has an HR reply.
 
     Returns action taken: 'stopped', 'recorded_user_reply', 'skipped_user_replied',
@@ -1602,7 +1780,7 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
     """
     if stop_requested(config):
         return "stopped"
-    console.print(f"\n  [bold]处理: {escape(str(job['company']))} - {escape(str(job['title']))}[/bold]")
+    console.print(f"\n  [bold]处理: {job['company']} - {job['title']}[/bold]")
 
     # Prefer the already-open chat list row from this scan. Falling back keeps
     # CLI/legacy callers working while Web monitoring avoids a duplicate page open.
@@ -1614,6 +1792,7 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
             return "stopped"
         console.print("[yellow]    无法打开对话[/yellow]")
         return "failed"
+    tab_holder["target_id"] = target_id
 
     if _wait_or_stop(config, 2):
         close_tab(target_id)
@@ -1729,7 +1908,10 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
             return "stopped"
         console.print("[dim]    HR已拒绝，标记并停止跟踪[/dim]")
         db = get_db()
-        update_job_status(db, job["id"], "rejected")
+        _record_monitor_status(
+            db, job["id"], "rejected",
+            ("sent", "replied", "resume_sent", "follow_up_sent", "needs_resume"),
+        )
         add_history(db, job["id"], "rejected", "HR回复拒绝")
         db.close()
         close_tab(target_id)
@@ -1763,13 +1945,13 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
         except Exception as exc:
             resume_path = None
             resume_failure_reason = f"生成过程发生异常：{exc}"
-            console.print(f"[red]    定制简历生成异常：{escape(str(exc))}[/red]")
+            console.print(f"[red]    定制简历生成异常：{exc}[/red]")
         if stop_requested(config):
             close_tab(target_id)
             return "stopped"
         if resume_path:
-            console.print(f"[bold green]    ✓ 定制简历已生成: {escape(str(resume_path))}[/bold green]")
-            console.print(f"[bold yellow]    ⚠ 请手动发送上述简历给 {escape(str(job['company']))} HR[/bold yellow]")
+            console.print(f"[bold green]    ✓ 定制简历已生成: {resume_path}[/bold green]")
+            console.print(f"[bold yellow]    ⚠ 请手动发送上述简历给 {job['company']} HR[/bold yellow]")
         else:
             console.print("[yellow]    ! 定制简历生成失败，请手动处理[/yellow]")
 
@@ -1778,7 +1960,8 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
         # Card-triggered requests are always recognition-only.
         portfolio_status = "未自动发送在线简历"
         if not resume_request_from_card:
-            portfolio_url = config.get("profile", {}).get("portfolio_url", "")
+            _raw_portfolio_url = config.get("profile", {}).get("portfolio_url", "")
+            portfolio_url = _raw_portfolio_url.strip() if isinstance(_raw_portfolio_url, str) else ""
             auto_reply_enabled = config.get("monitor", {}).get(
                 "auto_reply_hr_questions",
                 False,
@@ -1837,7 +2020,10 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
             close_tab(target_id)
             return "stopped"
         db = get_db()
-        update_job_status(db, job["id"], "needs_resume")
+        _record_monitor_status(
+            db, job["id"], "needs_resume",
+            ("sent", "replied", "follow_up_sent", "needs_resume"),
+        )
         add_history(db, job["id"], "needs_resume", history_detail)
         db.close()
 
@@ -1867,9 +2053,9 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
         close_tab(target_id)
         return "failed"
 
-    console.print(f"[dim]    回复内容: {escape(reply[:80])}...[/dim]")
+    console.print(f"[dim]    回复内容: {reply[:80]}...[/dim]")
 
-    if not config.get("monitor", {}).get("auto_reply_hr_questions", False):
+    if not _config_bool(config.get("monitor", {}).get("auto_reply_hr_questions", False), default=False):
         if stop_requested(config):
             close_tab(target_id)
             return "stopped"
@@ -2010,7 +2196,7 @@ def _record_external_user_reply(
         ):
             return False
         if str(job.get("status") or "") == "sent":
-            update_job_status(db, job["id"], "replied")
+            _record_monitor_status(db, job["id"], "replied", ("sent",))
         add_history(db, job["id"], "replied", detail)
         return True
     finally:
@@ -2123,6 +2309,15 @@ def _has_dismissed_pending_reply(db, job_id: str, messages: list[dict] | None = 
 
 
 def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None) -> int:
+    holder: dict = {"config": config}
+    try:
+        return _check_follow_ups_impl(config, throttle, replied_job_ids, holder)
+    except BaseException:
+        _cleanup_monitor_check_on_error(holder)
+        raise
+
+
+def _check_follow_ups_impl(config: dict, throttle, replied_job_ids: set | None, holder: dict) -> int:
     """Send a follow-up message to jobs that have been in 'sent' status for configured hours with no HR reply.
 
     replied_job_ids: set of job IDs that already had HR replies this cycle — always skip these.
@@ -2135,18 +2330,19 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
     if stop_event and stop_event.is_set():
         return 0
     follow_up_cfg = config.get("follow_up", {})
-    if not follow_up_cfg.get("enabled", False):
+    if not _config_bool(follow_up_cfg.get("enabled", False), default=False):
         return 0
 
     # Skip weekends if configured
-    if follow_up_cfg.get("skip_weekends", True):
+    if _config_bool(follow_up_cfg.get("skip_weekends", True), default=True):
         today = datetime.now().weekday()
         if today >= 5:  # Saturday=5, Sunday=6
             return 0
 
-    interval_hours = follow_up_cfg.get("interval_hours", 48)
+    interval_hours = _follow_up_interval_hours(config)
 
     db = get_db()
+    holder["db"] = db
     sent_jobs = get_jobs_by_status(db, "sent")
 
     if not sent_jobs:
@@ -2158,7 +2354,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
     for job in sent_jobs:
         # Skip any job that already had an HR reply this cycle
         if replied_job_ids and job["id"] in replied_job_ids:
-            console.print(f"[dim]  跟进跳过（本轮已有HR回复）: {escape(str(job['company']))}[/dim]")
+            console.print(f"[dim]  跟进跳过（本轮已有HR回复）: {job['company']}[/dim]")
             continue
         updated = job.get("updated_at", "")
         if not updated:
@@ -2174,14 +2370,15 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
         db.close()
         return 0
 
-    console.print(f"\n[cyan]发现 {len(stale_jobs)} 个超过{interval_hours}小时无回复的对话，尝试跟进...[/cyan]")
+    interval_label = int(interval_hours) if interval_hours.is_integer() else interval_hours
+    console.print(f"\n[cyan]发现 {len(stale_jobs)} 个超过{interval_label}小时无回复的对话，尝试跟进...[/cyan]")
 
     count = 0
     for job in stale_jobs:
         if stop_event and stop_event.is_set():
             break
         if _has_follow_up_history(db, job["id"]):
-            console.print(f"[dim]  跟进跳过（已记录过跟进）: {escape(str(job['company']))}[/dim]")
+            console.print(f"[dim]  跟进跳过（已记录过跟进）: {job['company']}[/dim]")
             continue
 
         try:
@@ -2194,6 +2391,8 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
             break
 
         target_id = _open_conversation(job, config)
+        if target_id:
+            holder["target_id"] = target_id
         if not target_id:
             if stop_event and stop_event.is_set():
                 break
@@ -2201,20 +2400,23 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
 
         if _wait_or_stop(config, 2):
             close_tab(target_id)
+            holder["target_id"] = None
             break
 
         if stop_event and stop_event.is_set():
             close_tab(target_id)
+            holder["target_id"] = None
             break
         if _send_message_in_chat(target_id, follow_up_msg, config):
-            console.print(f"[green]  ✓ 跟进: {escape(str(job['company']))} - {escape(str(job['title']))}[/green]")
-            update_job_status(db, job["id"], "follow_up_sent")
+            console.print(f"[green]  ✓ 跟进: {job['company']} - {job['title']}[/green]")
+            _record_monitor_status(db, job["id"], "follow_up_sent", ("sent",))
             add_history(db, job["id"], "follow_up_sent", follow_up_msg[:100])
             count += 1
         else:
-            console.print(f"[yellow]  ! 跟进失败: {escape(str(job['company']))}[/yellow]")
+            console.print(f"[yellow]  ! 跟进失败: {job['company']}[/yellow]")
 
         close_tab(target_id)
+        holder["target_id"] = None
 
     db.close()
     return count
@@ -2222,8 +2424,9 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
 
 def _generate_follow_up(job: dict, config: dict) -> str | None:
     """Generate a short follow-up message via AI."""
-    interval_hours = config.get("follow_up", {}).get("interval_hours", 48)
-    prompt = f"""你是一位求职者，之前在BOSS直聘上给HR发了招呼消息，但{interval_hours}小时没收到回复。请生成一条简短的跟进消息。
+    interval_hours = _follow_up_interval_hours(config)
+    interval_label = int(interval_hours) if interval_hours.is_integer() else interval_hours
+    prompt = f"""你是一位求职者，之前在BOSS直聘上给HR发了招呼消息，但{interval_label}小时没收到回复。请生成一条简短的跟进消息。
 
 ## 岗位信息
 - 职位：{job.get('title', '')}
@@ -2289,7 +2492,7 @@ def monitor_and_send_resumes(config: dict) -> dict:
     try:
         replied_conversations = check_replies(monitor_config)
     except MonitorRiskDetected as exc:
-        console.print(f"[red]⚠ 监测检测到风险信号 {escape(str(exc.kind))}，已立即停止[/red]")
+        console.print(f"[red]⚠ 监测检测到风险信号 {exc.kind}，已立即停止[/red]")
         summary["stop_reason"] = exc.kind
         return summary
     if stop_event and stop_event.is_set():
@@ -2310,7 +2513,7 @@ def monitor_and_send_resumes(config: dict) -> dict:
             try:
                 action = _handle_conversation(job, monitor_config, item.get("conversation"))
             except MonitorRiskDetected as exc:
-                console.print(f"[red]⚠ 监测检测到风险信号 {escape(str(exc.kind))}，已立即停止[/red]")
+                console.print(f"[red]⚠ 监测检测到风险信号 {exc.kind}，已立即停止[/red]")
                 summary["stop_reason"] = exc.kind
                 break
 
@@ -2360,7 +2563,7 @@ def monitor_and_send_resumes(config: dict) -> dict:
     try:
         follow_up_count = _check_follow_ups(monitor_config, throttle, replied_job_ids=replied_job_ids)
     except MonitorRiskDetected as exc:
-        console.print(f"[red]⚠ 监测检测到风险信号 {escape(str(exc.kind))}，已立即停止[/red]")
+        console.print(f"[red]⚠ 监测检测到风险信号 {exc.kind}，已立即停止[/red]")
         summary["stop_reason"] = exc.kind
         return summary
     if follow_up_count:

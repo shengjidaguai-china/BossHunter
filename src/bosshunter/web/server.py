@@ -54,6 +54,7 @@ from bosshunter.db import (
 	JobDeletionConflictError,
 	JobManualSentConflictError,
 	add_history,
+	count_today_sent,
 	count_unresolved_monitor_items,
 	get_active_platform_safety_lock,
 	get_daily_activity,
@@ -1627,10 +1628,7 @@ def api_workbench():
 		config = load_config(CONFIG_PATH)
 		threshold = config.get("scoring", {}).get("threshold", 60)
 		daily_limit = int(config.get("throttle", {}).get("daily_limit", 30) or 30)
-		today_sent_row = db.execute(
-			"SELECT COUNT(*) AS cnt FROM history WHERE action IN ('sent','follow_up_sent') AND date(created_at)=date('now')"
-		).fetchone()
-		today_sent = int(today_sent_row["cnt"] if today_sent_row else 0)
+		today_sent = count_today_sent(db)
 		status = task_runner.status()
 		return _json_response({
 			"funnel": get_funnel_stats(db),
@@ -2065,7 +2063,8 @@ def api_workbench_deliver():
 		job_ids = [str(job_id) for job_id in body.get("job_ids", []) if str(job_id)]
 		if not job_ids:
 			return _json_response({"error": "请选择要投递的岗位"}, 400)
-		direct_send = bool(body.get("direct_send"))
+		# 只接受真正的布尔 true：bool("false") 也为真，异常请求会误触发直接发送、跳过招呼语生成。
+		direct_send = body.get("direct_send") is True
 		if not direct_send:
 			from bosshunter.ai.greeter import greeting_config_error
 			if error := greeting_config_error(load_config(CONFIG_PATH)):
@@ -2719,7 +2718,9 @@ def _api_history_reply_locked(history_id):
 	db = _get_web_db()
 	try:
 		body = request.json or {}
-		message = str(body.get("message", "")).strip()
+		if body.get("message") is not None and not isinstance(body.get("message"), str):
+			return _json_response({"error": "回复内容必须是文本"}, 400)
+		message = (body.get("message") or "").strip()
 		if not message:
 			return _json_response({"error": "回复内容不能为空"}, 400)
 
@@ -3619,6 +3620,9 @@ def api_jobs_soft_delete():
 	db = _get_web_db()
 	try:
 		body, job_ids = _job_action_payload()
+		reason = body.get("reason")
+		if reason is not None and not isinstance(reason, str):
+			return _json_response({"error": "删除原因必须是文本"}, 400)
 		with job_mutation_lock:
 			conflict = _active_task_mutation_error()
 			if conflict is not None:
@@ -3628,7 +3632,7 @@ def api_jobs_soft_delete():
 				db,
 				job_ids,
 				confirmed=body.get("confirmed") is True,
-				reason=str(body.get("reason") or "用户移入回收站"),
+				reason=reason or "用户移入回收站",
 			)
 		return _json_response(result)
 	except (ValueError, JobDeletionConflictError) as exc:

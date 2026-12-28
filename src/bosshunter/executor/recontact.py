@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from bosshunter.cancellation import get_stop_event
-from bosshunter.db import MAX_JOB_IDS, add_history, get_db
+from bosshunter.db import MAX_JOB_IDS, add_history, count_today_sent, get_db
 from bosshunter.platform_safety import PlatformAccessGuard, PlatformSafetyStop
 from bosshunter.throttle import RequestThrottle, SendWindowChecker, should_take_day_off
 
@@ -248,9 +248,7 @@ def send_recontacts(config: dict, *, db_path: Path | None = None) -> dict:
                 report["stop_reason"] = "outside_window"
                 break
             access.ensure_unlocked()
-            daily_count = conn.execute(
-                "SELECT COUNT(*) FROM history WHERE action IN ('sent','follow_up_sent') AND date(created_at)=date('now')"
-            ).fetchone()[0]
+            daily_count = count_today_sent(conn)
             if daily_count >= int(throttle_cfg.get("daily_limit", 30)):
                 report["stop_reason"] = "daily_limit"
                 break

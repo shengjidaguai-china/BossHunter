@@ -247,6 +247,37 @@ def match_keywords(text: str, keywords) -> list[str]:
     return hits
 
 
+# Explicit denials such as 非外包 / 不接受外包、驻场 / 拒绝劳务派遣 name the
+# hard signal only to rule it out; counting them would mark an in-house role
+# as confirmed outsourcing. The coordinated form covers lists sharing one
+# negation, and the 均/都 form covers 外包/驻场均不接受.
+_HARD_NEGATION_PREFIX = (
+    r"(?:请勿|不要|不得|不会|不能|不可|并非|不是|不属于|不接受|不涉及|不提供"
+    r"|拒绝|谢绝|婉拒|禁止|严禁|杜绝|没有|无|非)"
+)
+
+
+def _strip_negated_hard_signals(text: str, keywords) -> str:
+    cleaned = [kw.strip() for kw in keywords or () if isinstance(kw, str) and kw.strip()]
+    if not cleaned:
+        return text
+    alternation = "|".join(re.escape(kw) for kw in sorted(cleaned, key=len, reverse=True))
+    coordinated = rf"(?:{alternation})(?:\s*[/、和与及]\s*(?:{alternation}))*"
+    pattern = re.compile(
+        rf"{_HARD_NEGATION_PREFIX}\s*(?:任何|一切|相关)?\s*{coordinated}"
+        rf"|{coordinated}\s*(?:均|都|一律)\s*(?:不接受|不涉及|不存在|没有|谢绝|拒绝)",
+        re.IGNORECASE,
+    )
+    return pattern.sub(" ", text)
+
+
+def _match_hard_keywords(text: str, keywords) -> list[str]:
+    """Hard-keyword hits with explicitly negated mentions removed first."""
+    if not text:
+        return []
+    return match_keywords(_strip_negated_hard_signals(str(text), keywords), keywords)
+
+
 def match_regex(text: str, patterns) -> list[str]:
     """Return display names of regex patterns that match anywhere in text."""
     if not text:
@@ -257,6 +288,66 @@ def match_regex(text: str, patterns) -> list[str]:
         if pattern.search(haystack) and name not in hits:
             hits.append(name)
     return hits
+
+
+# Negation prefixes for soft/structural mentions: "无需出差" / "无驻场补贴" /
+# "不提供出差补贴" state the *absence* of the clue, so the mention must not
+# count as suspected-outsourcing evidence. Deliberately conservative —
+# "拒绝出差" (travel required, refusers need not apply) and "不定期出差"
+# (negation not adjacent to the keyword) still count.
+_SOFT_NEGATION_PREFIX = (
+    r"(?:没有|不需要|不提供|不涉及|不包含|无需|无须|不用|不是|并非|不招"
+    r"|未设|不含|无|没|不|非|免|零)"
+)
+_SOFT_NEGATION_LINK = r"(?:任何|前往|进行|提供|设有|包含|涉及|到|去|赴)?"
+
+
+def _strip_negated_mentions(text: str, keywords) -> str:
+    """Remove explicitly negated mentions of ``keywords`` from ``text``.
+
+    Handles prefix negation (``无需到客户现场``), a shared-negation list
+    (``无需出差和外派``) and suffix forms (``出差/外派均无``,
+    ``出差补贴：无``). A bare trailing 无 is not stripped (``出差无补贴``
+    still means travel happens), and neither is a comma-separated clause
+    (``不出差，现场办公`` keeps the 现场 hit).
+    """
+    cleaned = []
+    seen: set[str] = set()
+    for kw in keywords or ():
+        word = (kw or "").strip()
+        if word and word.lower() not in seen:
+            seen.add(word.lower())
+            cleaned.append(word)
+    if not text or not cleaned:
+        return text
+    # Longest first so 客户现场 is stripped whole instead of leaving 客户
+    # behind for the inner 现场 soft keyword to match.
+    alternation = "|".join(
+        re.escape(word) for word in sorted(cleaned, key=len, reverse=True)
+    )
+    mention = rf"(?:{alternation})"
+    shared_list = rf"{mention}(?:\s*[/和及与]\s*{mention})*"
+    patterns = (
+        rf"{_SOFT_NEGATION_PREFIX}{_SOFT_NEGATION_LINK}{shared_list}",
+        rf"{shared_list}(?:均|都)(?:无|没有|不需要|不用)",
+        rf"{mention}\s*[：:]\s*(?:无|没有|否)",
+    )
+    stripped = str(text)
+    for pattern in patterns:
+        stripped = re.sub(pattern, " ", stripped, flags=re.IGNORECASE)
+    return stripped
+
+
+def _match_soft_keywords(text: str, keywords) -> list[str]:
+    """Soft-keyword hits, ignoring explicitly negated mentions.
+
+    Negated L3 phrases are stripped too: ``无客户现场`` must not leave a
+    bare 现场 soft hit behind.
+    """
+    if not text:
+        return []
+    strip_vocab = tuple(keywords or ()) + _L3_STRUCTURAL_JD
+    return match_keywords(_strip_negated_mentions(text, strip_vocab), keywords)
 
 
 def detect_outsourcing_signals(job: dict, deal_breakers: list[str] | None = None) -> dict:
@@ -284,10 +375,10 @@ def detect_outsourcing_signals(job: dict, deal_breakers: list[str] | None = None
 
     for field in _SCAN_FIELDS:
         value = job.get(field, "")
-        for hit in match_keywords(value, OUTSOURCING_KEYWORDS_HARD):
+        for hit in _match_hard_keywords(value, OUTSOURCING_KEYWORDS_HARD):
             if hit not in hard_hits:
                 hard_hits.append(hit)
-        for hit in match_keywords(value, OUTSOURCING_KEYWORDS_SOFT):
+        for hit in _match_soft_keywords(value, OUTSOURCING_KEYWORDS_SOFT):
             if hit not in soft_hits:
                 soft_hits.append(hit)
         for hit in match_regex(value, OUTSOURCING_REGEX):
@@ -363,7 +454,12 @@ class Rules:
 def rules_version(rules: Rules) -> str:
     """Identify both the matcher revision and the effective configuration."""
     payload = json.dumps(asdict(rules), ensure_ascii=False, sort_keys=True)
-    return "outsourcing-v2:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    # v3: negated hard signals (非外包 etc.) no longer count as confirmed,
+    # so rows persisted under v2 must be recomputed.
+    return "outsourcing-v3:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    # Distinct from the hard-signal negation bump in #574 (outsourcing-v3)
+    # so stored rows recompute whichever of the two merges second.
+    return "outsourcing-v3-soft:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def load_rules(config: dict | None) -> Rules:
@@ -485,13 +581,16 @@ def _match_structural(job: dict) -> list[dict]:
     """
     hits: list[dict] = []
     jd = job.get("jd", "") or ""
-    for kw in _L3_STRUCTURAL_JD:
-        if kw in jd:
-            hits.append({"layer": "L3", "keyword": kw, "field": "jd"})
+    for kw in match_keywords(
+        _strip_negated_mentions(jd, _L3_STRUCTURAL_JD), _L3_STRUCTURAL_JD
+    ):
+        hits.append({"layer": "L3", "keyword": kw, "field": "jd"})
     title = job.get("title", "") or ""
-    for kw in _L3_EMPLOYMENT_TITLE:
-        if kw in title:
-            hits.append({"layer": "L3", "keyword": kw, "field": "title"})
+    for kw in match_keywords(
+        _strip_negated_mentions(title, _L3_EMPLOYMENT_TITLE),
+        _L3_EMPLOYMENT_TITLE,
+    ):
+        hits.append({"layer": "L3", "keyword": kw, "field": "title"})
     return hits
 
 
@@ -540,10 +639,10 @@ def compute_outsourcing_columns(job: dict, rules: Rules) -> dict:
     # L1 / L2 — keyword hit on the four scan fields
     for field in _SCAN_FIELDS:
         value = job.get(field, "") or ""
-        for hit in match_keywords(value, rules.keywords_hard):
+        for hit in _match_hard_keywords(value, rules.keywords_hard):
             if not _has_match(layers, field, hit, ("L0", "L1")):
                 layers.append({"layer": "L1", "keyword": hit, "field": field})
-        for hit in match_keywords(value, rules.keywords_soft):
+        for hit in _match_soft_keywords(value, rules.keywords_soft):
             if not _has_match(layers, field, hit, ("L2",)):
                 layers.append({"layer": "L2", "keyword": hit, "field": field})
         for hit in match_regex(value, OUTSOURCING_REGEX):
@@ -578,6 +677,35 @@ def _has_match(
     )
 
 
+# HR denials such as 不是外包 / 非外包、不驻场 / 不涉及劳务派遣 name the hard
+# signal only to rule it out. L4 hits are confirmed-level evidence, so
+# counting a denial would poison a legitimate employer's record — the exact
+# failure the opt-in gate exists to avoid. The coordinated form covers
+# lists sharing one negation (非外包/驻场), and the 均/都 form covers
+# 外包和驻场均不接受. The (?<!得) guard keeps 不得不驻场 (must station)
+# affirmative.
+_REPLY_NEGATION_PREFIX = (
+    r"(?:并非|不是|不属于|不涉及|不接受|不需要|不用|无需|不会|不能|没有"
+    r"|拒绝|谢绝|无|非|(?<!得)不)"
+)
+
+
+def _strip_negated_reply_signals(text: str, keywords) -> str:
+    cleaned = [kw.strip() for kw in keywords or () if isinstance(kw, str) and kw.strip()]
+    if not cleaned:
+        return text
+    alternation = "|".join(re.escape(kw) for kw in sorted(cleaned, key=len, reverse=True))
+    coordinated = rf"(?:{alternation})(?:\s*[/、和与及]\s*(?:{alternation}))*"
+    pattern = re.compile(
+        rf"{_REPLY_NEGATION_PREFIX}\s*(?:一家|一间|任何|相关)?\s*{coordinated}"
+        # Post-negation needs the quantifier: bare 驻场没有补贴 / 外包不接受
+        # 应届生 are affirmative mentions, only 均/都不接受 denies the signal.
+        rf"|{coordinated}\s*(?:(?:均|都|一律)\s*(?:不接受|不涉及|不存在|没有)|不存在)",
+        re.IGNORECASE,
+    )
+    return pattern.sub(" ", text)
+
+
 def classify_reply_text(text: str, rules: Rules) -> list[dict]:
     """L4: scan an HR reply body for outsourcing signals.
 
@@ -591,12 +719,11 @@ def classify_reply_text(text: str, rules: Rules) -> list[dict]:
         return []
     if not text:
         return []
-    hits: list[dict] = []
-    text_lower = text.lower()
-    for kw in rules.keywords_hard:
-        if kw.lower() in text_lower and not any(h["keyword"] == kw for h in hits):
-            hits.append({"layer": "L4", "keyword": kw, "field": "reply"})
-    return hits
+    cleaned = _strip_negated_reply_signals(str(text), rules.keywords_hard)
+    return [
+        {"layer": "L4", "keyword": kw, "field": "reply"}
+        for kw in _match_hard_keywords(cleaned, rules.keywords_hard)
+    ]
 
 
 def parse_persisted_columns(row: dict) -> dict:

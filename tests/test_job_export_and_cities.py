@@ -430,3 +430,26 @@ def test_export_education_filter_treats_like_wildcards_literally(tmp_path):
 		assert exported_ids("本科") == {"plain", "percent", "underscore"}
 	finally:
 		db.close()
+
+
+@pytest.mark.parametrize("filter_key", ["min_score", "salary_min", "salary_max"])
+def test_filtered_export_rejects_huge_integer_numeric_filters(tmp_path, filter_key):
+	db = get_db(tmp_path / "huge-filter-export.db")
+	try:
+		with pytest.raises(ValueError):
+			export_jobs(
+				db,
+				format="csv",
+				scope="filtered",
+				filters={filter_key: 10**400},
+			)
+		# 合法数值过滤不受影响
+		content, _, _ = export_jobs(
+			db,
+			format="csv",
+			scope="filtered",
+			filters={"min_score": 0, "salary_min": 10, "salary_max": 18},
+		)
+		assert _csv_ids(content) == set()
+	finally:
+		db.close()

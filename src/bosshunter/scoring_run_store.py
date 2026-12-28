@@ -15,24 +15,43 @@ TERMINAL_RUN_STATUSES = {"completed", "completed_with_errors", "failed", "stoppe
 def _json_text(value: Any, default: Any) -> str:
 	try:
 		return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-	except (TypeError, ValueError):
+	except (TypeError, ValueError, RecursionError):
 		return json.dumps(default, ensure_ascii=False, separators=(",", ":"))
 
 
 def _decode(value: Any, default: Any) -> Any:
 	try:
 		return json.loads(value) if value else default
-	except (TypeError, json.JSONDecodeError):
+	except (TypeError, ValueError, RecursionError):
 		return default
+
+
+def _decode_dict(value: Any) -> dict[str, Any]:
+	decoded = _decode(value, {})
+	return decoded if isinstance(decoded, dict) else {}
+
+
+def _decode_job_ids(value: Any) -> list[str]:
+	decoded = _decode(value, [])
+	if not isinstance(decoded, list):
+		return []
+	job_ids: list[str] = []
+	for item in decoded:
+		if isinstance(item, bool) or not isinstance(item, (str, int)):
+			continue
+		job_id = str(item).strip()
+		if job_id and job_id not in job_ids:
+			job_ids.append(job_id)
+	return job_ids
 
 
 def _public_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
 	if not row:
 		return None
 	result = dict(row)
-	result["options"] = _decode(result.pop("options_json", "{}"), {})
-	result["remaining_job_ids"] = _decode(result.pop("remaining_job_ids_json", "[]"), [])
-	result["progress"] = _decode(result.pop("progress_json", "{}"), {})
+	result["options"] = _decode_dict(result.pop("options_json", "{}"))
+	result["remaining_job_ids"] = _decode_job_ids(result.pop("remaining_job_ids_json", "[]"))
+	result["progress"] = _decode_dict(result.pop("progress_json", "{}"))
 	result["recoverable"] = result.get("status") == "paused" and bool(result["remaining_job_ids"])
 	return result
 
@@ -76,14 +95,11 @@ def update_scoring_run(
 ) -> dict[str, Any] | None:
 	sets = ["updated_at = CURRENT_TIMESTAMP"]
 	params: list[Any] = []
-	protect_stopping = status is not None and status != "stopped"
 	for column, value in (("status", status), ("task_id", task_id), ("pause_reason", pause_reason), ("error", error)):
 		if value is not None:
 			# A late checkpoint must not undo an explicit request to end the run.
 			if column == "status" and value != "stopped":
 				sets.append("status = CASE WHEN status = 'stopping' THEN status ELSE ? END")
-			elif column in {"pause_reason", "error"} and protect_stopping:
-				sets.append(f"{column} = CASE WHEN status = 'stopping' THEN {column} ELSE ? END")
 			else:
 				sets.append(f"{column} = ?")
 			params.append(str(value)[:1000])
@@ -94,16 +110,9 @@ def update_scoring_run(
 		sets.append("progress_json = ?")
 		params.append(_json_text(progress, {}))
 	if status in TERMINAL_RUN_STATUSES:
-		if status != "stopped":
-			sets.append("finished_at = CASE WHEN status = 'stopping' THEN finished_at ELSE CURRENT_TIMESTAMP END")
-		else:
-			sets.append("finished_at = CURRENT_TIMESTAMP")
+		sets.append("finished_at = CURRENT_TIMESTAMP")
 	elif status == "running":
-		sets.extend([
-			"finished_at = CASE WHEN status = 'stopping' THEN finished_at ELSE NULL END",
-			"pause_reason = CASE WHEN status = 'stopping' THEN pause_reason ELSE NULL END",
-			"error = CASE WHEN status = 'stopping' THEN error ELSE NULL END",
-		])
+		sets.extend(["finished_at = NULL", "pause_reason = NULL", "error = NULL"])
 	params.append(run_id)
 	# Terminal records are immutable to late worker callbacks; retain history.
 	where = "id = ? AND status NOT IN ('completed', 'completed_with_errors', 'failed', 'stopped')"

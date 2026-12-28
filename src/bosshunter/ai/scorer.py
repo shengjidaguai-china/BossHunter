@@ -2,6 +2,7 @@
 
 import json
 import math
+import unicodedata
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
@@ -302,11 +303,27 @@ def _parse_score_response(text: str) -> dict | None:
     return None
 
 
+_BIDI_CONTROL_CHARS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
 def _normalize_short_text(value: object, limit: int) -> str:
-    """Keep model-derived text short, single-line, and safe to persist."""
+    """Keep model-derived text short, single-line, and safe to persist.
+
+    Whitespace folding alone leaves ANSI escapes, NUL/bell and bidi
+    override characters intact; persisted reason/evidence text is later
+    rendered in the terminal confirmation UI, where those can spoof the
+    displayed score rationale. Strip Cc controls and bidi controls
+    (ZWJ and other format characters in legitimate text are kept).
+    """
     if not isinstance(value, str):
         return ""
-    return " ".join(value.split())[:limit].rstrip()
+    cleaned = "".join(
+        char
+        for char in value
+        if char not in _BIDI_CONTROL_CHARS
+        and (char.isspace() or unicodedata.category(char) != "Cc")
+    )
+    return " ".join(cleaned.split())[:limit].rstrip()
 
 
 def _normalize_short_strings(value: object, *, item_limit: int, maximum: int) -> tuple[str, ...]:
@@ -778,11 +795,23 @@ def score_jobs(
     rescore_filtered: bool = False,
 ) -> tuple[int, int]:
     """Score every unscored pending job; previously scored jobs keep their result."""
+    # 与 greeter/sender 的 _workbench_*_report 一致：让 CLI 等调用方能区分
+    # “没有待评分岗位”与“简历不可读/AI 暂停/全部失败”，返回值保持不变。
+    score_report = {
+        "requested_count": 0,
+        "scored_count": 0,
+        "filtered_count": 0,
+        "failed_count": 0,
+        "pause_reason": "",
+        "error": "",
+    }
+    config["_workbench_score_report"] = score_report
     db = get_db()
     try:
         resume = _load_resume(config)
         if not resume:
             console.print("[red]无法读取简历文件[/red]")
+            score_report["error"] = "无法读取简历文件"
             return 0, 0
 
         if rescore_filtered:
@@ -795,6 +824,7 @@ def score_jobs(
         if not pending_jobs and scope == "pending" and not job_ids:
             legacy_jobs = get_jobs_by_status(db, "pending")
             pending_jobs = legacy_jobs[:limit] if limit is not None else legacy_jobs
+        score_report["requested_count"] = len(pending_jobs)
         if not pending_jobs:
             console.print("[yellow]没有待评分的岗位[/yellow]")
             return 0, 0
@@ -1017,6 +1047,12 @@ def score_jobs(
                 [],
                 status="completed_with_errors" if failed else "completed",
             )
+        score_report.update({
+            "scored_count": scored,
+            "filtered_count": filtered,
+            "failed_count": failed,
+            "pause_reason": pause_reason,
+        })
         return scored, filtered
     finally:
         db.close()

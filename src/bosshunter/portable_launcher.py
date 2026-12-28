@@ -25,9 +25,28 @@ from typing import Callable
 
 DEFAULT_PORT = 8686
 DEFAULT_TIMEOUT = 15.0
+MAX_TIMEOUT = 600.0
 HEALTH_PATH = "/api/health"
 LOG_TAIL_LINES = 20
 MAX_HEALTH_RESPONSE_BYTES = 64 * 1024
+
+
+def _sanitize_timeout(value: object) -> float:
+    """Return a bounded positive startup timeout.
+
+    Programmatic callers get the default for non-numeric, boolean,
+    non-finite, or non-positive values; oversized finite values are clamped
+    so a typo cannot turn the bounded startup wait into an endless one.
+    """
+    if isinstance(value, bool):
+        return DEFAULT_TIMEOUT
+    try:
+        timeout = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_TIMEOUT
+    if not math.isfinite(timeout) or timeout <= 0:
+        return DEFAULT_TIMEOUT
+    return min(timeout, MAX_TIMEOUT)
 
 
 @dataclass
@@ -153,6 +172,7 @@ def ensure_workbench(
     clock: Callable[[], float] = time.monotonic,
 ) -> EnsureResult:
     """Reuse this directory's own workbench or start a new one, fail closed."""
+    timeout = _sanitize_timeout(timeout)
     dist_root = Path(dist_root).resolve()
     url = f"http://127.0.0.1:{port}"
     expected = instance_id(dist_root)
@@ -220,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         print(f"Invalid timeout: {args.timeout}", file=sys.stderr)
+    if not math.isfinite(args.timeout) or not 0 < args.timeout <= MAX_TIMEOUT:
+        print(f"Invalid timeout: {args.timeout:g} (expected 0 < timeout <= {MAX_TIMEOUT:g} seconds)", file=sys.stderr)
         return 2
     dist_root = Path(args.dist_root).resolve()
     log_path = Path(args.log_path).resolve() if args.log_path else dist_root / "workbench.log"

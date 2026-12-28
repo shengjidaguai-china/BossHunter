@@ -194,6 +194,108 @@ class AiPreflightTests(unittest.TestCase):
 		resume_checks = [check for check in checks if check["id"] == "resume"]
 		self.assertEqual(len(resume_checks), 1)
 		self.assertEqual(resume_checks[0]["status"], "error")
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_openai_preflight_sends_scoped_extra_headers_without_shadowing_auth(self, http_get):
+		http_get.return_value = Mock(status_code=200)
+		base = "https://gateway.example/v1"
+		config = {
+			"ai": {
+				"provider": "openai_compatible",
+				"service": "custom",
+				"base_url": base,
+				"api_key": "secret-key",
+				"model": "private-model",
+				"extra_headers_for": {"service": "custom", "base_url": base},
+				"extra_headers": {
+					"X-Tenant-Id": "team-1",
+					"Authorization": "Bearer attacker",
+					"x-api-key": "attacker",
+				},
+			}
+		}
+
+		checks = check_ai_connection(config, required=True)
+
+		self.assertEqual(checks[0]["status"], "pass")
+		headers = http_get.call_args.kwargs["headers"]
+		self.assertEqual(headers["x-tenant-id"], "team-1")
+		self.assertEqual(headers["Authorization"], "Bearer secret-key")
+		self.assertNotIn("x-api-key", headers)
+		self.assertNotIn("attacker", str(headers))
+
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_anthropic_preflight_sends_scoped_extra_headers(self, http_get):
+		http_get.return_value = Mock(status_code=200)
+		base = "https://anthropic-gateway.example"
+		config = {
+			"ai": {
+				"provider": "anthropic",
+				"service": "custom",
+				"base_url": base,
+				"api_key": "secret-key",
+				"model": "claude-test",
+				"extra_headers_for": {"service": "custom", "base_url": base},
+				"extra_headers": {"X-Tenant-Id": "team-1"},
+			}
+		}
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_credential_with_illegal_header_chars_returns_readable_error(self, http_get):
+		for bad_key in ("你的API密钥", "sk-abc def", "sk-abc\ndef", "sk-abc\tdef"):
+			with self.subTest(bad_key=repr(bad_key)):
+				config = {"ai": {"api_key": bad_key, "model": "claude-sonnet-4-6"}}
+
+				checks = check_ai_connection(config, required=True)
+
+				self.assertEqual(checks[0]["id"], "ai_credentials")
+				self.assertEqual(checks[0]["status"], "error")
+				self.assertIn("非法字符", checks[0]["message"])
+				self.assertNotIn(bad_key, str(checks))
+		http_get.assert_not_called()
+
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_credential_surrounding_whitespace_is_stripped(self, http_get):
+		http_get.return_value = Mock(status_code=200)
+		config = {"ai": {"api_key": "  secret-key\n", "model": "claude-sonnet-4-6"}}
+
+		checks = check_ai_connection(config, required=True)
+
+		self.assertEqual(checks[0]["status"], "pass")
+		headers = http_get.call_args.kwargs["headers"]
+		self.assertEqual(headers["x-api-key"], "secret-key")
+		self.assertEqual(headers["anthropic-version"], "2023-06-01")
+
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_preflight_does_not_leak_extra_headers_to_other_endpoints(self, http_get):
+		http_get.return_value = Mock(status_code=200)
+		config = {
+			"ai": {
+				"provider": "openai_compatible",
+				"service": "custom",
+				"base_url": "https://gateway-a.example/v1",
+				"api_key": "secret-key",
+				"model": "private-model",
+				"extra_headers_for": {"service": "custom", "base_url": "https://gateway-b.example/v1"},
+				"extra_headers": {"X-Tenant-Id": "team-1"},
+			}
+		}
+
+		checks = check_ai_connection(config, required=True)
+
+		self.assertEqual(checks[0]["status"], "pass")
+		self.assertNotIn("x-tenant-id", http_get.call_args.kwargs["headers"])
+		self.assertEqual(http_get.call_args.kwargs["headers"]["Authorization"], "Bearer secret-key")
+
+	@patch("bosshunter.web.preflight.httpx.get")
+	def test_auth_token_with_illegal_header_chars_returns_readable_error(self, http_get):
+		config = {"ai": {"auth_token": "你的令牌", "model": "claude-sonnet-4-6"}}
+
+		with patch.dict("os.environ", {}, clear=True):
+			checks = check_ai_connection(config, required=True)
+
+		self.assertEqual(checks[0]["id"], "ai_credentials")
+		self.assertIn("非法字符", checks[0]["message"])
+		self.assertNotIn("你的令牌", str(checks))
+		http_get.assert_not_called()
 
 
 class BrowserPreflightTests(unittest.TestCase):

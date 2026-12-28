@@ -3,12 +3,14 @@
 import json
 import math
 import re
+import unicodedata
 from collections import Counter
 from difflib import SequenceMatcher
 from html import unescape
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape
 
 from bosshunter.ai.credentials import call_anthropic_text
 from bosshunter.browser import close_tab, evaluate, new_tab, print_pdf, screenshot, wait_for_load
@@ -503,12 +505,29 @@ def get_last_resume_failure_reason(job_id: str) -> str:
     return _resume_failure_reasons.get(str(job_id), "")
 
 
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_CONTROL_CHARS_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]"
+)
+
+
+def _strip_control_characters(markdown_text: str) -> str:
+    """Strip ANSI/control/bidi characters that can spoof the displayed resume.
+
+    Tabs and newlines are Markdown structure and stay; ZWJ emoji sequences
+    and normal punctuation are untouched.
+    """
+    return _CONTROL_CHARS_RE.sub("", _ANSI_CSI_RE.sub("", markdown_text))
+
+
 def _strip_completion_marker(markdown_text: str) -> tuple[str | None, str | None]:
     """Return any non-empty resume body, removing the optional completion marker."""
     marker_issue = None
     if RESUME_COMPLETION_MARKER not in markdown_text:
         marker_issue = "生成结果缺少完成标记，可能不完整"
-    body = markdown_text.split(RESUME_COMPLETION_MARKER, 1)[0].strip()
+    body = _strip_control_characters(
+        markdown_text.split(RESUME_COMPLETION_MARKER, 1)[0]
+    ).strip()
     if not body:
         return None, "生成结果为空"
     return f"{body}\n", marker_issue
@@ -653,7 +672,7 @@ def _call_claude(prompt: str, config: dict) -> str | None:
         raise
     except Exception as e:
         _last_resume_api_error = str(e)
-        console.print(f"[red]API 调用失败: {e}[/red]")
+        console.print(f"[red]API 调用失败: {escape(str(e))}[/red]")
         return None
 
 
@@ -991,10 +1010,23 @@ def _resume_generation_source(config: dict, fallback: str = "configured_ai") -> 
     return "deepseek" if "deepseek" in identity else fallback
 
 
+# Bidi embedding/override/isolate controls in platform-supplied company/title
+# text can make the displayed artifact filename differ from the stored name
+# (e.g. an RLO reversing the tail and faking the extension).
+_BIDI_CONTROL_CHARS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
 def _safe_resume_basename(job: dict) -> str:
-    safe_company = "".join(c for c in str(job.get("company") or "") if c not in r'\/:*?"<>|')[:20]
-    safe_title = "".join(c for c in str(job.get("title") or "") if c not in r'\/:*?"<>|')[:20]
-    return f"{safe_company}_{safe_title}_{job['id']}"
+    def clean(value) -> str:
+        return "".join(
+            c
+            for c in str(value or "")
+            if c not in r'\/:*?"<>|'
+            and unicodedata.category(c) != "Cc"
+            and c not in _BIDI_CONTROL_CHARS
+        )[:20]
+
+    return f"{clean(job.get('company'))}_{clean(job.get('title'))}_{job['id']}"
 
 
 def _save_resume_artifacts(
@@ -1050,11 +1082,11 @@ def _save_resume_artifacts(
     )
     db.commit()
     if image_ready:
-        console.print(f"[green]✓ 图片简历已生成: {image_path}[/green]")
+        console.print(f"[green]✓ 图片简历已生成: {escape(str(image_path))}[/green]")
     if pdf_ready:
-        console.print(f"[green]✓ PDF 已生成: {pdf_path}[/green]")
+        console.print(f"[green]✓ PDF 已生成: {escape(str(pdf_path))}[/green]")
     else:
-        console.print(f"[yellow]PDF 渲染失败，已保留 Markdown: {md_path}[/yellow]")
+        console.print(f"[yellow]PDF 渲染失败，已保留 Markdown: {escape(str(md_path))}[/yellow]")
     return preferred_path
 
 
@@ -1066,7 +1098,7 @@ def save_resume_draft(
     source: str = "human_edit",
 ) -> Path:
     """Validate an edited draft, then regenerate reviewable artifacts."""
-    candidate = str(markdown_text or "").strip()
+    candidate = _strip_control_characters(str(markdown_text or "")).strip()
     if not candidate:
         raise ValueError("图片简历内容不能为空")
     candidate += "\n"
@@ -1122,7 +1154,7 @@ def generate_tailored_resume(job_id: str, config: dict) -> Path | None:
 
     def fail(reason: str) -> None:
         _set_resume_failure_reason(job_id, reason)
-        console.print(f"[red]定制简历生成失败：{reason}[/red]")
+        console.print(f"[red]定制简历生成失败：{escape(reason)}[/red]")
         db.close()
         return None
 
@@ -1146,7 +1178,7 @@ def generate_tailored_resume(job_id: str, config: dict) -> Path | None:
     resume_max_chars = _resume_max_chars_from_config(config, resume_max_pages)
 
     # Generate tailored resume via AI
-    console.print(f"[bold]为 {job['company']} - {job['title']} 生成定制简历...[/bold]")
+    console.print(f"[bold]为 {escape(str(job['company'] or ''))} - {escape(str(job['title'] or ''))} 生成定制简历...[/bold]")
 
     base_prompt = _build_resume_prompt(job, resume_text, resume_max_pages)
 
@@ -1191,7 +1223,7 @@ def generate_tailored_resume(job_id: str, config: dict) -> Path | None:
             if artifacts:
                 retry_issues.append(f"包含定制过程性措辞：{', '.join(artifacts)}")
             issue_text = "; ".join(dict.fromkeys(retry_issues))
-            console.print(f"[yellow]生成结果校验未通过，尝试修正一次：{issue_text}[/yellow]")
+            console.print(f"[yellow]生成结果校验未通过，尝试修正一次：{escape(issue_text)}[/yellow]")
             prompt = RESUME_RETRY_PROMPT.format(
                 base_prompt=base_prompt,
                 quality_issues=issue_text,
@@ -1210,7 +1242,7 @@ def generate_tailored_resume(job_id: str, config: dict) -> Path | None:
             delivery_warnings.append(marker_issue)
         if delivery_warnings:
             console.print(
-                f"[yellow]生成结果存在质量提示，仍保留并提供下载: {'; '.join(delivery_warnings)}[/yellow]"
+                f"[yellow]生成结果存在质量提示，仍保留并提供下载: {escape('; '.join(delivery_warnings))}[/yellow]"
             )
         tailored_md = candidate_md
         break
