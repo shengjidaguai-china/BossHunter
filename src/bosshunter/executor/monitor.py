@@ -3,8 +3,10 @@
 import time
 import json
 import re
+from urllib.parse import urlparse
 
 from rich.console import Console
+from rich.markup import escape
 
 from bosshunter.ai.credentials import call_anthropic_text
 from bosshunter.browser import new_tab, close_tab, evaluate, click, wait_for_load, get_page_info
@@ -318,7 +320,7 @@ def _call_claude(prompt: str, config: dict) -> str | None:
     except OperationCancelled:
         raise
     except Exception as e:
-        console.print(f"[red]API 调用失败: {e}[/red]")
+        console.print(f"[red]API 调用失败: {escape(str(e))}[/red]")
         return None
 
 
@@ -965,6 +967,31 @@ def _send_message_in_chat(target_id: str, message: str, config: dict | None = No
         return False
 
 
+def _is_boss_chat_url(url: object) -> bool:
+    """Return True only for an https BOSS chat page.
+
+    Substring checks (``"chat" in url`` / ``"zhipin.com" in url``) accept
+    look-alike URLs such as ``https://evil.example/chat?x=zhipin.com`` and
+    any non-chat BOSS page (job detail, login, verification). Parse the URL
+    instead: https scheme, hostname ``zhipin.com`` or a dot-boundary
+    subdomain, and a ``chat`` path segment (e.g. ``/web/geek/chat``).
+    Anything else returns False so the caller retries / falls back to the
+    chat list instead of running chat logic on the wrong page.
+    """
+    if not isinstance(url, str) or not url:
+        return False
+    try:
+        parsed = urlparse(url)
+        hostname = (parsed.hostname or "").rstrip(".").lower()
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https":
+        return False
+    if hostname != "zhipin.com" and not hostname.endswith(".zhipin.com"):
+        return False
+    return "chat" in parsed.path.split("/")
+
+
 def _open_conversation(job: dict, config: dict) -> str | None:
     """Open a conversation with HR. Returns target_id or None.
 
@@ -1033,12 +1060,11 @@ def _open_conversation(job: dict, config: dict) -> str | None:
                 if _wait_or_stop(config, 2):
                     close_tab(target_id)
                     return None
-                # Verify we're in a chat page
+                # Verify we're in a chat page (parsed host + path, not
+                # substrings: a look-alike or non-chat page must retry /
+                # fall back to the chat list, never run chat logic).
                 info = get_page_info(target_id)
-                if info and "chat" in (info.get("url") or ""):
-                    return target_id
-                # Sometimes click navigates to chat
-                if info and "zhipin.com" in (info.get("url") or ""):
+                if info and _is_boss_chat_url(info.get("url")):
                     return target_id
 
             close_tab(target_id)
@@ -1237,10 +1263,10 @@ def _deliver_resume_to_chat(target_id: str) -> bool:
         return False
 
     if not dialog_data.get("success"):
-        console.print(f"[dim]    简历选择框未出现: {dialog_data.get('error', '')}[/dim]")
+        console.print(f"[dim]    简历选择框未出现: {escape(str(dialog_data.get('error', '')))}[/dim]")
         return False
 
-    console.print(f"[dim]    可选简历: {dialog_data.get('names', [])}[/dim]")
+    console.print(f"[dim]    可选简历: {escape(str(dialog_data.get('names', [])))}[/dim]")
 
     # Select first resume item
     if not click(target_id, ".choose-resume-dialog .list-item"):
@@ -1425,7 +1451,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
                     continue
                 results.append({"job": matched_job, "conversation": conv})
                 console.print(
-                    f"[green]  ✓ {matched_job['company']} - {matched_job['title']} 有待同步的已发送回复[/green]"
+                    f"[green]  ✓ {escape(str(matched_job['company']))} - {escape(str(matched_job['title']))} 有待同步的已发送回复[/green]"
                 )
                 if len(results) >= max_conversations:
                     console.print(f"[dim]本轮已达到对话处理上限 {max_conversations}[/dim]")
@@ -1437,13 +1463,13 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
             pending = _get_unresolved_pending_reply(db, matched_job["id"])
             if pending and _pending_matches_chat_list(_row_text(pending, "detail"), conv):
                 console.print(
-                    f"[dim]  跳过已有待确认回复: {matched_job['company']} - {matched_job['title']}[/dim]"
+                    f"[dim]  跳过已有待确认回复: {escape(str(matched_job['company']))} - {escape(str(matched_job['title']))}[/dim]"
                 )
                 continue
             handled = _get_latest_handled_reply(db, matched_job["id"])
             if handled and _handled_reply_matches_chat_list(_row_text(handled, "detail"), conv):
                 console.print(
-                    f"[dim]  跳过已处理的相同HR消息: {matched_job['company']} - {matched_job['title']}[/dim]"
+                    f"[dim]  跳过已处理的相同HR消息: {escape(str(matched_job['company']))} - {escape(str(matched_job['title']))}[/dim]"
                 )
                 continue
 
@@ -1462,7 +1488,7 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
                 "conversation": conv,
             })
             console.print(
-                f"[green]  ✓ {matched_job['company']} - {matched_job['title']} 有新回复[/green]"
+                f"[green]  ✓ {escape(str(matched_job['company']))} - {escape(str(matched_job['title']))} 有新回复[/green]"
             )
             if len(results) >= max_conversations:
                 console.print(f"[dim]本轮已达到对话处理上限 {max_conversations}[/dim]")
@@ -1601,7 +1627,7 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
     """
     if stop_requested(config):
         return "stopped"
-    console.print(f"\n  [bold]处理: {job['company']} - {job['title']}[/bold]")
+    console.print(f"\n  [bold]处理: {escape(str(job['company']))} - {escape(str(job['title']))}[/bold]")
 
     # Prefer the already-open chat list row from this scan. Falling back keeps
     # CLI/legacy callers working while Web monitoring avoids a duplicate page open.
@@ -1762,13 +1788,13 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
         except Exception as exc:
             resume_path = None
             resume_failure_reason = f"生成过程发生异常：{exc}"
-            console.print(f"[red]    定制简历生成异常：{exc}[/red]")
+            console.print(f"[red]    定制简历生成异常：{escape(str(exc))}[/red]")
         if stop_requested(config):
             close_tab(target_id)
             return "stopped"
         if resume_path:
-            console.print(f"[bold green]    ✓ 定制简历已生成: {resume_path}[/bold green]")
-            console.print(f"[bold yellow]    ⚠ 请手动发送上述简历给 {job['company']} HR[/bold yellow]")
+            console.print(f"[bold green]    ✓ 定制简历已生成: {escape(str(resume_path))}[/bold green]")
+            console.print(f"[bold yellow]    ⚠ 请手动发送上述简历给 {escape(str(job['company']))} HR[/bold yellow]")
         else:
             console.print("[yellow]    ! 定制简历生成失败，请手动处理[/yellow]")
 
@@ -1866,7 +1892,7 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
         close_tab(target_id)
         return "failed"
 
-    console.print(f"[dim]    回复内容: {reply[:80]}...[/dim]")
+    console.print(f"[dim]    回复内容: {escape(reply[:80])}...[/dim]")
 
     if not config.get("monitor", {}).get("auto_reply_hr_questions", False):
         if stop_requested(config):
@@ -2157,7 +2183,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
     for job in sent_jobs:
         # Skip any job that already had an HR reply this cycle
         if replied_job_ids and job["id"] in replied_job_ids:
-            console.print(f"[dim]  跟进跳过（本轮已有HR回复）: {job['company']}[/dim]")
+            console.print(f"[dim]  跟进跳过（本轮已有HR回复）: {escape(str(job['company']))}[/dim]")
             continue
         updated = job.get("updated_at", "")
         if not updated:
@@ -2180,7 +2206,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
         if stop_event and stop_event.is_set():
             break
         if _has_follow_up_history(db, job["id"]):
-            console.print(f"[dim]  跟进跳过（已记录过跟进）: {job['company']}[/dim]")
+            console.print(f"[dim]  跟进跳过（已记录过跟进）: {escape(str(job['company']))}[/dim]")
             continue
 
         try:
@@ -2206,12 +2232,12 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
             close_tab(target_id)
             break
         if _send_message_in_chat(target_id, follow_up_msg, config):
-            console.print(f"[green]  ✓ 跟进: {job['company']} - {job['title']}[/green]")
+            console.print(f"[green]  ✓ 跟进: {escape(str(job['company']))} - {escape(str(job['title']))}[/green]")
             update_job_status(db, job["id"], "follow_up_sent")
             add_history(db, job["id"], "follow_up_sent", follow_up_msg[:100])
             count += 1
         else:
-            console.print(f"[yellow]  ! 跟进失败: {job['company']}[/yellow]")
+            console.print(f"[yellow]  ! 跟进失败: {escape(str(job['company']))}[/yellow]")
 
         close_tab(target_id)
 
@@ -2288,7 +2314,7 @@ def monitor_and_send_resumes(config: dict) -> dict:
     try:
         replied_conversations = check_replies(monitor_config)
     except MonitorRiskDetected as exc:
-        console.print(f"[red]⚠ 监测检测到风险信号 {exc.kind}，已立即停止[/red]")
+        console.print(f"[red]⚠ 监测检测到风险信号 {escape(str(exc.kind))}，已立即停止[/red]")
         summary["stop_reason"] = exc.kind
         return summary
     if stop_event and stop_event.is_set():
@@ -2309,7 +2335,7 @@ def monitor_and_send_resumes(config: dict) -> dict:
             try:
                 action = _handle_conversation(job, monitor_config, item.get("conversation"))
             except MonitorRiskDetected as exc:
-                console.print(f"[red]⚠ 监测检测到风险信号 {exc.kind}，已立即停止[/red]")
+                console.print(f"[red]⚠ 监测检测到风险信号 {escape(str(exc.kind))}，已立即停止[/red]")
                 summary["stop_reason"] = exc.kind
                 break
 
@@ -2359,7 +2385,7 @@ def monitor_and_send_resumes(config: dict) -> dict:
     try:
         follow_up_count = _check_follow_ups(monitor_config, throttle, replied_job_ids=replied_job_ids)
     except MonitorRiskDetected as exc:
-        console.print(f"[red]⚠ 监测检测到风险信号 {exc.kind}，已立即停止[/red]")
+        console.print(f"[red]⚠ 监测检测到风险信号 {escape(str(exc.kind))}，已立即停止[/red]")
         summary["stop_reason"] = exc.kind
         return summary
     if follow_up_count:
