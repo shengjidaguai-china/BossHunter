@@ -194,3 +194,17 @@ def test_classify_reply_text_matches_case_insensitively():
     assert hits == [{'layer': 'L4', 'keyword': 'IT人力', 'field': 'reply'}]
     keywords = [h['keyword'] for h in classify_reply_text('这是it外包岗位', rules)]
     assert 'IT外包' in keywords
+
+
+@pytest.mark.parametrize('company, expected', [
+    ('中软国际', ['中软国际']),
+    ('中软国际有限公司', ['中软国际']),
+    ('博彦科技股份有限公司', ['博彦科技']),
+])
+def test_company_matching_dedups_legal_suffix_registry_entries(company, expected):
+    # The registry lists both 中软国际 and 中软国际有限公司 (likewise 博彦科技);
+    # they normalize to one key and must surface as a single L0 match.
+    assert _match_company_strict(company, OUTSOURCING_COMPANIES) == expected
+    result = compute_outsourcing_columns({'company': company}, load_rules({}))
+    matches = json.loads(result['outsourcing_matches'])
+    assert [m['keyword'] for m in matches if m['layer'] == 'L0'] == expected
