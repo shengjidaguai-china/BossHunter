@@ -430,3 +430,43 @@ def test_export_education_filter_treats_like_wildcards_literally(tmp_path):
 		assert exported_ids("本科") == {"plain", "percent", "underscore"}
 	finally:
 		db.close()
+
+
+def test_filtered_export_rejects_unknown_filter_keys(tmp_path):
+	db = get_db(tmp_path / "unknown-filter.db")
+	try:
+		insert_job(db, _job("only-job"))
+		# A misspelled key must not silently widen a filtered export to the
+		# whole pool (HR names, greetings, resume paths included).
+		with pytest.raises(ValueError, match="不支持的筛选条件"):
+			export_jobs(db, format="csv", scope="filtered", filters={"statsu": "ready"})
+		with pytest.raises(ValueError, match="不支持的筛选条件"):
+			export_jobs(
+				db,
+				format="csv",
+				scope="filtered",
+				filters={"city": "北京", "bogus": 1},
+			)
+		# Every key the dashboard sends stays accepted.
+		content, _, _ = export_jobs(
+			db,
+			format="csv",
+			scope="filtered",
+			filters={
+				"q": "",
+				"min_score": "",
+				"salary_min": "",
+				"salary_max": "",
+				"status": [],
+				"created_within": "",
+				"hr_active_within": "",
+				"source_platform": [],
+				"city": [],
+				"education": [],
+				"recruitment_type": [],
+			},
+		)
+	finally:
+		db.close()
+
+	assert _csv_ids(content) == {"only-job"}
