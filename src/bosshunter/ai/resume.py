@@ -11,6 +11,7 @@ from pathlib import Path
 from rich.console import Console
 
 from bosshunter.ai.credentials import call_anthropic_text
+from bosshunter.ai.pii_redactor import redact_resume_pii, restore_resume_pii, should_redact_resume_pii
 from bosshunter.browser import close_tab, evaluate, new_tab, print_pdf, screenshot, wait_for_load
 from bosshunter.cancellation import OperationCancelled, run_cancellable, stop_requested
 from bosshunter.db import get_db
@@ -1148,7 +1149,11 @@ def generate_tailored_resume(job_id: str, config: dict) -> Path | None:
     # Generate tailored resume via AI
     console.print(f"[bold]为 {job['company']} - {job['title']} 生成定制简历...[/bold]")
 
-    base_prompt = _build_resume_prompt(job, resume_text, resume_max_pages)
+    if should_redact_resume_pii(config):
+        prompt_resume_text, pii_mapping = redact_resume_pii(resume_text, reversible=True)
+    else:
+        prompt_resume_text, pii_mapping = resume_text, {}
+    base_prompt = _build_resume_prompt(job, prompt_resume_text, resume_max_pages)
 
     tailored_md = None
     prompt = base_prompt
@@ -1165,6 +1170,7 @@ def generate_tailored_resume(job_id: str, config: dict) -> Path | None:
             if _last_resume_api_error:
                 return fail(f"AI 服务调用失败：{_last_resume_api_error}")
             return fail("AI 服务未返回简历内容，请检查模型配置或稍后重试")
+        raw_tailored_md = restore_resume_pii(raw_tailored_md, pii_mapping)
 
         candidate_md, marker_issue = _strip_completion_marker(raw_tailored_md)
         if not candidate_md:

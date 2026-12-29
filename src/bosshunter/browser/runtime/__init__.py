@@ -97,6 +97,7 @@ def _candidate_node_executables() -> list[str]:
         ".nvm/versions/node/*/bin/node",
         ".volta/bin/node",
         ".local/share/fnm/node-versions/*/installation/bin/node",
+        "Library/Application Support/fnm/node-versions/*/installation/bin/node",
         ".local/share/mise/installs/node/*/bin/node",
         ".asdf/installs/nodejs/*/bin/node",
     ]

@@ -3,12 +3,13 @@
 # Mirrors scripts/windows/start_bosshunter.ps1:
 #   dedicated Chrome debug profile -> Browser Runtime connect check -> local workbench.
 #
-# Usage: ./start_bosshunter.sh [--skip-chrome] [--python-path /path/to/python]
+# Usage: ./start_bosshunter.sh [--skip-chrome] [--python-path /path/to/python] [--browser /path/or/app]
 
 set -u
 
 SKIP_CHROME=0
 CUSTOM_PYTHON=""
+CUSTOM_BROWSER=""
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -21,6 +22,14 @@ while [ "$#" -gt 0 ]; do
 				exit 1
 			fi
 			CUSTOM_PYTHON="$2"
+			shift
+			;;
+		--browser)
+			if [ "$#" -lt 2 ]; then
+				echo "[BossHunter] --browser requires a value." >&2
+				exit 1
+			fi
+			CUSTOM_BROWSER="$2"
 			shift
 			;;
 		*)
@@ -62,17 +71,29 @@ fi
 
 # Locate Google Chrome. `open -na` is the documented launch path; BOSS_HUNTER_CHROME
 # can point to an alternative .app bundle or Chrome binary for non-standard setups.
-CHROME_APP="Google Chrome"
+CHROME_APP="Microsoft Edge"
 # --skip-chrome never launches Chrome, so it must not require Chrome to be installed.
 if [ "$SKIP_CHROME" -eq 0 ]; then
-	if [ -n "${BOSS_HUNTER_CHROME:-}" ]; then
+	if [ -n "$CUSTOM_BROWSER" ]; then
+		CHROME_APP="$CUSTOM_BROWSER"
+		if [ ! -e "$CHROME_APP" ] && [ ! -d "/Applications/$CHROME_APP.app" ] && [ ! -d "$HOME/Applications/$CHROME_APP.app" ]; then
+			echo "[BossHunter] Configured browser does not exist: $CHROME_APP" >&2
+			exit 1
+		fi
+	elif [ -n "${BOSS_HUNTER_CHROME:-}" ]; then
 		CHROME_APP="$BOSS_HUNTER_CHROME"
-		if [ ! -e "$CHROME_APP" ]; then
+		if [ ! -e "$CHROME_APP" ] && [ ! -d "/Applications/$CHROME_APP.app" ] && [ ! -d "$HOME/Applications/$CHROME_APP.app" ]; then
 			echo "[BossHunter] BOSS_HUNTER_CHROME does not exist: $CHROME_APP" >&2
 			exit 1
 		fi
-	elif [ ! -d "/Applications/Google Chrome.app" ] && [ ! -d "$HOME/Applications/Google Chrome.app" ]; then
-		echo "[BossHunter] Could not find Google Chrome. Install Chrome or set BOSS_HUNTER_CHROME to the app path." >&2
+	elif [ -d "/Applications/Microsoft Edge.app" ] || [ -d "$HOME/Applications/Microsoft Edge.app" ]; then
+		CHROME_APP="Microsoft Edge"
+	elif [ -d "/Applications/Google Chrome.app" ] || [ -d "$HOME/Applications/Google Chrome.app" ]; then
+		CHROME_APP="Google Chrome"
+	elif [ -d "/Applications/ego lite.app" ] || [ -d "$HOME/Applications/ego lite.app" ]; then
+		CHROME_APP="ego lite"
+	else
+		echo "[BossHunter] Could not find Microsoft Edge, Google Chrome, or ego lite. Install a supported Chromium browser or set BOSS_HUNTER_CHROME / --browser." >&2
 		exit 1
 	fi
 fi
@@ -126,7 +147,7 @@ if ! "${RUNNER[@]}" ${RUNNER_PREFIX[@]+"${RUNNER_PREFIX[@]}"} connect; then
 fi
 
 echo "[BossHunter] Starting the local workbench..."
-cd "$REPO_ROOT" && nohup "${RUNNER[@]}" ${RUNNER_PREFIX[@]+"${RUNNER_PREFIX[@]}"} web --no-open >/dev/null 2>&1 &
+cd "$REPO_ROOT" && nohup "${RUNNER[@]}" ${RUNNER_PREFIX[@]+"${RUNNER_PREFIX[@]}"} web --no-open </dev/null >/dev/null 2>&1 &
 
 WEB_READY=0
 for _ in $(seq 1 20); do

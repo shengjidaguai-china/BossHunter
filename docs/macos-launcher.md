@@ -38,8 +38,25 @@ Log in manually in the dedicated Chrome profile when required. The launcher does
 ## Options
 
 ```bash
-./scripts/macos/start_bosshunter.sh --skip-chrome        # reuse an already-running debug Chrome
-./scripts/macos/start_bosshunter.sh --python-path <path> # force a specific interpreter (e.g. a venv python)
+./scripts/macos/start_bosshunter.sh --skip-chrome              # reuse an already-running debug browser
+./scripts/macos/start_bosshunter.sh --python-path <path>       # force a specific interpreter (e.g. a venv python)
+./scripts/macos/start_bosshunter.sh --browser "Microsoft Edge" # choose a specific browser app or executable path
 ```
 
-Set `BOSS_HUNTER_CHROME` to point at a non-standard Chrome app path. Closing the Terminal window does not stop the workbench or the Chrome instance; quit them manually when you are done.
+To build the native double-click `BossHunter.app` on the Desktop bound to Microsoft Edge:
+
+```bash
+./scripts/macos/create_macos_app.sh --browser "/Applications/Microsoft Edge.app"
+```
+
+Set `BOSS_HUNTER_CHROME` to point at a non-standard browser app path.
+
+## Stop
+
+To stop the background workbench and CDP proxy services cleanly, run:
+
+```bash
+./scripts/macos/stop_bosshunter.sh
+```
+
+Or double-click the desktop `BossHunter.app` and choose **关闭退出**.

@@ -39,18 +39,24 @@ function activePortFiles() {
     return [
       path.join(home, 'Library/Application Support/Google/Chrome/DevToolsActivePort'),
       path.join(home, 'Library/Application Support/Chromium/DevToolsActivePort'),
+      path.join(home, 'Library/Application Support/Microsoft Edge/DevToolsActivePort'),
+      path.join(home, 'Library/Application Support/Citro Labs/ego lite/DevToolsActivePort'),
+      path.join(home, '.bosshunter-chrome/DevToolsActivePort'),
     ];
   }
   if (os.platform() === 'linux') {
     return [
       path.join(home, '.config/google-chrome/DevToolsActivePort'),
       path.join(home, '.config/chromium/DevToolsActivePort'),
+      path.join(home, '.config/microsoft-edge/DevToolsActivePort'),
+      path.join(home, '.bosshunter-chrome/DevToolsActivePort'),
     ];
   }
   if (os.platform() === 'win32') {
     return [
       path.join(localAppData, 'Google/Chrome/User Data/DevToolsActivePort'),
       path.join(localAppData, 'Chromium/User Data/DevToolsActivePort'),
+      path.join(localAppData, 'Microsoft/Edge/User Data/DevToolsActivePort'),
     ];
   }
   return [];

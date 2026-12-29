@@ -162,26 +162,56 @@ def _is_loopback_address(value: str) -> bool:
 
 @app.hook("before_request")
 def _restrict_agent_to_local_requests():
-	"""Keep sensitive Agent routes local even when the workbench binds to LAN."""
-	if not (request.path == "/api/agent" or request.path.startswith("/api/agent/")
-		or request.path.startswith("/api/config/local-ai/")):
+	"""Keep sensitive Agent routes local and guard all API routes against CSRF/rebinding."""
+	is_agent_route = (
+		request.path == "/api/agent"
+		or request.path.startswith("/api/agent/")
+		or request.path.startswith("/api/config/local-ai/")
+	)
+	is_api_route = is_agent_route or request.path == "/api" or request.path.startswith("/api/")
+	if not is_api_route:
 		return
 	# Read the transport peer, never X-Forwarded-For/Forwarded supplied by a client.
 	peer = request.environ.get("REMOTE_ADDR", "")
-	host = request.environ.get("HTTP_HOST") or f"{request.environ.get('SERVER_NAME', '')}:{request.environ.get('SERVER_PORT', '')}"
+	server_name = request.environ.get("SERVER_NAME", "")
+	host = request.environ.get("HTTP_HOST") or f"{server_name}:{request.environ.get('SERVER_PORT', '')}"
 	try:
 		authority = urlsplit("http://" + host)
-		local_host = authority.hostname == "localhost" or _is_loopback_address(authority.hostname or "")
-		valid_host = local_host and not authority.username and not authority.password and not authority.path and not authority.query and not authority.fragment
+		hostname = authority.hostname or ""
+		if is_agent_route:
+			allowed_host = hostname == "localhost" or _is_loopback_address(hostname)
+		else:
+			server_is_ip = False
+			if server_name:
+				try:
+					ip_address(server_name)
+					server_is_ip = True
+				except ValueError:
+					server_is_ip = False
+			allowed_host = (
+				hostname == "localhost"
+				or _is_loopback_address(hostname)
+				or (server_is_ip and hostname == server_name)
+			)
+		valid_host = allowed_host and not authority.username and not authority.password and not authority.path and not authority.query and not authority.fragment
 		_ = authority.port  # Reject malformed ports.
 		origin = request.environ.get("HTTP_ORIGIN")
 		valid_origin = origin is None or origin == f"{request.environ.get('wsgi.url_scheme', 'http')}://{host}"
 	except ValueError:
 		valid_host = valid_origin = False
-	if not (_is_loopback_address(peer) and valid_host and valid_origin):
+	if is_agent_route:
+		if not (_is_loopback_address(peer) and valid_host and valid_origin):
+			raise HTTPResponse(
+				status=403,
+				body=json.dumps({"error": "Agent API 仅允许本机同源访问", "code": "agent_local_only"}, ensure_ascii=False),
+				headers={"Content-Type": "application/json; charset=utf-8"},
+			)
+		return
+	sec_fetch_site = (request.environ.get("HTTP_SEC_FETCH_SITE") or "").strip().lower()
+	if not (valid_host and valid_origin and sec_fetch_site != "cross-site"):
 		raise HTTPResponse(
 			status=403,
-			body=json.dumps({"error": "Agent API 仅允许本机同源访问", "code": "agent_local_only"}, ensure_ascii=False),
+			body=json.dumps({"error": "拒绝跨站或非受信 Host 的 API 请求", "code": "api_same_origin_only"}, ensure_ascii=False),
 			headers={"Content-Type": "application/json; charset=utf-8"},
 		)
 
