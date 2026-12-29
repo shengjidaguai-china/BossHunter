@@ -17,9 +17,10 @@ if [ -n "$PIDS" ]; then
 	fi
 fi
 
-# 2. 终止可能残留的后台进程
+# 2. 终止可能残留的后台进程与 BossHunter 专用调试浏览器（不影响个人日常浏览器）
 pkill -f "bosshunter\.main web" 2>/dev/null || true
 pkill -f "cdp-proxy\.mjs" 2>/dev/null || true
+pkill -f "user-data-dir=.*\.bosshunter-chrome" 2>/dev/null || true
 
 echo "[BossHunter] 服务已完全关闭。"
 

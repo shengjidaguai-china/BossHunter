@@ -1714,6 +1714,27 @@ def api_workbench_preflight():
 		return _json_response({"ok": False, "messages": [str(e)]}, 500)
 
 
+@app.route("/api/browser/open-platform", method="POST")
+def api_browser_open_platform():
+	body = request.json if isinstance(request.json, dict) else {}
+	platform = str(body.get("platform") or "boss").strip().lower()
+	only_if_unlogged = bool(body.get("only_if_unlogged", False))
+	try:
+		from bosshunter.browser.diagnostics import ensure_platform_tab
+
+		result = ensure_platform_tab(
+			platform,
+			load_config(CONFIG_PATH),
+			only_if_unlogged=only_if_unlogged,
+		)
+		status_code = 200 if result.get("ok") else 503
+		return _json_response(result, status_code)
+	except ValueError as exc:
+		return _json_response({"ok": False, "error": str(exc)}, 400)
+	except Exception as exc:
+		return _json_response({"ok": False, "error": str(exc)}, 500)
+
+
 @app.route("/api/diagnostics/ai")
 def api_ai_diagnostics():
 	try:

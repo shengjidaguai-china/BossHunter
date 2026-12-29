@@ -148,14 +148,14 @@ function taskErrorFeedback(error: string) {
     || normalized.includes('not connected')
   ) {
     return {
-      title: 'Google Chrome 连接中断',
-      detail: '请确认 Chrome 已启动并开启远程调试，再点击上方“全流程预检”。',
+      title: '浏览器远程调试连接中断',
+      detail: '请确认 Chrome 或 Microsoft Edge 已启动并开启远程调试，再点击上方“全流程预检”。',
     }
   }
   if (normalized.includes('zhipin') || normalized.includes('登录') || normalized.includes('login')) {
     return {
       title: '招聘平台页面或登录状态异常',
-      detail: '请在已连接的 Google Chrome 中打开 BOSS 直聘并确认账号仍处于登录状态。',
+      detail: '请在已连接的浏览器中打开 BOSS 直聘并确认账号仍处于登录状态。',
     }
   }
   return {
@@ -315,10 +315,14 @@ function PreflightPanel({
   checks,
   checking,
   onRetry,
+  onOpenPlatform,
+  openingPlatform = false,
 }: {
   checks: PreflightCheck[]
   checking: boolean
   onRetry: () => void
+  onOpenPlatform?: (platform: string) => void
+  openingPlatform?: boolean
 }) {
   const [expanded, setExpanded] = useState(false)
   const actionableChecks = checks.filter(check => check.status !== 'pass')
@@ -326,6 +330,11 @@ function PreflightPanel({
 
   const errors = actionableChecks.filter(check => check.status === 'error').length
   const needsConfig = actionableChecks.some(check => check.action === 'config')
+  const openPlatformAction = actionableChecks.some(check => ['boss_tab', 'boss_login', 'boss_blocked'].includes(check.id))
+    ? { platform: 'boss', label: '打开 BOSS 直聘' }
+    : actionableChecks.some(check => ['zhilian_tab', 'zhilian_login', 'zhilian_blocked'].includes(check.id))
+      ? { platform: 'zhilian', label: '打开智联招聘' }
+      : null
   const heading = `${actionableChecks.length} 项${errors ? '待处理' : '提醒'}`
   const summary = `${heading} · ${actionableChecks[0].message}`
 
@@ -341,6 +350,11 @@ function PreflightPanel({
         <button type="button" aria-expanded={expanded} aria-controls="preflight-details" onClick={() => setExpanded(value => !value)} className="flex h-7 shrink-0 items-center gap-1 rounded px-1 text-muted hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
           {expanded ? '收起' : '详情'}<ChevronDown className={cn('h-3 w-3', expanded && 'rotate-180')} />
         </button>
+        {openPlatformAction && onOpenPlatform && (
+          <Button variant="ghost" size="sm" className="h-7 shrink-0 px-1" onClick={() => onOpenPlatform(openPlatformAction.platform)} disabled={checking || openingPlatform}>
+            {openingPlatform ? '打开中' : openPlatformAction.label}
+          </Button>
+        )}
         {needsConfig && (
           <Button variant="ghost" size="sm" className="h-7 shrink-0 px-1" onClick={() => window.location.assign('/config')}>
             配置
@@ -369,12 +383,16 @@ function GettingStartedCard({
   notice,
   checks,
   onRetry,
+  onOpenPlatform,
+  openingPlatform = false,
 }: {
   onCheck: () => void
   checking: boolean
   notice: string
   checks: PreflightCheck[]
   onRetry: () => void
+  onOpenPlatform?: (platform: string) => void
+  openingPlatform?: boolean
 }) {
   return (
     <section aria-label="开始使用" className="rounded-2xl border border-primary/30 bg-card p-4">
@@ -400,7 +418,13 @@ function GettingStartedCard({
       </div>
       {notice && <CompactNotice message={notice} />}
       {checks.some(check => check.status !== 'pass') && (
-        <PreflightPanel checks={checks} checking={checking} onRetry={onRetry} />
+        <PreflightPanel
+          checks={checks}
+          checking={checking}
+          onRetry={onRetry}
+          onOpenPlatform={onOpenPlatform}
+          openingPlatform={openingPlatform}
+        />
       )}
     </section>
   )
@@ -447,6 +471,7 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
   const [collectDialogOpen, setCollectDialogOpen] = useState(false)
   const [collectDialogMode, setCollectDialogMode] = useState<'collect' | 'full'>('collect')
   const [preflightRunning, setPreflightRunning] = useState(false)
+  const [openingPlatform, setOpeningPlatform] = useState(false)
   const [generatingGreetings, setGeneratingGreetings] = useState(false)
   const [bulkGreetingIds, setBulkGreetingIds] = useState<string[]>([])
   const [bulkGreetingDraft, setBulkGreetingDraft] = useState('')
@@ -637,6 +662,32 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
       setNotice('预检失败，请确认 BossHunter 后端仍在运行。')
     } finally {
       setPreflightRunning(false)
+    }
+  }
+
+  const openPlatformTab = async (platform: string) => {
+    if (openingPlatform) return
+    try {
+      setOpeningPlatform(true)
+      const res = await fetch('/api/browser/open-platform', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platform, only_if_unlogged: false }),
+      })
+      const data = await res.json().catch(() => ({}) as { ok?: boolean; message?: string; error?: string; logged_in?: boolean })
+      if (!res.ok || !data.ok) {
+        setNotice(data.message || data.error || '打开平台页面失败，请确认已连接的调试浏览器处于运行状态。')
+        return
+      }
+      setNotice(
+        data.logged_in
+          ? '已切换到已登录的平台页面，点击「重新检查」即可刷新状态。'
+          : '已在专用浏览器中打开登录页面，请完成登录后点击「重新检查」。'
+      )
+    } catch {
+      setNotice('打开平台页面失败，请确认 BossHunter 后端仍在运行。')
+    } finally {
+      setOpeningPlatform(false)
     }
   }
 
@@ -906,6 +957,8 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
           notice={notice}
           checks={preflightChecks}
           onRetry={retryPreflight}
+          onOpenPlatform={openPlatformTab}
+          openingPlatform={openingPlatform}
         />
       )}
       <section id="today-workbench" className="scroll-mt-6 rounded-2xl border border-card-border bg-card p-4">
@@ -974,7 +1027,13 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
         </div>
         {!showGettingStarted && notice && <CompactNotice message={notice} />}
         {!showGettingStarted && preflightChecks.some(check => check.status !== 'pass') && (
-          <PreflightPanel checks={preflightChecks} checking={Boolean(modePending) || preflightRunning} onRetry={retryPreflight} />
+          <PreflightPanel
+            checks={preflightChecks}
+            checking={Boolean(modePending) || preflightRunning}
+            onRetry={retryPreflight}
+            onOpenPlatform={openPlatformTab}
+            openingPlatform={openingPlatform}
+          />
         )}
         {error && <CompactNotice message={error} danger />}
         <CollectionSessionsPanel />

@@ -508,6 +508,13 @@ const server = http.createServer(async (req, res) => {
         await ensureSession(targetId);
       } catch {}
       sendJson(res, { targetId });
+    } else if (pathname === '/activate') {
+      if (!q.target) {
+        sendJson(res, { error: 'target is required' }, 400);
+        return;
+      }
+      await sendCDP('Target.activateTarget', { targetId: q.target });
+      sendJson(res, { ok: true, targetId: q.target });
     } else if (pathname === '/close') {
       const resp = await sendCDP('Target.closeTarget', { targetId: q.target });
       const sessionId = sessions.get(q.target);
@@ -750,7 +757,7 @@ const server = http.createServer(async (req, res) => {
     } else {
       sendJson(res, {
         error: 'unknown endpoint',
-        endpoints: ['/health', '/targets', '/new', '/close', '/navigate', '/back', '/eval', '/click', '/clickAt', '/type', '/key', '/setFiles', '/scroll', '/screenshot', '/pdf', '/info'],
+        endpoints: ['/health', '/targets', '/new', '/activate', '/close', '/navigate', '/back', '/eval', '/click', '/clickAt', '/type', '/key', '/setFiles', '/scroll', '/screenshot', '/pdf', '/info'],
       }, 404);
     }
   } catch (error) {

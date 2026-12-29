@@ -162,12 +162,24 @@ if [ "$WEB_READY" -eq 0 ]; then
 fi
 
 if [ "$SKIP_CHROME" -eq 0 ]; then
-	# Same --user-data-dir reuses the running debug instance, so the workbench
-	# opens inside the BossHunter Chrome profile window.
-	launch_chrome \
-		--remote-debugging-port=9222 \
-		--user-data-dir="$CHROME_PROFILE" \
-		"$WORKBENCH_URL"
+	# Ensure BOSS 直聘 is opened if closed or not logged in, and focus workbench inside the dedicated browser.
+	if [ "$WEB_READY" -eq 1 ]; then
+		curl -sS --noproxy '127.0.0.1,localhost' --max-time 5 -X POST \
+			-H 'Content-Type: application/json' \
+			-d '{"platform":"workbench","only_if_unlogged":false}' \
+			"http://127.0.0.1:8686/api/browser/open-platform" >/dev/null 2>&1 || true
+		curl -sS --noproxy '127.0.0.1,localhost' --max-time 8 -X POST \
+			-H 'Content-Type: application/json' \
+			-d '{"platform":"boss","only_if_unlogged":true}' \
+			"http://127.0.0.1:8686/api/browser/open-platform" >/dev/null 2>&1 || true
+		open -a "$CHROME_APP" >/dev/null 2>&1 || true
+	else
+		# Fallback when workbench was not yet ready: open via the same debug profile.
+		launch_chrome \
+			--remote-debugging-port=9222 \
+			--user-data-dir="$CHROME_PROFILE" \
+			"$WORKBENCH_URL"
+	fi
 fi
 
 echo "[BossHunter] BossHunter is ready. Log in manually in the dedicated Chrome window if needed."

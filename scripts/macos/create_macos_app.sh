@@ -89,11 +89,25 @@ end try
 if isRunning then
 	set actionChoice to button returned of (display dialog "BossHunter 当前正在后台运行中。" & return & return & "请选择要执行的操作：" buttons {"取消", "打开工作台", "关闭退出"} default button "打开工作台" with title "BossHunter" with icon note)
 	if actionChoice is "打开工作台" then
+		set hasDebugBrowser to false
 		try
-			do shell script "open -na " & quoted form of browserApp & " --args --remote-debugging-port=9222 --user-data-dir=" & quoted form of profileDir & " " & quoted form of "http://127.0.0.1:8686/"
-		on error
-			open location "http://127.0.0.1:8686"
+			set dbgRes to do shell script "lsof -i :9222 | grep LISTEN"
+			if dbgRes is not "" then
+				set hasDebugBrowser to true
+			end if
 		end try
+		if hasDebugBrowser then
+			try
+				do shell script "curl -sS --noproxy '127.0.0.1,localhost' --max-time 5 -X POST -H 'Content-Type: application/json' -d '{\"platform\":\"workbench\",\"only_if_unlogged\":false}' http://127.0.0.1:8686/api/browser/open-platform >/dev/null 2>&1 || true"
+				do shell script "curl -sS --noproxy '127.0.0.1,localhost' --max-time 8 -X POST -H 'Content-Type: application/json' -d '{\"platform\":\"boss\",\"only_if_unlogged\":true}' http://127.0.0.1:8686/api/browser/open-platform >/dev/null 2>&1 || true"
+				do shell script "open -a " & quoted form of browserApp
+			on error
+				do shell script "open -na " & quoted form of browserApp & " --args --remote-debugging-port=9222 --user-data-dir=" & quoted form of profileDir & " " & quoted form of "http://127.0.0.1:8686/"
+			end try
+		else
+			display notification "正在重新拉起 ${BROWSER_LABEL} 专用窗口与工作台..." with title "BossHunter"
+			do shell script "BOSS_HUNTER_CHROME=" & quoted form of browserApp & " /bin/bash " & quoted form of startScript & " </dev/null >/dev/null 2>&1 &"
+		end if
 	else if actionChoice is "关闭退出" then
 		do shell script "/bin/bash " & quoted form of stopScript
 		display notification "BossHunter 服务已安全关闭。" with title "BossHunter"
