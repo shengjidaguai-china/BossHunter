@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from urllib.parse import urlsplit
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from rich.console import Console
@@ -37,17 +37,25 @@ ZHILIAN_PAGE_STATE_SCRIPT = """
 
 
 def _find_tab(targets: list[dict[str, Any]], host: str) -> dict[str, Any] | None:
-    """Exact/dot-boundary hostname match; a lookalike tab is not the platform."""
+    """Exact/dot-boundary hostname match; a lookalike tab is not the platform.
+
+    HTTPS only and no userinfo, matching the other platform-tab checks:
+    the selected tab is handed to page inspection, so an HTTP or
+    credential-bearing URL must not qualify.
+    """
     for target in targets:
         if not isinstance(target, dict) or not isinstance(target.get("url"), str):
             continue
         try:
             parts = urlsplit(target["url"])
+            hostname = (parts.hostname or "").rstrip(".").lower()
+            has_userinfo = bool(parts.username or parts.password)
         except ValueError:
             continue
-        hostname = (parts.hostname or "").rstrip(".").lower()
-        if parts.scheme in {"http", "https"} and (
-            hostname == host or hostname.endswith("." + host)
+        if (
+            parts.scheme == "https"
+            and not has_userinfo
+            and (hostname == host or hostname.endswith("." + host))
         ):
             return target
     return None

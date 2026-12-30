@@ -973,8 +973,9 @@ def _is_boss_chat_url(url: object) -> bool:
     Substring checks (``"chat" in url`` / ``"zhipin.com" in url``) accept
     look-alike URLs such as ``https://evil.example/chat?x=zhipin.com`` and
     any non-chat BOSS page (job detail, login, verification). Parse the URL
-    instead: https scheme, hostname ``zhipin.com`` or a dot-boundary
-    subdomain, and a ``chat`` path segment (e.g. ``/web/geek/chat``).
+    instead: https scheme, no userinfo, hostname ``zhipin.com`` or a
+    dot-boundary subdomain, and a ``chat`` path segment (e.g.
+    ``/web/geek/chat``), matching the other platform-tab checks in this PR.
     Anything else returns False so the caller retries / falls back to the
     chat list instead of running chat logic on the wrong page.
     """
@@ -983,9 +984,10 @@ def _is_boss_chat_url(url: object) -> bool:
     try:
         parsed = urlparse(url)
         hostname = (parsed.hostname or "").rstrip(".").lower()
+        has_userinfo = bool(parsed.username or parsed.password)
     except ValueError:
         return False
-    if parsed.scheme.lower() != "https":
+    if parsed.scheme.lower() != "https" or has_userinfo:
         return False
     if hostname != "zhipin.com" and not hostname.endswith(".zhipin.com"):
         return False
@@ -2154,7 +2156,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
     Respects config: follow_up.enabled, follow_up.interval_hours, follow_up.max_times, follow_up.skip_weekends.
     Returns count of follow-ups sent.
     """
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     stop_event = get_stop_event(config)
     if stop_event and stop_event.is_set():
@@ -2178,7 +2180,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
         db.close()
         return 0
 
-    cutoff = datetime.now() - timedelta(hours=interval_hours)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=interval_hours)
     stale_jobs = []
     for job in sent_jobs:
         # Skip any job that already had an HR reply this cycle
@@ -2190,6 +2192,10 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
             continue
         try:
             job_time = datetime.fromisoformat(updated.replace("Z", "+00:00")) if "T" in updated else datetime.strptime(updated, "%Y-%m-%d %H:%M:%S")
+            if job_time.tzinfo is None:
+                job_time = job_time.replace(tzinfo=timezone.utc)
+            else:
+                job_time = job_time.astimezone(timezone.utc)
         except (ValueError, TypeError):
             continue
         if job_time < cutoff:

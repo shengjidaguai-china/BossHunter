@@ -165,20 +165,21 @@ def _submit_checked_message(target_id: str, message: str) -> str:
 
 def _record_hr_reply(conn, job: dict) -> None:
     with conn:
-        conn.execute(
+        cursor = conn.execute(
             "UPDATE jobs SET status='replied', updated_at=CURRENT_TIMESTAMP WHERE id=? AND deleted_at IS NULL AND status IN ('sent','follow_up_sent')",
             (job["id"],),
         )
-        conn.execute(
-            "INSERT INTO history(job_id,action,detail) VALUES (?, 'hr_reply_detected', ?)",
-            (job["id"], "再次投递前发现 HR 已回复，已跳过发送，请在监测执行页查看。"),
-        )
+        if cursor.rowcount == 1:
+            conn.execute(
+                "INSERT INTO history(job_id,action,detail) VALUES (?, 'hr_reply_detected', ?)",
+                (job["id"], "再次投递前发现 HR 已回复，已跳过发送，请在监测执行页查看。"),
+            )
 
 
 def _record_job_closed(conn, job: dict) -> None:
     """Remove a confirmed closed job from future recontact candidates."""
     with conn:
-        conn.execute(
+        cursor = conn.execute(
             """
             UPDATE jobs
             SET status='skipped', last_error='岗位已关闭或下架',
@@ -187,10 +188,11 @@ def _record_job_closed(conn, job: dict) -> None:
             """,
             (job["id"],),
         )
-        conn.execute(
-            "INSERT INTO history(job_id,action,detail) VALUES (?, 'job_closed', ?)",
-            (job["id"], "再次投递前重新核验：岗位已关闭或下架，已跳过发送。"),
-        )
+        if cursor.rowcount == 1:
+            conn.execute(
+                "INSERT INTO history(job_id,action,detail) VALUES (?, 'job_closed', ?)",
+                (job["id"], "再次投递前重新核验：岗位已关闭或下架，已跳过发送。"),
+            )
 
 
 def resolve_recontact_greeting(config: dict, override: Any = "") -> str:
@@ -260,7 +262,6 @@ def send_recontacts(config: dict, *, db_path: Path | None = None) -> dict:
             if not window.is_active():
                 report["stop_reason"] = "outside_window"
                 break
-            target_id = None
             with activity(job_id, "sending") if callable(activity) else nullcontext(True) as acquired:
                 if not acquired:
                     report["skipped_changed"] += 1
@@ -290,7 +291,7 @@ def send_recontacts(config: dict, *, db_path: Path | None = None) -> dict:
                     if result.get("success"):
                         with conn:
                             conn.execute(
-                                "UPDATE jobs SET status='follow_up_sent', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                                "UPDATE jobs SET status='follow_up_sent', updated_at=CURRENT_TIMESTAMP WHERE id=? AND deleted_at IS NULL AND status IN ('sent','follow_up_sent')",
                                 (job_id,),
                             )
                             conn.execute(

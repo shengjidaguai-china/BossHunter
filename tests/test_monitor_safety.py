@@ -696,6 +696,8 @@ class BossChatUrlHostCheckTests(unittest.TestCase):
             "https://zhipin.com.evil.example/web/geek/chat",
             "https://evilzhipin.com/web/geek/chat",
             "https://www.zhipin.com@evil.example/web/geek/chat",
+            "https://user:pass@www.zhipin.com/web/geek/chat",
+            "https://user@www.zhipin.com/web/geek/chat",
             "http://www.zhipin.com/web/geek/chat",
             "https://www.zhipin.com/web/geek/job_detail/abc.html",
             "https://www.zhipin.com/web/user/?ka=header-login",

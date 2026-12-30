@@ -57,3 +57,16 @@ class DiagnosticsFindTabTests(TestCase):
         ]
         self.assertEqual(_find_tab(targets, "zhipin.com")["targetId"], "real")
         self.assertIsNone(_find_tab(targets[:2], "zhipin.com"))
+
+    def test_http_and_userinfo_tabs_ignored(self):
+        # The selected tab goes to page inspection, so diagnostics must
+        # apply the same HTTPS/no-userinfo rule as the other tab checks.
+        targets = [
+            {"targetId": "http", "url": "http://www.zhipin.com/web/geek/jobs"},
+            {"targetId": "userinfo", "url": "https://user:pass@www.zhipin.com/web/geek/jobs"},
+            {"targetId": "user-only", "url": "https://user@www.zhaopin.com/"},
+            {"targetId": "real", "url": "https://www.zhipin.com/web/geek/jobs"},
+        ]
+        self.assertEqual(_find_tab(targets, "zhipin.com")["targetId"], "real")
+        self.assertIsNone(_find_tab(targets[:2], "zhipin.com"))
+        self.assertIsNone(_find_tab(targets[2:3], "zhaopin.com"))
