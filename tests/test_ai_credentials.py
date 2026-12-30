@@ -667,6 +667,48 @@ class AnthropicCredentialTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.kind, "empty_response")
 
+    def test_openai_non_json_or_malformed_choices_raise_invalid_response(self):
+        config = {
+            "ai": {
+                "service": "deepseek",
+                "provider": "openai_compatible",
+                "model": "deepseek-chat",
+            }
+        }
+
+        def make_response(payload):
+            class Response:
+                status_code = 200
+
+                def raise_for_status(self):
+                    pass
+
+                def json(self):
+                    if isinstance(payload, Exception):
+                        raise payload
+                    return payload
+
+            return Response()
+
+        cases = [
+            ValueError("Expecting value: line 1 column 1 (char 0)"),  # HTML 200 page
+            ["not", "a", "dict"],
+            {"choices": {"0": {"message": {"content": "ok"}}}},
+            {"choices": "ok"},
+        ]
+        for payload in cases:
+            with (
+                self.subTest(payload=repr(payload)),
+                patch.dict("os.environ", {"DEEPSEEK_API_KEY": "deepseek-secret"}, clear=True),
+                patch(
+                    "bosshunter.ai.credentials.httpx.post",
+                    return_value=make_response(payload),
+                ),
+                self.assertRaises(credentials.AIRequestError) as raised,
+            ):
+                credentials.call_openai_compatible_text("prompt", config, 256)
+            self.assertEqual(raised.exception.kind, "invalid_response")
+
     def test_anthropic_thinking_only_response_raises_empty_response(self):
         class Client:
             def __init__(self, **kwargs):
@@ -943,6 +985,23 @@ class ThinkingRejectionCacheTests(unittest.TestCase):
         _, post = self.call(config, [self.ok()])
         self.assertEqual(post.call_args.kwargs["json"]["thinking"], {"type": "disabled"})
 
+
+
+class CoerceIntTests(unittest.TestCase):
+    def test_infinite_thinking_budget_falls_back_to_default(self):
+        # YAML .inf/-.inf parse to float infinity; int() raises OverflowError,
+        # which used to escape _coerce_int and crash resolve_thinking_options.
+        for value in (float("inf"), float("-inf")):
+            with self.subTest(value=value):
+                mode, budget = credentials.resolve_thinking_options(
+                    {"ai": {"thinking_budget": value}}
+                )
+                self.assertEqual(budget, 2048)
+
+    def test_coerce_int_keeps_clamping_finite_values(self):
+        self.assertEqual(credentials._coerce_int(999999, 2048, 1024, 32768), 32768)
+        self.assertEqual(credentials._coerce_int("bad", 2048, 1024, 32768), 2048)
+        self.assertEqual(credentials._coerce_int(float("nan"), 2048, 1024, 32768), 2048)
 
 if __name__ == "__main__":
     unittest.main()

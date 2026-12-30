@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, quote, urljoin, urlparse
 
-from bosshunter.ai.prefilter import salary_filter_result
+from bosshunter.ai.prefilter import is_internship_title, salary_filter_result
 from bosshunter.browser import (
     click as browser_click,
     close_tab,
@@ -48,7 +48,6 @@ from bosshunter.throttle import SendWindowChecker, should_take_day_off
 SEARCH_URL = "https://www.zhaopin.com/sou/jl{city_code}/"
 DETAIL_BASE_URL = "https://www.zhaopin.com"
 CITY_SNAPSHOT_PATH = Path(__file__).resolve().parents[2] / "data" / "zhilian_cities.json"
-_INTERNSHIP_TITLE_TERMS = ("实习", "intern", "internship", "管培")
 LIST_ITEM_CLASSES = ("joblist-box__item", "joblist-item", "job-card")
 TITLE_CLASSES = ("summary-planes__title", "jobinfo__name", "job-name", "job-title")
 SALARY_CLASSES = ("summary-planes__salary", "jobinfo__salary", "job-salary", "salary")
@@ -110,8 +109,7 @@ def load_zhilian_city_snapshot() -> dict[str, Any]:
 
 def _is_internship(title: str) -> bool:
     """判断岗位是否为实习/管培（只查标题）。"""
-    t = (title or "").lower()
-    return any(s in t for s in _INTERNSHIP_TITLE_TERMS)
+    return is_internship_title(title)
 
 
 def _city_name_variants(city: str) -> set[str]:
@@ -375,6 +373,25 @@ def _payload(raw: Any) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def _parse_total(value: object, fallback: int = 0) -> int:
+    """Safely parse an API-reported total count.
+
+    The platform may return a non-numeric total (``"abc"``, ``"1,234"``,
+    a list/dict, ...); ``int(value or 0)`` then raises and aborts the whole
+    collection round. Degrade to ``fallback`` instead -- callers pass
+    ``len(items)`` (the same fallback already used when the field is
+    missing, so empty results degrade to 0 / ``no_results``). Numeric
+    strings keep parsing as before; negatives clamp to 0; bools are not
+    counts and also degrade to the fallback.
+    """
+    if isinstance(value, bool):
+        return max(fallback, 0)
+    try:
+        return max(int(value), 0)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return max(fallback, 0)
+
+
 def _analyze_api_response(http_status: int, content_type: str, body: str) -> dict:
     """分析智联 API 原始返回，输出 {ok, level, signal, note, jobs, total}。
 
@@ -417,6 +434,7 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
     if not isinstance(results, list):
         results = []
     total = data_block.get("numTotal") or data_block.get("numFound") or len(results)
+    total_value = _parse_total(total, len(results))
 
     if code != "200":
         combined = (message + " " + str(data_block)[:200]).lower()
@@ -425,10 +443,9 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
         signal = "hard_risk" if level == 3 else "api_limited"
         return {"ok": False, "level": level, "signal": signal,
                 "note": f"code={code} message={message or '(空)'}",
-                "jobs": [], "total": int(total or 0)}
+                "jobs": [], "total": total_value}
 
     if not results:
-        total_value = int(total or 0)
         if total_value == 0:
             return {"ok": True, "level": 0, "signal": "no_results",
                     "note": "code=200 且搜索结果为空",
@@ -438,7 +455,7 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
                 "jobs": [], "total": total_value}
 
     return {"ok": True, "level": 0, "signal": "ok",
-            "note": "正常", "jobs": results, "total": int(total or len(results))}
+            "note": "正常", "jobs": results, "total": total_value}
 
 
 def _reason_code_for(analysis: dict) -> str:
@@ -462,7 +479,7 @@ class _ApiRateLimiter:
         self._set_tier(total_requests)
 
     def _set_tier(self, total_requests: int | None) -> None:
-        n = int(total_requests or 0)
+        n = _parse_total(total_requests, 0)
         if n <= API_ADAPTIVE_LIGHT:
             self._gap_range = (API_RATE_GAP_MIN, API_RATE_GAP_MAX)
             self._break_range = (API_BURST_BREAK_MIN, API_BURST_BREAK_MAX)
@@ -530,20 +547,36 @@ class _Node:
     children: list["_Node | str"] = field(default_factory=list)
 
     def text(self) -> str:
-        return " ".join(
-            item.text() if isinstance(item, _Node) else str(item)
-            for item in self.children
-        ).strip()
+        # Iterative post-order: malformed pages can nest thousands of
+        # elements deep, and recursion here raised RecursionError.
+        computed: dict[int, str] = {}
+        stack: list[tuple["_Node", bool]] = [(self, False)]
+        while stack:
+            node, expanded = stack.pop()
+            if not expanded:
+                stack.append((node, True))
+                stack.extend(
+                    (item, False) for item in node.children if isinstance(item, _Node)
+                )
+                continue
+            computed[id(node)] = " ".join(
+                computed[id(item)] if isinstance(item, _Node) else str(item)
+                for item in node.children
+            ).strip()
+        return computed[id(self)]
 
     def has_class(self, class_name: str) -> bool:
         return class_name in set(self.attrs.get("class", "").split())
 
     def descendants(self) -> list["_Node"]:
         result: list[_Node] = []
-        for item in self.children:
-            if isinstance(item, _Node):
-                result.append(item)
-                result.extend(item.descendants())
+        stack = [item for item in reversed(self.children) if isinstance(item, _Node)]
+        while stack:
+            node = stack.pop()
+            result.append(node)
+            stack.extend(
+                item for item in reversed(node.children) if isinstance(item, _Node)
+            )
         return result
 
     def find_class(self, names: tuple[str, ...]) -> "_Node | None":
@@ -570,6 +603,10 @@ class _TreeParser(HTMLParser):
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
+        # Void elements were never pushed by handle_starttag, so popping here
+        # would close their parent and orphan the rest of the card.
+        if tag.lower() in {"br", "img", "input", "meta", "link", "hr"}:
+            return
         if self.current.parent is not None:
             self.current = self.current.parent
 
@@ -851,7 +888,7 @@ class ZhilianCollector:
         raw = search_cfg.get("resume_ttl_hours", 24)
         try:
             return max(1, min(int(raw or 24), 720))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return 24
 
     def _submit_keyword(self, target_id: str, keyword: str) -> None:

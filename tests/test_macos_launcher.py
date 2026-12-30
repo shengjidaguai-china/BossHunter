@@ -1,6 +1,7 @@
 from pathlib import Path
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -38,6 +39,8 @@ class MacOSLauncherTests(unittest.TestCase):
 		self.assertNotIn("shellcheck disable=SC2086", text)
 		# Dedicated profile is mandatory: Chrome 136+ blocks debug ports on it.
 		self.assertIn(".bosshunter-chrome", text)
+		self.assertEqual(text.count("curl -fsS --noproxy '127.0.0.1,localhost' --max-time 2"), 2)
+		self.assertIn('if [ -f "$CHROME_APP" ]; then', text)
 		self.assertNotIn("/Users/pikachu", text)
 
 	def test_installer_creates_a_double_click_entry(self):
@@ -50,11 +53,16 @@ class MacOSLauncherTests(unittest.TestCase):
 		self.assertIn("chmod +x", text)
 		self.assertNotIn("/Users/pikachu", text)
 
+	# Git checkouts on Windows do not restore the executable bit, and the
+	# launcher under test is a POSIX shell script — both cases are meaningless
+	# there, so skip instead of failing for platform reasons.
+	@unittest.skipIf(sys.platform == "win32", "executable bit is not preserved on Windows checkouts")
 	def test_launcher_scripts_are_executable(self):
 		for script in (LAUNCHER, INSTALLER):
 			mode = script.stat().st_mode
 			self.assertTrue(mode & 0o100, f"{script.name} is not executable")
 
+	@unittest.skipIf(sys.platform == "win32", "launches /bin/bash scripts, unavailable on Windows")
 	def test_runner_handles_spaces_in_interpreter_path(self):
 		"""Fake interpreter under a space-containing directory must receive intact argv."""
 		with tempfile.TemporaryDirectory(prefix="Job Search ") as tmp:

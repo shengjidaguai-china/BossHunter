@@ -63,6 +63,7 @@ export function ResumeUploadSection({ currentResumePath = '', updateConfig }: Re
         }
         const message = resumeLoadErrorMessage(res.ok, data)
         if (message) {
+          setResumeInfo(null)
           setPanelMessages((prev) => afterResumeLoadFailure(prev, message))
           return
         }

@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from bosshunter.ai.credentials import AIRequestError, call_anthropic_text
@@ -155,7 +156,7 @@ def _call_claude(
     token_limit = max_tokens if max_tokens is not None else ai_cfg.get(default_key, default_tokens)
     try:
         token_limit = max(128, min(int(token_limit or default_tokens), 65536))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         token_limit = default_tokens
     return run_cancellable(
         lambda: call_anthropic_text(
@@ -228,29 +229,33 @@ def _has_untrusted_greeting_url(greeting: str, resume_text: str, config: dict) -
 
 
 def _notify(config: dict, message: str, *, error: bool = False) -> None:
-    console.print(f"[{'red' if error else 'yellow'}]{message}[/{'red' if error else 'yellow'}]")
+    console.print(f"[{'red' if error else 'yellow'}]{escape(message)}[/{'red' if error else 'yellow'}]")
     callback = config.get("_workbench_log")
     if callable(callback):
         callback(message)
 
 
-def _json_greeting_text(value: object) -> str | None:
+def _json_greeting_text(value: object, _depth: int = 0) -> str | None:
+    # Provider wrappers nest a few levels at most; cap recursion so a
+    # deeply nested payload degrades to "no greeting" instead of crashing.
+    if _depth > 20:
+        return None
     if isinstance(value, str):
         return value.strip() or None
     if isinstance(value, list):
         for item in value:
-            nested = _json_greeting_text(item)
+            nested = _json_greeting_text(item, _depth + 1)
             if nested:
                 return nested
         return None
     if not isinstance(value, dict):
         return None
     for key in ("greeting", "message", "text", "content"):
-        nested = _json_greeting_text(value.get(key))
+        nested = _json_greeting_text(value.get(key), _depth + 1)
         if nested:
             return nested
     for key in ("data", "result", "output"):
-        nested = _json_greeting_text(value.get(key))
+        nested = _json_greeting_text(value.get(key), _depth + 1)
         if nested:
             return nested
     return None
@@ -277,7 +282,9 @@ def _normalize_greeting_response(response: str | None) -> str | None:
     if structured_response:
         try:
             parsed = json.loads(greeting)
-        except (json.JSONDecodeError, TypeError):
+        except (ValueError, TypeError, RecursionError):
+            # ValueError covers JSONDecodeError and the integer-string
+            # conversion limit; RecursionError covers deep nesting.
             return None
         parsed_greeting = _json_greeting_text(parsed)
     else:
@@ -287,7 +294,11 @@ def _normalize_greeting_response(response: str | None) -> str | None:
                 continue
             try:
                 parsed, _ = decoder.raw_decode(greeting[index:])
-            except (json.JSONDecodeError, TypeError):
+            except RecursionError:
+                # Deeply nested output is not a greeting wrapper; rescanning
+                # every inner bracket would repeat the same failure.
+                return None
+            except (ValueError, TypeError):
                 continue
             parsed_greeting = _json_greeting_text(parsed)
             if parsed_greeting:
@@ -390,13 +401,19 @@ def _parse_review_response(response: str | None) -> dict | None:
             continue
         try:
             parsed, _ = decoder.raw_decode(response[index:])
-        except (json.JSONDecodeError, TypeError):
+        except RecursionError:
+            # Deeply nested output cannot be a review object; rescanning
+            # every inner brace would repeat the same recursion failure.
+            return None
+        except (ValueError, TypeError):
+            # ValueError covers JSONDecodeError and Python's integer-string
+            # conversion limit for oversized numbers.
             continue
         if not isinstance(parsed, dict):
             continue
         try:
             avg = float(parsed.get("avg"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if not 1 <= avg <= 10:
             continue
@@ -572,7 +589,7 @@ def _generate_with_token_retry(
         ai_cfg = config.get("ai", {}) if isinstance(config.get("ai"), dict) else {}
         try:
             max_attempts = max(1, min(int(ai_cfg.get("greeting_max_attempts", 2) or 2), 3))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             max_attempts = 2
         for attempt in range(2, max_attempts + 1):
             retry_critique = _retry_critique()
@@ -598,7 +615,7 @@ def _generate_with_token_retry(
             ai_cfg = config.get("ai", {}) if isinstance(config.get("ai"), dict) else {}
             try:
                 configured_tokens = int(ai_cfg.get("greeting_max_tokens", 8192) or 8192)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 configured_tokens = 8192
             retry_max_tokens = min(
                 max(configured_tokens * 2, 600),

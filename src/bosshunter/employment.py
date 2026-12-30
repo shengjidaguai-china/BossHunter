@@ -5,7 +5,11 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 EmploymentType = Literal["internship", "full_time", "part_time", "unknown"]
-_EXPLICIT_TYPE = re.compile(r"(?:职位|岗位|工作|招聘|用工)(?:类型|性质)\s*[:：]\s*(实习|全职|兼职)")
+# Labelled declaration, with a colon or a copula: 职位类型：实习 / 岗位性质为兼职.
+# 不是/不为 never match because the copula must directly follow the label.
+_EXPLICIT_TYPE = re.compile(
+    r"(?:职位|岗位|工作|招聘|用工)(?:类型|性质)\s*(?:[:：]|[为是])\s*(实习|全职|兼职)"
+)
 _TYPE_NAMES: dict[str, EmploymentType] = {"实习": "internship", "全职": "full_time", "兼职": "part_time"}
 # Words that describe a candidate's past internship, not the role being hired.
 # Optional spaces cover "实习 经验" the same as "实习经验".

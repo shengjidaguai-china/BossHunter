@@ -12,7 +12,7 @@ import sqlite3
 from typing import Any, Iterable
 
 from bosshunter.cities import get_city_code
-from bosshunter.job_filters import city_match_clause, job_keyword_match_clause, parse_monthly_salary_k
+from bosshunter.job_filters import _escape_like, city_match_clause, job_keyword_match_clause, matches_hr_activity, parse_monthly_salary_k, validate_hr_activity_filter
 
 
 MAX_EXPORT_JOB_IDS = 1000
@@ -84,8 +84,30 @@ def _normalize_export_ids(job_ids: Iterable[Any] | None) -> list[str]:
 	return ids
 
 
+_EXPORT_FILTER_KEYS = {
+	"q",
+	"query",
+	"city",
+	"status",
+	"source_platform",
+	"recruitment_type",
+	"education",
+	"min_score",
+	"created_within",
+	"hr_active_within",
+	"salary_min",
+	"salary_max",
+}
+
+
 def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
 	filters = filters or {}
+	# 未知键（多半是拼写错误）若被静默忽略，筛选导出会悄悄放宽成全量导出，
+	# 把 HR 姓名、招呼语、简历路径等整池数据带出去；直接报错让调用方修正。
+	unknown_keys = sorted(str(key) for key in filters if key not in _EXPORT_FILTER_KEYS)
+	if unknown_keys:
+		raise ValueError(f"不支持的筛选条件: {', '.join(unknown_keys)}")
+	activity_filter = validate_hr_activity_filter(str(filters.get("hr_active_within") or "").strip())
 	conditions: list[str] = ["deleted_at IS NULL"]
 	params: list[Any] = []
 	keyword = str(filters.get("q") or filters.get("query") or "").strip()
@@ -131,8 +153,8 @@ def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = No
 			if value == "unknown":
 				education_conditions.append("COALESCE(TRIM(education), '') = ''")
 			else:
-				education_conditions.append("education LIKE ?")
-				params.append(f"%{value}%")
+				education_conditions.append("education LIKE ? ESCAPE '\\'")
+				params.append(f"%{_escape_like(value)}%")
 		conditions.append(f"({' OR '.join(education_conditions)})")
 	minimum_score = filters.get("min_score")
 	if minimum_score not in (None, ""):
@@ -157,6 +179,8 @@ def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = No
 		query += " WHERE " + " AND ".join(conditions)
 	query += " ORDER BY created_at DESC, score DESC"
 	rows = [dict(row) for row in conn.execute(query, params).fetchall()]
+
+	rows = [row for row in rows if matches_hr_activity(row.get("hr_active"), activity_filter)]
 
 	salary_min = filters.get("salary_min")
 	salary_max = filters.get("salary_max")
@@ -261,7 +285,9 @@ _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
 def _is_formula_like(value: Any) -> bool:
-	return isinstance(value, str) and value.lstrip().startswith(_FORMULA_PREFIXES)
+	return isinstance(value, str) and (
+		value.startswith(_FORMULA_PREFIXES) or value.lstrip().startswith(_FORMULA_PREFIXES)
+	)
 
 
 def _csv_safe(value: Any) -> str:

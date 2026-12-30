@@ -69,7 +69,7 @@ export function InterviewPreparation({ job }: { job: Job }) {
             <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-sans text-xs leading-5">{dataError || preview}</pre>
           </details>
           <label className="block font-bold">本地面试工作台地址
-            <input className="mt-1 block w-full rounded-md border border-card-border bg-white px-3 py-2 font-normal focus-visible:outline-primary" value={address} disabled={waiting} onChange={event => { setAddress(event.target.value); setConfirmed(false) }} spellCheck={false} />
+            <input className="mt-1 block w-full rounded-md border border-card-border bg-surface px-3 py-2 font-normal text-foreground focus-visible:outline-primary" value={address} disabled={waiting} onChange={event => { setAddress(event.target.value); setConfirmed(false) }} spellCheck={false} />
           </label>
           <p className="text-xs text-muted">先让 Agent 启动 Interview Sim，再填写它实际输出的地址。只支持同一台电脑上的 localhost / 127.0.0.1。首次安装和协议版本见 <a className="text-primary underline" href="https://github.com/miaomiao636/interview-sim#readme" target="_blank" rel="noopener noreferrer">面试实验室文档</a>。</p>
           <label className="flex items-start gap-2"><input type="checkbox" className="mt-1 accent-primary" checked={confirmed} disabled={waiting} onChange={event => setConfirmed(event.target.checked)} /><span>我已核对岗位内容，信任此本地服务，同意交接以上招聘资料。</span></label>

@@ -10,7 +10,10 @@ from __future__ import annotations
 import time
 
 from rich.console import Console
-from rich.progress import Progress, SpinnerColumn, TextColumn
+# Progress is a test patch seam: test_collection_safety and
+# test_scraper_background patch bosshunter.scraper.jobs.Progress to fake the
+# progress bar context, so the name must stay importable here.
+from rich.progress import Progress, SpinnerColumn, TextColumn  # noqa: F401
 
 from bosshunter.browser import close_tab, evaluate, navigate, new_tab, scroll, wait_for_load
 from bosshunter.cancellation import get_stop_event
@@ -20,7 +23,7 @@ from bosshunter.collection.city_yield import normalize_city_policy
 from bosshunter.collection.models import JobCandidate, PlatformCollectionRequest
 from bosshunter.collection.platforms.boss import BossBrowser, BossCollector, generate_boss_job_id
 from bosshunter.db import get_db, insert_job, job_exists, recompute_outsourcing
-from bosshunter.job_filters import matching_blocked_company, matching_deal_breaker
+from bosshunter.job_filters import hr_activity_filter_reason, matching_blocked_company, matching_deal_breaker
 from bosshunter.outsourcing import load_rules
 from bosshunter.platform_safety import PlatformSafetyStop
 from bosshunter.throttle import PageThrottle
@@ -42,20 +45,43 @@ def _resolve_city_code(city: str, config: dict) -> str | None:
 
 
 def _positive_int(value: object, default: int) -> int:
+    if isinstance(value, bool):
+        return default
     try:
         return max(int(value), 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # int(float("inf")) raises OverflowError; a hand-edited .inf in
+        # search.max_pages must fall back to the default, not crash collection.
         return default
+
+
+def _clean_string_list(value: object) -> list[str]:
+    """Normalize a config list field without iterating a scalar string.
+
+    Hand-written YAML commonly writes ``cities: 北京`` or
+    ``keywords: Python工程师`` instead of a one-item list. Iterating that
+    string would search one character at a time (``北``/``京``, ``P``/``y``…),
+    so treat a bare string as the single intended entry. Other non-list
+    scalars are not iterable config and yield no entries instead of raising.
+    """
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
 
 
 def _legacy_request(config: dict, keywords: list[str]) -> PlatformCollectionRequest:
     search_config = config.get("search", {}) if isinstance(config.get("search"), dict) else {}
-    cities = search_config.get("cities") or config.get("profile", {}).get("target_cities", ["北京"])
+    profile = config.get("profile") if isinstance(config.get("profile"), dict) else {}
+    cities = _clean_string_list(search_config.get("cities")) or _clean_string_list(
+        profile.get("target_cities", ["北京"])
+    )
     custom_codes = search_config.get("city_codes") if isinstance(search_config.get("city_codes"), dict) else {}
     return PlatformCollectionRequest(
         platform="boss",
-        keywords=[str(keyword).strip() for keyword in keywords if str(keyword).strip()],
-        cities=[str(city).strip() for city in cities if str(city).strip()],
+        keywords=_clean_string_list(keywords),
+        cities=cities,
         city_codes={str(city): str(code) for city, code in custom_codes.items()},
         max_pages=min(_positive_int(search_config.get("max_pages", 3), 3), 10),
         sort=str(search_config.get("sort") or "default"),
@@ -123,6 +149,10 @@ def _scrape_jobs_impl(
 
     def save(candidate: JobCandidate) -> bool:
         receipt.update(sequence=receipt["sequence"] + 1, inserted=False)
+        if hr_activity_filter_reason(candidate.hr_active, profile):
+            counts["filtered"] += 1
+            emit()
+            return True
         if matching_deal_breaker(candidate.jd, profile.get("jd_deal_breakers", [])):
             counts["filtered"] += 1
             emit()

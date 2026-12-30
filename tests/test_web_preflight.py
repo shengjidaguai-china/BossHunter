@@ -1,4 +1,7 @@
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import httpx
@@ -7,6 +10,10 @@ from bosshunter.web.preflight import check_ai_connection, check_browser_connecti
 
 
 class AiPreflightTests(unittest.TestCase):
+	# Contributor machines may export real Anthropic credentials (they are a
+	# documented fallback in ai.credentials); blank them so this assertion is
+	# deterministic regardless of the ambient environment.
+	@patch.dict(os.environ, {"ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": ""})
 	def test_missing_api_key_returns_actionable_error(self):
 		checks = check_ai_connection({"ai": {"model": "claude-sonnet-4-6"}}, required=True)
 
@@ -178,6 +185,20 @@ class AiPreflightTests(unittest.TestCase):
 		self.assertEqual(checks[0]["status"], "error")
 		self.assertIn("地址无效", checks[0]["message"])
 		self.assertIn("[::1]", checks[0]["detail"])
+
+	@patch("bosshunter.web.preflight.check_ai_connection", return_value=[])
+	def test_resume_directory_is_not_a_valid_resume(self, _ai_check):
+		with tempfile.TemporaryDirectory() as tmp:
+			resume_dir = Path(tmp) / "resume.md"
+			resume_dir.mkdir()
+
+			checks = collect_preflight_checks(
+				"rescore", {"profile": {"resume_path": str(resume_dir)}}
+			)
+
+		resume_checks = [check for check in checks if check["id"] == "resume"]
+		self.assertEqual(len(resume_checks), 1)
+		self.assertEqual(resume_checks[0]["status"], "error")
 
 
 class BrowserPreflightTests(unittest.TestCase):

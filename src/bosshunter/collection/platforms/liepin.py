@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
-from bosshunter.ai.prefilter import salary_filter_result
+from bosshunter.ai.prefilter import is_internship_title, salary_filter_result
 from bosshunter.browser import close_tab, evaluate, navigate as browser_navigate, new_tab, scroll, wait_for_load
 from bosshunter.collection.base import CollectionError, CollectorHooks
 from bosshunter.collection.models import JobCandidate, PlatformCollectionRequest, PlatformCollectionResult
@@ -56,8 +56,6 @@ PAGE_DELAY_MIN_SECONDS = 20.0
 PAGE_DELAY_MAX_SECONDS = 35.0
 RENDER_POLL_INTERVAL_SECONDS = 0.75
 RENDER_POLL_ATTEMPTS = 10
-
-_INTERNSHIP_TITLE_TERMS = ("实习", "intern", "internship", "管培")
 
 WAVE_SHORT_PROB = 0.60
 WAVE_MEDIUM_PROB = 0.85
@@ -88,12 +86,40 @@ CITY_SNAPSHOT_FALLBACK = (
 )
 
 
+def _clean_city_entries(raw: Any) -> list[dict[str, str]]:
+    """Keep only entries whose name/code are usable scalars.
+
+    A hand-edited or corrupted snapshot must not crash city lookup
+    (non-mapping elements) or leak a repr into the search URL
+    (non-scalar name/code).
+    """
+    cities: list[dict[str, str]] = []
+    if not isinstance(raw, list):
+        return cities
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        code = item.get("code")
+        if isinstance(code, bool):
+            continue
+        if isinstance(code, int):
+            code = str(code)
+        if not isinstance(name, str) or not isinstance(code, str):
+            continue
+        name = name.strip()
+        code = code.strip()
+        if name and code:
+            cities.append({"name": name, "code": code})
+    return cities
+
+
 def load_liepin_city_snapshot() -> dict[str, Any]:
     try:
         payload = json.loads(CITY_SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (OSError, json.JSONDecodeError, TypeError, RecursionError):
         payload = {}
-    cities = payload.get("cities") if isinstance(payload, dict) and isinstance(payload.get("cities"), list) else []
+    cities = _clean_city_entries(payload.get("cities")) if isinstance(payload, dict) else []
     if not cities:
         cities = [dict(item) for item in CITY_SNAPSHOT_FALLBACK]
     return {
@@ -108,8 +134,12 @@ def load_liepin_city_snapshot() -> dict[str, Any]:
 def get_liepin_city_code(city: str) -> str | None:
     normalized = str(city or "").strip().removesuffix("市")
     for item in load_liepin_city_snapshot()["cities"]:
-        if str(item.get("name", "")).removesuffix("市") == normalized:
-            return item.get("code")
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        code = item.get("code")
+        if isinstance(name, str) and isinstance(code, str) and name.removesuffix("市") == normalized:
+            return code
     return None
 
 
@@ -214,15 +244,14 @@ def _payload(raw: Any) -> dict[str, Any]:
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             return {}
     return raw if isinstance(raw, dict) else {}
 
 
 def _is_internship(title: str) -> bool:
     """判断岗位是否为实习/管培（只查标题）。"""
-    t = (title or "").lower()
-    return any(s in t for s in _INTERNSHIP_TITLE_TERMS)
+    return is_internship_title(title)
 
 
 class LiepinCollector:
@@ -318,7 +347,7 @@ class LiepinCollector:
         raw = search_cfg.get("resume_ttl_hours", 24)
         try:
             return max(1, min(int(raw or 24), 720))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return 24
 
     def collect(self, request: PlatformCollectionRequest, hooks: CollectorHooks) -> PlatformCollectionResult:

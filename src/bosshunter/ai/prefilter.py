@@ -1,6 +1,8 @@
 """Pre-filter module - hard filtering before LLM evaluation."""
 
+import math
 import re
+import unicodedata
 
 from bosshunter.employment import internship_rejection
 from bosshunter.job_filters import (
@@ -11,9 +13,23 @@ from bosshunter.job_filters import (
     parse_monthly_salary_k,
 )
 
-_INTERNSHIP_KEYWORDS = ("实习", "intern", "internship", "管培")
+# ".*" (not ".+") so the bare placeholders 某公司/某企业/某集团 and
+# city-prefixed forms like 北京某公司 also match; real company names do not
+# place 某 directly before 公司/企业/集团.
 _ANONYMOUS_COMPANY_PATTERN = re.compile(
-    r"^(?:[\u4e00-\u9fff]{2,4})?某.+(?:公司|企业|集团)$"
+    r"^(?:[\u4e00-\u9fff]{2,4})?某.*(?:公司|企业|集团)$"
+)
+# Strict ASCII letter boundaries avoid false positives on words like
+# "International", "Internal", and "Internet" while still matching CJK-adjacent
+# titles such as "前端Intern"; the CamelCase branch covers clear case-transition
+# compounds such as "AIIntern", "internEngineer", and "BackendINTERN".
+_INTERN_WORD_RE = re.compile(
+    r"(?<![A-Za-z])intern(?:s|ships?)?(?![A-Za-z])",
+    re.IGNORECASE | re.ASCII,
+)
+_INTERN_CAMEL_RE = re.compile(
+    r"(?:Intern(?:s|ships?)?|(?<![A-Za-z])intern(?:s|ships?)?)(?=[A-Z][a-z]|[^A-Za-z]|$)"
+    r"|(?<=[a-z])INTERN(?:S|SHIPS?)?(?![A-Za-z])"
 )
 
 
@@ -83,7 +99,7 @@ def salary_filter_result(salary: str, profile: dict) -> tuple[int, str]:
     if salary_min > 0 and job_salary_max < salary_min:
         return 0, f"薪资低于硬性要求: {_format_k(job_salary_max)}K < {_format_k(salary_min)}K"
 
-    salary_ceil_ratio = max(_as_number(profile.get("salary_ceil_ratio", 1.5)), 1.0)
+    salary_ceil_ratio = max(_as_number(profile.get("salary_ceil_ratio", 1.5), 1.5), 1.0)
     if salary_max > 0 and job_salary_min > salary_max * salary_ceil_ratio:
         return 0, (
             f"薪资远超期望上限: 报价下限 {_format_k(job_salary_min)}K > "
@@ -93,10 +109,20 @@ def salary_filter_result(salary: str, profile: dict) -> tuple[int, str]:
     return 100, "预筛通过"
 
 
+def is_internship_title(title: object) -> bool:
+    """Return whether a job title indicates an internship or management trainee role."""
+    if not title:
+        return False
+    text = unicodedata.normalize("NFKC", str(title))
+    return (
+        "实习" in text
+        or "管培" in text
+        or bool(_INTERN_WORD_RE.search(text) or _INTERN_CAMEL_RE.search(text))
+    )
+
 
 def _contains_internship_signal(job: dict) -> bool:
-    title = (job.get("title") or "").lower()
-    return any(keyword.lower() in title for keyword in _INTERNSHIP_KEYWORDS)
+    return is_internship_title(job.get("title"))
 
 
 def _parse_salary_range_k(salary: str) -> tuple[float, float] | None:
@@ -104,11 +130,14 @@ def _parse_salary_range_k(salary: str) -> tuple[float, float] | None:
     return parse_monthly_salary_k(salary)
 
 
-def _as_number(value: object) -> float:
+def _as_number(value: object, default: float = 0) -> float:
     try:
-        return float(value)
-    except (TypeError, ValueError):
-        return 0
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    # YAML 的 .nan/.inf 会解析成非有限 float：nan 让所有薪资比较为 False
+    # （硬过滤静默放行），inf 则把阈值顶到无穷。统一回退默认值。
+    return number if math.isfinite(number) else default
 
 
 def _as_bool(value: object) -> bool:

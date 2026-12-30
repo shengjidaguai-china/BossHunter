@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 from openpyxl import load_workbook
 
-from bosshunter.cities import CityRefreshError, load_city_snapshot, refresh_city_cache
+from bosshunter.cities import CityRefreshError, load_city_snapshot, refresh_city_cache, validate_city_snapshot
 from bosshunter.db import get_db, insert_job, update_job_status
 from bosshunter.job_export import InvalidJobSelectionError, build_csv, build_xlsx, export_jobs
 
@@ -119,6 +119,39 @@ def test_city_refresh_and_old_cache_preserve_national_entry(tmp_path):
 	assert sum(1 for city in refreshed["cities"] if city["code"] == "100010000") == 1
 	assert sum(1 for city in persisted["cities"] if city["code"] == "100010000") == 1
 	assert any(city["name"] == "全国" and city["code"] == "100010000" for city in persisted["cities"])
+
+
+def test_city_snapshot_rejects_duplicate_names_and_wrong_national_code(tmp_path):
+	bundled = load_city_snapshot(cache_path=tmp_path / "missing.json")
+
+	duplicate_name = {**bundled, "cities": [
+		*bundled["cities"],
+		{"name": "北京", "code": "101999900", "first_char": "B", "hot": False},
+	]}
+	with pytest.raises(ValueError, match="城市名称重复"):
+		validate_city_snapshot(duplicate_name)
+
+	wrong_national = {**bundled, "cities": [
+		{**city, "code": "101999900"} if city["name"] == "全国" else city
+		for city in bundled["cities"]
+	]}
+	with pytest.raises(ValueError, match="全国城市编码不正确"):
+		validate_city_snapshot(wrong_national)
+
+	national_code_on_other_city = {**bundled, "cities": [
+		{**city, "code": "100010000"} if city["name"] == "杭州" else city
+		for city in bundled["cities"] if city["name"] != "全国"
+	]}
+	with pytest.raises(ValueError, match="全国城市编码不正确"):
+		validate_city_snapshot(national_code_on_other_city)
+
+	# A cache with a duplicate name is rejected as a whole, so loading falls
+	# back to the bundled snapshot instead of shadowing 北京's real code.
+	cache_path = tmp_path / "cities.cache.json"
+	cache_path.write_text(json.dumps(duplicate_name, ensure_ascii=False), encoding="utf-8")
+	loaded = load_city_snapshot(cache_path=cache_path)
+	assert loaded["source"] == "bundled"
+	assert {city["name"]: city["code"] for city in loaded["cities"]}["北京"] == "101010100"
 
 
 def test_export_scopes_use_exact_database_sets(tmp_path):
@@ -355,3 +388,85 @@ def test_xlsx_contains_clickable_job_url():
 		assert url_cell.hyperlink.target == "https://example.com/jobs/xlsx-1"
 	finally:
 		workbook.close()
+
+
+@pytest.mark.parametrize("dangerous", ["\tfoo", "\rfoo", "  =1+1", "\t=1+1", "\r+cmd"])
+def test_csv_and_xlsx_protect_tab_cr_and_leading_space_formula_prefixes(dangerous):
+	job = _job("formula-edge", company=dangerous)
+	csv_text = build_csv([job]).decode("utf-8-sig")
+	assert f"'{dangerous}" in csv_text
+
+	workbook = load_workbook(io.BytesIO(build_xlsx([job])), read_only=False)
+	try:
+		sheet = workbook.active
+		columns = {cell.value: cell.column for cell in sheet[1]}
+		cell = sheet.cell(2, columns["公司"])
+		assert cell.data_type == "s"
+	finally:
+		workbook.close()
+
+
+def test_export_education_filter_treats_like_wildcards_literally(tmp_path):
+	db = get_db(tmp_path / "education-like.db")
+	try:
+		for job_id, education in (
+			("plain", "本科"),
+			("percent", "100%本科"),
+			("underscore", "本科_硕士"),
+			("other", "大专"),
+		):
+			job = _job(job_id)
+			job["education"] = education
+			insert_job(db, job)
+
+		def exported_ids(value):
+			content, _, _ = export_jobs(
+				db, format="csv", scope="filtered", filters={"education": [value]}
+			)
+			return _csv_ids(content)
+
+		assert exported_ids("%") == {"percent"}
+		assert exported_ids("_") == {"underscore"}
+		assert exported_ids("本科") == {"plain", "percent", "underscore"}
+	finally:
+		db.close()
+
+
+def test_filtered_export_rejects_unknown_filter_keys(tmp_path):
+	db = get_db(tmp_path / "unknown-filter.db")
+	try:
+		insert_job(db, _job("only-job"))
+		# A misspelled key must not silently widen a filtered export to the
+		# whole pool (HR names, greetings, resume paths included).
+		with pytest.raises(ValueError, match="不支持的筛选条件"):
+			export_jobs(db, format="csv", scope="filtered", filters={"statsu": "ready"})
+		with pytest.raises(ValueError, match="不支持的筛选条件"):
+			export_jobs(
+				db,
+				format="csv",
+				scope="filtered",
+				filters={"city": "北京", "bogus": 1},
+			)
+		# Every key the dashboard sends stays accepted.
+		content, _, _ = export_jobs(
+			db,
+			format="csv",
+			scope="filtered",
+			filters={
+				"q": "",
+				"min_score": "",
+				"salary_min": "",
+				"salary_max": "",
+				"status": [],
+				"created_within": "",
+				"hr_active_within": "",
+				"source_platform": [],
+				"city": [],
+				"education": [],
+				"recruitment_type": [],
+			},
+		)
+	finally:
+		db.close()
+
+	assert _csv_ids(content) == {"only-job"}

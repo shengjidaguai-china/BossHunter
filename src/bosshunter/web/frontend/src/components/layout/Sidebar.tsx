@@ -28,19 +28,30 @@ export function Sidebar({ collapsed = false, mobileOpen = false, onToggle, onNav
       return
     }
 
+    let active = true
+    let requestSeq = 0
+    const controller = new AbortController()
     const fetchPendingReplies = async () => {
+      const seq = ++requestSeq
       try {
-        const res = await fetch('/api/history/unresolved-replies/count')
+        const res = await fetch('/api/history/unresolved-replies/count', { signal: controller.signal, cache: 'no-store' })
+        if (!res.ok) return
         const data = await res.json()
-        setPendingReplies(Number(data.count) || 0)
+        if (active && seq === requestSeq) {
+          setPendingReplies(Number(data?.count) || 0)
+        }
       } catch {
-        setPendingReplies(0)
+        // Keep the last known badge count on transient errors or abort.
       }
     }
 
-    fetchPendingReplies()
-    const interval = setInterval(fetchPendingReplies, 30000)
-    return () => clearInterval(interval)
+    void fetchPendingReplies()
+    const interval = setInterval(() => void fetchPendingReplies(), 30000)
+    return () => {
+      active = false
+      controller.abort()
+      clearInterval(interval)
+    }
   }, [pendingRepliesProp])
 
   return (
@@ -55,7 +66,7 @@ export function Sidebar({ collapsed = false, mobileOpen = false, onToggle, onNav
         </button>
         <div className="sidebar-label ml-3 whitespace-nowrap">
           <div className="font-black text-sm tracking-tight text-foreground">BossHunter</div>
-          <div className="text-[11px] text-muted">v2.4.0 · 本地控制台</div>
+          <div className="text-[11px] text-muted">v2.5.0 · 本地控制台</div>
         </div>
         <button type="button" onClick={onToggle} aria-label="收起导航" title="收起导航"
           aria-controls="main-navigation" aria-expanded={!collapsed}
