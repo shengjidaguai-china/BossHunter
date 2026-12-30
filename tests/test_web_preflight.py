@@ -296,41 +296,76 @@ class BrowserPreflightTests(unittest.TestCase):
 		self.assertIn("chrome://inspect/#remote-debugging", chrome_check["detail"])
 
 	@patch("bosshunter.web.preflight.run_browser_diagnostics")
-	def test_non_google_browser_is_reported(self, diagnostics):
-		diagnostics.return_value = {
-			"node": {"available": True, "version": "v22"},
-			"runtime": True,
-			"chrome": True,
-			"browser_product": "Edg/138.0",
-			"boss_tab": None,
-			"errors": [],
-			"runtime_url": "http://127.0.0.1:3456",
-		}
-
-		checks = check_browser_connection({})
-
-		product_check = next(check for check in checks if check["id"] == "chrome_product")
-		self.assertEqual(product_check["status"], "error")
-		self.assertIn("不是 Google Chrome", product_check["message"])
+	def test_chromium_browsers_like_edge_and_chromium_are_accepted(self, diagnostics):
+		for browser_name, browser_product in (
+			("Microsoft Edge", "Edg/138.0"),
+			("", "Edg/159.0"),
+			("Chromium", "Chrome/138.0"),
+			("ego lite", "Chrome/138.0"),
+			("Opera", "OPR/118.0"),
+			("Vivaldi", "Vivaldi/7.0"),
+			("Brave Browser", "Brave/1.75"),
+		):
+			with self.subTest(browser_name=browser_name, browser_product=browser_product):
+				diagnostics.return_value = {
+					"node": {"available": True, "version": "v22"},
+					"runtime": True,
+					"chrome": True,
+					"browser_name": browser_name,
+					"browser_product": browser_product,
+					"boss_tab": None,
+					"errors": [],
+					"runtime_url": "http://127.0.0.1:3456",
+				}
+				checks = check_browser_connection({})
+				conn_check = next(check for check in checks if check["id"] == "chrome_connection")
+				self.assertEqual(conn_check["status"], "pass")
+				self.assertFalse(any(check["id"] == "chrome_product" for check in checks))
 
 	@patch("bosshunter.web.preflight.run_browser_diagnostics")
-	def test_chromium_name_is_rejected_even_when_product_looks_like_chrome(self, diagnostics):
+	def test_non_chromium_browser_is_still_rejected(self, diagnostics):
+		for browser_name, browser_product in (
+			("Firefox", "Firefox/130.0"),
+			("Safari", "Safari/18.0"),
+			("WebKit", "WebKit/619.1"),
+		):
+			with self.subTest(browser_name=browser_name, browser_product=browser_product):
+				diagnostics.return_value = {
+					"node": {"available": True, "version": "v22"},
+					"runtime": True,
+					"chrome": True,
+					"browser_name": browser_name,
+					"browser_product": browser_product,
+					"boss_tab": None,
+					"errors": [],
+					"runtime_url": "http://127.0.0.1:3456",
+				}
+
+				checks = check_browser_connection({})
+
+				product_check = next(check for check in checks if check["id"] == "chrome_product")
+				self.assertEqual(product_check["status"], "error")
+				self.assertIn("Chromium", product_check["message"])
+
+	@patch("bosshunter.web.preflight.run_browser_diagnostics")
+	def test_boss_page_dom_login_required_is_detected_even_on_homepage_url(self, diagnostics):
 		diagnostics.return_value = {
 			"node": {"available": True, "version": "v22"},
 			"runtime": True,
 			"chrome": True,
-			"browser_name": "Chromium",
-			"browser_product": "Chrome/138.0",
-			"boss_tab": None,
+			"browser_name": "Microsoft Edge",
+			"browser_product": "Edg/159.0",
+			"boss_tab": {"targetId": "b1", "url": "https://www.zhipin.com/"},
+			"boss_page": {"status": "login_required", "message": "BOSS 直聘尚未登录"},
 			"errors": [],
 			"runtime_url": "http://127.0.0.1:3456",
 		}
 
 		checks = check_browser_connection({})
 
-		product_check = next(check for check in checks if check["id"] == "chrome_product")
-		self.assertEqual(product_check["status"], "error")
-		self.assertIn("Chromium", product_check["message"])
+		login_check = next(check for check in checks if check["id"] == "boss_login")
+		self.assertEqual(login_check["status"], "warning")
+		self.assertIn("尚未登录", login_check["message"])
 
 	@patch("bosshunter.web.preflight.run_browser_diagnostics")
 	def test_selected_zhilian_requires_real_search_page_state(self, diagnostics):

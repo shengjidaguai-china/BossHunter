@@ -10,24 +10,25 @@ non-zero when the workbench cannot be verified, so the launcher never reports
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import math
 import os
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from bosshunter.launcher_common import (
+    MAX_HEALTH_RESPONSE_BYTES,
+    WORKBENCH_HEALTH_PATH as HEALTH_PATH,
+    instance_id,
+    probe_workbench_health,
+)
+
 DEFAULT_PORT = 8686
 DEFAULT_TIMEOUT = 15.0
-HEALTH_PATH = "/api/health"
 LOG_TAIL_LINES = 20
-MAX_HEALTH_RESPONSE_BYTES = 64 * 1024
 
 
 @dataclass
@@ -38,39 +39,9 @@ class EnsureResult:
     log_tail: str = ""
 
 
-def instance_id(base_dir: Path | str) -> str:
-    """Return the identity the workbench reports for its runtime directory."""
-    normalized = os.path.normcase(str(Path(base_dir).resolve()))
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
-
-
 def probe_health(port: int, timeout: float = 2.0) -> tuple[str, dict | None]:
-    """Probe the workbench health endpoint.
-
-    Returns ``(state, payload)`` where ``state`` is:
-    - ``healthy``: HTTP 200 JSON with ``status == "ok"``;
-    - ``unhealthy``: something answered but is not a healthy BossHunter workbench;
-    - ``unreachable``: no HTTP answer (connection refused, timeout, reset).
-    """
-    url = f"http://127.0.0.1:{port}{HEALTH_PATH}"
-    try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
-            # The health payload is a few dozen bytes; never let whatever
-            # owns the port make the launcher buffer an unbounded body.
-            raw = response.read(MAX_HEALTH_RESPONSE_BYTES + 1)
-            if len(raw) > MAX_HEALTH_RESPONSE_BYTES:
-                return "unhealthy", None
-    except urllib.error.HTTPError:
-        return "unhealthy", None
-    except (urllib.error.URLError, OSError, TimeoutError):
-        return "unreachable", None
-    try:
-        payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return "unhealthy", None
-    if not isinstance(payload, dict) or payload.get("status") != "ok":
-        return "unhealthy", None
-    return "healthy", payload
+    """Probe the workbench health endpoint (delegates to shared launcher_common)."""
+    return probe_workbench_health(port, timeout=timeout)
 
 
 def _read_log_tail(log_path: Path, lines: int = LOG_TAIL_LINES) -> str:

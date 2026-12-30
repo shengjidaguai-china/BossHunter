@@ -12,6 +12,7 @@ from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from bosshunter.ai.credentials import AIRequestError, call_anthropic_text
+from bosshunter.ai.pii_redactor import redact_resume_pii, should_redact_resume_pii
 from bosshunter.cancellation import OperationCancelled, run_cancellable
 from bosshunter.collection.text import clean_job_description
 from bosshunter.db import (
@@ -103,8 +104,11 @@ def _get_resume_text(config: dict) -> str:
 
 
 def _get_resume_summary(config: dict) -> str:
-    """Keep the complete factual source so relevant evidence can come from any section."""
-    return _get_resume_text(config)
+    """Keep the complete factual source while redacting PII for cloud AI."""
+    text = _get_resume_text(config)
+    if text and should_redact_resume_pii(config):
+        return redact_resume_pii(text, reversible=False)[0]
+    return text
 
 
 _GRADUATION_RANGE_RE = re.compile(

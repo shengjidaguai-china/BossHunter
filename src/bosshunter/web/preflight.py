@@ -20,10 +20,15 @@ from bosshunter.ai.credentials import (
 	get_ai_provider,
 	get_ai_service,
 )
-from bosshunter.browser.diagnostics import run_browser_diagnostics
+from bosshunter.browser.diagnostics import is_supported_chromium_browser, run_browser_diagnostics
 from bosshunter.collection.orchestrator import normalize_collection_options
 
 VALID_MODES = {"full", "collect", "rescore", "monitor"}
+
+
+def _is_supported_chromium_browser(browser_name: str, product: str) -> bool:
+	"""Delegate to single-source-of-truth Chromium check in browser.diagnostics."""
+	return is_supported_chromium_browser(browser_name, product)
 
 
 def collect_preflight_checks(mode: str, config: dict, options: dict | None = None) -> list[dict[str, str]]:
@@ -380,42 +385,41 @@ def check_browser_connection(config: dict, collection_options: dict | None = Non
 		checks.append(
 			_check(
 				"chrome_connection",
-				"Chrome 远程调试",
+				"浏览器远程调试",
 				"error",
-				"没有连接到开启远程调试的 Google Chrome",
-				"请打开 Google Chrome，访问 chrome://inspect/#remote-debugging，并开启 Allow remote debugging，然后重新检测。",
+				"没有连接到开启远程调试的 Chromium 浏览器",
+				"请打开 Chrome 或 Microsoft Edge，访问 chrome://inspect/#remote-debugging（Edge 为 edge://inspect）或通过桌面 BossHunter.app 开启远程调试后重新检测。",
 				"browser",
 			)
 		)
 	elif result.get("chrome"):
 		product = str(result.get("browser_product") or "").strip()
 		browser_name = str(result.get("browser_name") or "").strip()
-		is_google_chrome = (
-			browser_name in {"Google Chrome", "Google Chrome Canary"}
-			if browser_name
-			else not product or product.startswith("Chrome/")
-		)
-		if not is_google_chrome:
+		if not _is_supported_chromium_browser(browser_name, product):
 			detected_browser = browser_name or product
 			checks.append(
 				_check(
 					"chrome_product",
 					"浏览器类型",
 					"error",
-					f"当前连接的不是 Google Chrome（{detected_browser}）",
-					"请关闭当前调试连接，改用 Google Chrome 开启远程调试后重新检测。",
+					f"当前连接的不是 Chromium 内核浏览器（{detected_browser}）",
+					"请关闭当前调试连接，改用 Chrome、Microsoft Edge 等 Chromium 内核浏览器开启远程调试后重新检测。",
 					"browser",
 				)
 			)
 		else:
 			browser_text = browser_name or product
-			product_text = f"（{browser_text}）" if browser_text else ""
+			if not browser_text or browser_text in {"Google Chrome", "Google Chrome Canary"}:
+				product_text = f"（{browser_text}）" if browser_text else ""
+				message = f"Google Chrome 已连接{product_text}"
+			else:
+				message = f"{browser_text} 已连接（Chromium 内核）"
 			checks.append(
 				_check(
 					"chrome_connection",
-					"Chrome 远程调试",
+					"浏览器远程调试",
 					"pass",
-					f"Google Chrome 已连接{product_text}",
+					message,
 					"远程调试连接正常。",
 				)
 			)
@@ -424,17 +428,40 @@ def check_browser_connection(config: dict, collection_options: dict | None = Non
 		selected_platforms = set(collection_options.get("platform_order", [])) if collection_options else {"boss"}
 		if "boss" in selected_platforms:
 			boss_tab = result.get("boss_tab")
+			boss_page = result.get("boss_page") if isinstance(result.get("boss_page"), dict) else None
 			if boss_tab:
 				url = str(boss_tab.get("url") or "")
-				if any(marker in url.lower() for marker in ("/login", "/user/", "signin")):
+				boss_status = str((boss_page or {}).get("status") or "")
+				if boss_status == "blocked":
+					checks.append(
+						_check(
+							"boss_blocked",
+							"BOSS 直聘页面状态",
+							"error",
+							"BOSS 直聘页面需要安全验证",
+							str((boss_page or {}).get("message") or "请点击「打开 BOSS 直聘」完成安全验证后再重新检查。"),
+							"browser",
+						)
+					)
+				elif boss_status == "login_required" or any(marker in url.lower() for marker in ("/login", "/user/", "signin")):
 					checks.append(
 						_check(
 							"boss_login",
 							"BOSS 直聘登录",
 							"warning",
-							"BOSS 直聘可能尚未登录",
-							"请在已连接的 Google Chrome 中完成登录，再开始任务。",
+							"BOSS 直聘尚未登录",
+							"请点击「打开 BOSS 直聘」在已连接的浏览器中完成登录，再重新检查。",
 							"browser",
+						)
+					)
+				elif boss_status == "logged_in":
+					checks.append(
+						_check(
+							"boss_tab",
+							"BOSS 直聘页面",
+							"pass",
+							"BOSS 直聘已登录",
+							"账号登录状态正常。",
 						)
 					)
 				else:
@@ -454,7 +481,7 @@ def check_browser_connection(config: dict, collection_options: dict | None = Non
 						"BOSS 直聘页面",
 						"warning",
 						"未发现已打开的 BOSS 直聘页面",
-						"请在已连接的 Google Chrome 中打开 www.zhipin.com 并确认已经登录。",
+						"请点击「打开 BOSS 直聘」重新打开 www.zhipin.com 并确认已经登录。",
 						"browser",
 					)
 				)
@@ -465,11 +492,11 @@ def check_browser_connection(config: dict, collection_options: dict | None = Non
 			if state == "ready":
 				checks.append(_check("zhilian_tab", "智联招聘页面", "pass", "智联搜索页可用，未发现登录墙", "采集不会点击投递或申请按钮。"))
 			elif state == "login_required":
-				checks.append(_check("zhilian_login", "智联招聘登录", "error", "智联页面要求登录", "请在已连接的 Google Chrome 中完成智联登录后重新检查。", "browser"))
+				checks.append(_check("zhilian_login", "智联招聘登录", "error", "智联页面要求登录", "请在已连接的浏览器中完成智联登录后重新检查。", "browser"))
 			elif state == "blocked":
 				checks.append(_check("zhilian_blocked", "智联页面状态", "error", "智联页面受到拦截", str(page_state.get("message") or "请人工处理验证码、频率限制或账号异常。"), "browser"))
 			elif state == "missing":
-				checks.append(_check("zhilian_tab", "智联招聘页面", "error", "未发现已打开的智联招聘页面", "请在已连接的 Google Chrome 中打开已登录的智联职位页后重新检查。", "browser"))
+				checks.append(_check("zhilian_tab", "智联招聘页面", "error", "未发现已打开的智联招聘页面", "请在已连接的浏览器中打开已登录的智联职位页后重新检查。", "browser"))
 			else:
 				checks.append(_check("zhilian_page", "智联页面结构", "error", "未识别到智联搜索页", str(page_state.get("message") or "请打开智联职位搜索页后重新检查。"), "browser"))
 	return checks

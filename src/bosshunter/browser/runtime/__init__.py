@@ -37,12 +37,33 @@ def set_browser_config(config: dict[str, Any] | None) -> None:
 
 
 def get_browser_config(config: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Return browser config merged with defaults."""
+    """Return browser config merged with defaults and launcher environment overrides."""
     merged = _default_browser_config()
     source = config if config is not None else (_browser_config or {})
     browser = source.get("browser", source) if isinstance(source, dict) else {}
     if isinstance(browser, dict):
         merged.update(browser)
+
+    # Honor launcher-supplied proxy/debug port env overrides when config still uses defaults.
+    default_proxy_port = DEFAULTS["browser"]["proxy_port"]
+    if merged.get("proxy_port") == default_proxy_port:
+        env_proxy = (os.environ.get("BOSSHUNTER_BROWSER_PROXY_PORT") or os.environ.get("CDP_PROXY_PORT") or "").strip()
+        if env_proxy.isdigit():
+            parsed_port = int(env_proxy)
+            if 1 <= parsed_port <= 65535:
+                merged["proxy_port"] = parsed_port
+
+    default_chrome_ports = DEFAULTS["browser"]["chrome_ports"]
+    if merged.get("chrome_ports") == default_chrome_ports:
+        env_chrome = (os.environ.get("BOSSHUNTER_CHROME_PORTS") or "").strip()
+        if env_chrome:
+            parsed_ports = [
+                int(part.strip())
+                for part in env_chrome.split(",")
+                if part.strip().isdigit() and 1 <= int(part.strip()) <= 65535
+            ]
+            if parsed_ports:
+                merged["chrome_ports"] = parsed_ports
     return merged
 
 
@@ -97,6 +118,7 @@ def _candidate_node_executables() -> list[str]:
         ".nvm/versions/node/*/bin/node",
         ".volta/bin/node",
         ".local/share/fnm/node-versions/*/installation/bin/node",
+        "Library/Application Support/fnm/node-versions/*/installation/bin/node",
         ".local/share/mise/installs/node/*/bin/node",
         ".asdf/installs/nodejs/*/bin/node",
     ]

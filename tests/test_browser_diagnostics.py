@@ -198,5 +198,63 @@ class BrowserDiagnosticsTests(unittest.TestCase):
         self.assertIn("BOSS直聘 [测试][/]", buffer.getvalue())
 
 
+    @patch("bosshunter.browser.diagnostics.RuntimeClient")
+    @patch("bosshunter.browser.diagnostics.runtime_targets")
+    @patch("bosshunter.browser.diagnostics.ensure_runtime")
+    def test_ensure_platform_tab_reopens_closed_boss_and_skips_when_logged_in(
+        self, ensure_runtime, runtime_targets, runtime_client_cls
+    ):
+        from bosshunter.browser.diagnostics import ensure_platform_tab
+
+        ensure_runtime.return_value = True
+        client = runtime_client_cls.return_value
+
+        # Case 1: BOSS tab was closed -> opens new tab and navigates to login if unlogged
+        runtime_targets.return_value = [{"targetId": "wb1", "url": "http://127.0.0.1:8686/"}]
+        client.new_tab.return_value = "boss-new"
+        client.info.return_value = {"ready": "complete"}
+        client.evaluate.return_value = '{"status": "login_required", "message": "BOSS 直聘尚未登录"}'
+        res = ensure_platform_tab("boss", {}, only_if_unlogged=True)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["action"], "opened_login")
+        client.new_tab.assert_called_once_with("https://www.zhipin.com", background=False)
+        client.navigate.assert_called_once_with("boss-new", "https://www.zhipin.com/web/user/?ka=header-login")
+        client.activate_tab.assert_called_once_with("boss-new")
+
+        # Case 2: BOSS tab is open and logged in -> only_if_unlogged does not open/switch tabs
+        client.reset_mock()
+        runtime_targets.return_value = [{"targetId": "boss-1", "url": "https://www.zhipin.com/web/geek/jobs"}]
+        client.evaluate.return_value = '{"status": "logged_in", "message": "BOSS 直聘已登录"}'
+        res2 = ensure_platform_tab("boss", {}, only_if_unlogged=True)
+        self.assertTrue(res2["ok"])
+        self.assertEqual(res2["action"], "already_logged_in")
+        client.new_tab.assert_not_called()
+        client.activate_tab.assert_not_called()
+
+    @patch("bosshunter.browser.diagnostics.RuntimeClient")
+    @patch("bosshunter.browser.diagnostics.runtime_targets")
+    @patch("bosshunter.browser.diagnostics.ensure_runtime")
+    def test_ensure_platform_tab_workbench_respects_custom_port(
+        self, ensure_runtime, runtime_targets, runtime_client_cls
+    ):
+        from bosshunter.browser.diagnostics import ensure_platform_tab
+
+        ensure_runtime.return_value = True
+        client = runtime_client_cls.return_value
+        runtime_targets.return_value = [{"targetId": "wb-8787", "url": "http://127.0.0.1:8787/"}]
+
+        res = ensure_platform_tab("workbench", {}, workbench_url="http://127.0.0.1:8787/")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["action"], "activated")
+        client.activate_tab.assert_called_once_with("wb-8787")
+
+        client.reset_mock()
+        runtime_targets.return_value = []
+        client.new_tab.return_value = "wb-new"
+        res_new = ensure_platform_tab("workbench", {}, workbench_url="http://127.0.0.1:8787/")
+        self.assertTrue(res_new["ok"])
+        client.new_tab.assert_called_once_with("http://127.0.0.1:8787/", background=False)
+
+
 if __name__ == "__main__":
     unittest.main()

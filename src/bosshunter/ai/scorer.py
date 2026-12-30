@@ -12,6 +12,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from bosshunter.ai.credentials import AIRequestError, ai_uses_no_auth, call_anthropic_text, get_ai_api_key
 from bosshunter.ai.local_cli import local_ai_authorized
+from bosshunter.ai.pii_redactor import redact_resume_pii, should_redact_resume_pii
 from bosshunter.ai.prefilter import _parse_salary_range_k, quick_score
 from bosshunter.cancellation import OperationCancelled, run_cancellable
 from bosshunter.collection.text import clean_job_description
@@ -222,6 +223,8 @@ def _build_scoring_prompt(job: dict, resume: str, config: dict | None = None) ->
     target_cities = profile.get("target_cities") or []
     if isinstance(target_cities, list):
         target_cities = "、".join(str(city) for city in target_cities)
+    if should_redact_resume_pii(config):
+        resume, _ = redact_resume_pii(resume, reversible=False)
     return SCORING_PROMPT.format(
         # Arbitrary character cuts can remove the only evidence for a core duty.
         resume=resume,

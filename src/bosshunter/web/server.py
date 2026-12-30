@@ -13,6 +13,7 @@ from ipaddress import ip_address
 from urllib.parse import urlsplit
 import math
 import mimetypes
+import os
 import random
 import socket
 import sys
@@ -39,7 +40,7 @@ from bosshunter.ai.credentials import AIRequestError, ai_uses_no_auth, get_ai_ap
 from bosshunter.ai.local_cli import is_local_ai, local_ai_authorized, verify_local_ai
 from bosshunter.ai.scorer import sanitize_score_trace
 from bosshunter.cities import CityRefreshError, get_city_map, load_city_snapshot, refresh_city_cache
-from bosshunter.portable_launcher import instance_id as workbench_instance_id
+from bosshunter.launcher_common import instance_id as workbench_instance_id, is_loopback_ip
 from bosshunter.config import (
 	AI_SERVICE_PRESETS,
 	load_config,
@@ -153,35 +154,61 @@ greeting_activity = GreetingActivityRegistry()
 
 
 def _is_loopback_address(value: str) -> bool:
-	try:
-		address = ip_address(value)
-		return address.is_loopback or bool(getattr(address, "ipv4_mapped", None) and address.ipv4_mapped.is_loopback)
-	except ValueError:
-		return False
+	return is_loopback_ip(value)
 
 
 @app.hook("before_request")
 def _restrict_agent_to_local_requests():
-	"""Keep sensitive Agent routes local even when the workbench binds to LAN."""
-	if not (request.path == "/api/agent" or request.path.startswith("/api/agent/")
-		or request.path.startswith("/api/config/local-ai/")):
+	"""Keep sensitive Agent routes local and guard all API routes against CSRF/rebinding."""
+	is_agent_route = (
+		request.path == "/api/agent"
+		or request.path.startswith("/api/agent/")
+		or request.path.startswith("/api/config/local-ai/")
+	)
+	is_api_route = is_agent_route or request.path == "/api" or request.path.startswith("/api/")
+	if not is_api_route:
 		return
 	# Read the transport peer, never X-Forwarded-For/Forwarded supplied by a client.
 	peer = request.environ.get("REMOTE_ADDR", "")
-	host = request.environ.get("HTTP_HOST") or f"{request.environ.get('SERVER_NAME', '')}:{request.environ.get('SERVER_PORT', '')}"
+	server_name = request.environ.get("SERVER_NAME", "")
+	host = request.environ.get("HTTP_HOST") or f"{server_name}:{request.environ.get('SERVER_PORT', '')}"
 	try:
 		authority = urlsplit("http://" + host)
-		local_host = authority.hostname == "localhost" or _is_loopback_address(authority.hostname or "")
-		valid_host = local_host and not authority.username and not authority.password and not authority.path and not authority.query and not authority.fragment
+		hostname = authority.hostname or ""
+		if is_agent_route:
+			allowed_host = hostname == "localhost" or _is_loopback_address(hostname)
+		else:
+			server_is_ip = False
+			if server_name:
+				try:
+					ip_address(server_name)
+					server_is_ip = True
+				except ValueError:
+					server_is_ip = False
+			allowed_host = (
+				hostname == "localhost"
+				or _is_loopback_address(hostname)
+				or (server_is_ip and hostname == server_name)
+			)
+		valid_host = allowed_host and not authority.username and not authority.password and not authority.path and not authority.query and not authority.fragment
 		_ = authority.port  # Reject malformed ports.
 		origin = request.environ.get("HTTP_ORIGIN")
 		valid_origin = origin is None or origin == f"{request.environ.get('wsgi.url_scheme', 'http')}://{host}"
 	except ValueError:
 		valid_host = valid_origin = False
-	if not (_is_loopback_address(peer) and valid_host and valid_origin):
+	if is_agent_route:
+		if not (_is_loopback_address(peer) and valid_host and valid_origin):
+			raise HTTPResponse(
+				status=403,
+				body=json.dumps({"error": "Agent API 仅允许本机同源访问", "code": "agent_local_only"}, ensure_ascii=False),
+				headers={"Content-Type": "application/json; charset=utf-8"},
+			)
+		return
+	sec_fetch_site = (request.environ.get("HTTP_SEC_FETCH_SITE") or "").strip().lower()
+	if not (valid_host and valid_origin and sec_fetch_site != "cross-site"):
 		raise HTTPResponse(
 			status=403,
-			body=json.dumps({"error": "Agent API 仅允许本机同源访问", "code": "agent_local_only"}, ensure_ascii=False),
+			body=json.dumps({"error": "拒绝跨站或非受信 Host 的 API 请求", "code": "api_same_origin_only"}, ensure_ascii=False),
 			headers={"Content-Type": "application/json; charset=utf-8"},
 		)
 
@@ -1215,7 +1242,16 @@ task_runner._executors.update({
 def health():
 	# instance identifies the runtime directory so portable launchers never
 	# mistake another workbench for their own package instance.
-	return _json_response({"status": "ok", "version": __version__, "instance": workbench_instance_id(BASE_DIR)})
+	payload = {
+		"status": "ok",
+		"version": __version__,
+		"instance": workbench_instance_id(BASE_DIR),
+	}
+	launch_id = os.environ.get("BOSSHUNTER_LAUNCH_ID", "").strip()
+	if launch_id:
+		payload["launch_id"] = launch_id
+		payload["pid"] = os.getpid()
+	return _json_response(payload)
 
 
 # ─── Dashboard APIs ──────────────────────────────────────
@@ -1684,6 +1720,36 @@ def api_workbench_preflight():
 		return _json_response({"ok": False, "messages": [str(e)]}, 400)
 	except Exception as e:
 		return _json_response({"ok": False, "messages": [str(e)]}, 500)
+
+
+@app.route("/api/browser/open-platform", method="POST")
+def api_browser_open_platform():
+	body = request.json if isinstance(request.json, dict) else {}
+	platform = str(body.get("platform") or "boss").strip().lower()
+	only_if_unlogged = bool(body.get("only_if_unlogged", False))
+	active = task_runner.status().get("active")
+	if active and active.get("mode") in {"full", "collect", "send", "monitor"}:
+		return _json_response(
+			{"ok": False, "error": f"当前正在运行{active.get('label') or '浏览器任务'}，请等待或停止后再切换浏览器标签页"},
+			409,
+		)
+	try:
+		from bosshunter.browser.diagnostics import ensure_platform_tab
+
+		scheme = request.environ.get("wsgi.url_scheme", "http")
+		host = request.environ.get("HTTP_HOST") or f"{request.environ.get('SERVER_NAME', '127.0.0.1')}:{request.environ.get('SERVER_PORT', '8686')}"
+		result = ensure_platform_tab(
+			platform,
+			load_config(CONFIG_PATH),
+			only_if_unlogged=only_if_unlogged,
+			workbench_url=f"{scheme}://{host}/",
+		)
+		status_code = 200 if result.get("ok") else 503
+		return _json_response(result, status_code)
+	except ValueError as exc:
+		return _json_response({"ok": False, "error": str(exc)}, 400)
+	except Exception as exc:
+		return _json_response({"ok": False, "error": str(exc)}, 500)
 
 
 @app.route("/api/diagnostics/ai")

@@ -6,17 +6,26 @@ import http from 'node:http';
 import { URL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
+import {
+  activePortFiles,
+  browserNameFromProduct,
+  checkPort,
+  parseCommonPorts,
+  parseProxyPort,
+  resolveBrowserName,
+  resolveCanonicalTargetPath,
+} from './runtime-common.mjs';
 
-const PORT = parseInt(process.env.BOSSHUNTER_BROWSER_PROXY_PORT || process.env.CDP_PROXY_PORT || '3456', 10);
+const PORT = parseProxyPort();
 const ENABLE_PORT_GUARD = !['0', 'false', 'no'].includes(String(process.env.BOSSHUNTER_ENABLE_PORT_GUARD || 'true').toLowerCase());
-const COMMON_PORTS = String(process.env.BOSSHUNTER_CHROME_PORTS || '9222,9229,9333')
-  .split(',')
-  .map((value) => parseInt(value.trim(), 10))
-  .filter((value) => value > 0 && value < 65536);
+const COMMON_PORTS = parseCommonPorts();
 const RUNTIME_NAME = 'bosshunter';
+const INSTANCE_ID = process.env.BOSSHUNTER_INSTANCE_ID || null;
+const LAUNCH_ID = process.env.BOSSHUNTER_LAUNCH_ID || null;
+const LAUNCHED_BROWSER_LABEL = process.env.BOSSHUNTER_BROWSER_LABEL || null;
+const MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024;
 
 let ws = null;
 let cmdId = 0;
@@ -42,40 +51,6 @@ if (typeof globalThis.WebSocket !== 'undefined') {
   }
 }
 
-function activePortFiles() {
-  const home = os.homedir();
-  const localAppData = process.env.LOCALAPPDATA || '';
-  if (os.platform() === 'darwin') {
-    return [
-      path.join(home, 'Library/Application Support/Google/Chrome/DevToolsActivePort'),
-      path.join(home, 'Library/Application Support/Google/Chrome Canary/DevToolsActivePort'),
-      path.join(home, 'Library/Application Support/Chromium/DevToolsActivePort'),
-    ];
-  }
-  if (os.platform() === 'linux') {
-    return [
-      path.join(home, '.config/google-chrome/DevToolsActivePort'),
-      path.join(home, '.config/chromium/DevToolsActivePort'),
-    ];
-  }
-  if (os.platform() === 'win32') {
-    return [
-      path.join(localAppData, 'Google/Chrome/User Data/DevToolsActivePort'),
-      path.join(localAppData, 'Chromium/User Data/DevToolsActivePort'),
-    ];
-  }
-  return [];
-}
-
-function checkPort(port, host = '127.0.0.1', timeoutMs = 2000) {
-  return new Promise((resolve) => {
-    const socket = net.createConnection(port, host);
-    const timer = setTimeout(() => { socket.destroy(); resolve(false); }, timeoutMs);
-    socket.once('connect', () => { clearTimeout(timer); socket.destroy(); resolve(true); });
-    socket.once('error', () => { clearTimeout(timer); resolve(false); });
-  });
-}
-
 async function getChromeVersion(port) {
   try {
     const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) });
@@ -86,13 +61,6 @@ async function getChromeVersion(port) {
   } catch {
     return null;
   }
-}
-
-function browserNameFromProduct(product) {
-  if (!product) return null;
-  if (product.startsWith('Edg/')) return 'Microsoft Edge';
-  if (product.startsWith('Chrome/')) return 'Google Chrome';
-  return product;
 }
 
 function normalizeDevtoolsWsPath(wsPath) {
@@ -163,11 +131,7 @@ async function discoverChromePort() {
         if (!wsUrl) {
           continue;
         }
-        const browserName = filePath.includes('Chromium')
-          ? 'Chromium'
-          : filePath.includes('Chrome Canary')
-            ? 'Google Chrome Canary'
-            : 'Google Chrome';
+        const browserName = resolveBrowserName(version?.Browser, filePath, LAUNCHED_BROWSER_LABEL);
         console.log(`[BossHunter Browser Runtime] DevToolsActivePort: ${port}${wsPath ? ' with wsPath' : ''}`);
         return { port, wsPath, wsUrl, product: version?.Browser || null, browserName };
       }
@@ -179,7 +143,7 @@ async function discoverChromePort() {
       const version = await getChromeVersion(port);
       if (version?.webSocketDebuggerUrl) {
         const product = version.Browser || null;
-        const browserName = browserNameFromProduct(product) || '未知浏览器';
+        const browserName = resolveBrowserName(product, null, LAUNCHED_BROWSER_LABEL);
         console.log(`[BossHunter Browser Runtime] Found Chrome debug port: ${port}`);
         return { port, wsUrl: version.webSocketDebuggerUrl, product, browserName };
       }
@@ -338,6 +302,10 @@ async function enablePortGuard(sessionId) {
       patterns: [
         { urlPattern: `http://127.0.0.1:${chromePort}/*`, requestStage: 'Request' },
         { urlPattern: `http://localhost:${chromePort}/*`, requestStage: 'Request' },
+        { urlPattern: `http://[::1]:${chromePort}/*`, requestStage: 'Request' },
+        { urlPattern: `http://127.0.0.1:${PORT}/*`, requestStage: 'Request' },
+        { urlPattern: `http://localhost:${PORT}/*`, requestStage: 'Request' },
+        { urlPattern: `http://[::1]:${PORT}/*`, requestStage: 'Request' },
       ],
     }, sessionId);
     portGuardedSessions.add(sessionId);
@@ -391,9 +359,19 @@ async function waitForLoad(sessionId, timeoutMs = 15000) {
   });
 }
 
-async function readBody(req) {
+async function readBody(req, maxBytes = MAX_REQUEST_BODY_BYTES) {
   let body = '';
-  for await (const chunk of req) body += chunk;
+  let received = 0;
+  for await (const chunk of req) {
+    const size = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
+    received += size;
+    if (received > maxBytes) {
+      const err = new Error('Request body exceeds maximum allowed size');
+      err.statusCode = 413;
+      throw err;
+    }
+    body += chunk;
+  }
   return body;
 }
 
@@ -403,15 +381,91 @@ function sendJson(res, data, statusCode = 200) {
   res.end(JSON.stringify(data));
 }
 
+const ALLOWED_LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const ALLOWED_HOSTS = new Set([
+  `127.0.0.1:${PORT}`,
+  `localhost:${PORT}`,
+  `[::1]:${PORT}`,
+  ...(PORT === 80 ? ['127.0.0.1', 'localhost', '[::1]'] : []),
+]);
+const SENSITIVE_DIR_SEGMENTS = new Set(['.ssh', '.gnupg', '.aws', '.config', '.kube']);
+const FORBIDDEN_SYSTEM_PREFIXES = ['/etc/', '/private/etc/', '/System/', '/Library/', '/Applications/', '/usr/', '/bin/', '/sbin/', '/private/var/root/'];
+
+function validateLocalRequest(req, pathname) {
+  const remoteAddress = req.socket?.remoteAddress || '';
+  if (!ALLOWED_LOOPBACK_ADDRS.has(remoteAddress)) return false;
+
+  const hostHeader = String(req.headers.host || '').toLowerCase();
+  if (!ALLOWED_HOSTS.has(hostHeader)) return false;
+
+  if (req.headers.origin !== undefined) return false;
+
+  const secFetchSite = req.headers['sec-fetch-site'];
+  if (secFetchSite !== undefined) {
+    const isDirectHealthGet = pathname === '/health' && req.method === 'GET' && secFetchSite === 'none';
+    if (!isDirectHealthGet) return false;
+  }
+  return true;
+}
+
+function writeArtifactSafely(filePath, buffer, allowedExts) {
+  const resolved = path.resolve(String(filePath));
+  const ext = path.extname(resolved).toLowerCase();
+  if (!allowedExts.includes(ext)) {
+    const err = new Error(`Unsupported output file extension: ${ext || '(none)'}`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const canonicalTarget = resolveCanonicalTargetPath(resolved);
+  const normalizedForCheck = canonicalTarget.replace(/\\/g, '/');
+  if (FORBIDDEN_SYSTEM_PREFIXES.some((prefix) => normalizedForCheck.startsWith(prefix))) {
+    const err = new Error('Refusing to write artifact to a system directory');
+    err.statusCode = 400;
+    throw err;
+  }
+  const segments = canonicalTarget.split(path.sep);
+  if (segments.some((seg) => SENSITIVE_DIR_SEGMENTS.has(seg))) {
+    const err = new Error('Refusing to write artifact to a sensitive directory');
+    err.statusCode = 400;
+    throw err;
+  }
+  const flags = fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC
+    | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(canonicalTarget, flags, 0o600);
+  try {
+    fs.writeFileSync(fd, buffer);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const parsed = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const pathname = parsed.pathname;
   const q = Object.fromEntries(parsed.searchParams);
 
+  if (!validateLocalRequest(req, pathname)) {
+    sendJson(res, { error: 'Forbidden: untrusted request origin or host' }, 403);
+    return;
+  }
+
   try {
     if (pathname === '/health') {
       const connected = Boolean(ws && (ws.readyState === WS.OPEN || ws.readyState === 1));
-      sendJson(res, { status: 'ok', runtime: RUNTIME_NAME, connected, sessions: sessions.size, chromePort, browserProduct: chromeProduct, browserName: chromeName, portGuard: ENABLE_PORT_GUARD });
+      const payload = {
+        status: 'ok',
+        runtime: RUNTIME_NAME,
+        connected,
+        sessions: sessions.size,
+        chromePort,
+        browserProduct: chromeProduct,
+        browserName: chromeName,
+        portGuard: ENABLE_PORT_GUARD,
+        pid: process.pid,
+      };
+      if (INSTANCE_ID) payload.instance = INSTANCE_ID;
+      if (LAUNCH_ID) payload.launchId = LAUNCH_ID;
+      sendJson(res, payload);
       return;
     }
 
@@ -431,6 +485,13 @@ const server = http.createServer(async (req, res) => {
         await ensureSession(targetId);
       } catch {}
       sendJson(res, { targetId });
+    } else if (pathname === '/activate') {
+      if (!q.target) {
+        sendJson(res, { error: 'target is required' }, 400);
+        return;
+      }
+      await sendCDP('Target.activateTarget', { targetId: q.target });
+      sendJson(res, { ok: true, targetId: q.target });
     } else if (pathname === '/close') {
       const resp = await sendCDP('Target.closeTarget', { targetId: q.target });
       const sessionId = sessions.get(q.target);
@@ -639,7 +700,7 @@ const server = http.createServer(async (req, res) => {
       }
       const resp = await sendCDP('Page.captureScreenshot', captureParams, sessionId);
       if (q.file) {
-        fs.writeFileSync(q.file, Buffer.from(resp.result.data, 'base64'));
+        writeArtifactSafely(q.file, Buffer.from(resp.result.data, 'base64'), ['.png', '.jpg', '.jpeg', '.webp']);
         sendJson(res, { saved: q.file });
       } else {
         res.setHeader('Content-Type', `image/${format}`);
@@ -656,7 +717,7 @@ const server = http.createServer(async (req, res) => {
         marginRight: 0.4,
       }, sessionId);
       if (q.file) {
-        fs.writeFileSync(q.file, Buffer.from(resp.result.data, 'base64'));
+        writeArtifactSafely(q.file, Buffer.from(resp.result.data, 'base64'), ['.pdf']);
         sendJson(res, { saved: q.file });
       } else {
         res.setHeader('Content-Type', 'application/pdf');
@@ -673,11 +734,11 @@ const server = http.createServer(async (req, res) => {
     } else {
       sendJson(res, {
         error: 'unknown endpoint',
-        endpoints: ['/health', '/targets', '/new', '/close', '/navigate', '/back', '/eval', '/click', '/clickAt', '/type', '/key', '/setFiles', '/scroll', '/screenshot', '/pdf', '/info'],
+        endpoints: ['/health', '/targets', '/new', '/activate', '/close', '/navigate', '/back', '/eval', '/click', '/clickAt', '/type', '/key', '/setFiles', '/scroll', '/screenshot', '/pdf', '/info'],
       }, 404);
     }
   } catch (error) {
-    sendJson(res, { error: error.message }, 500);
+    sendJson(res, { error: error.message }, error.statusCode || 500);
   }
 });
 
