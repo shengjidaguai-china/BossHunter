@@ -10,6 +10,7 @@
 | `bosshunter run` | 运行完整流程（发送结束后自动进入持续监听） |
 | `bosshunter status` | 查看简要统计 |
 | `bosshunter status --full` | 查看完整状态仪表盘 |
+| `bosshunter stop` | 关闭后台工作台与浏览器运行时（`--include-chrome` 一并关专用 Chrome，`--dry-run` 预览） |
 
 ## 分步执行
 
