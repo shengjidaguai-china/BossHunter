@@ -46,6 +46,12 @@ CONFIG = {
     ("实习/全职开发", "开发", "unknown"),
     ("兼职开发", "", "part_time"),
     ("开发", "职位类型：兼职", "part_time"),
+    ("后端开发", "职位类型为实习", "internship"),
+    ("开发", "岗位性质为兼职", "part_time"),
+    ("开发", "用工性质是实习", "internship"),
+    ("开发", "职位类型为全职", "full_time"),
+    ("开发", "职位类型不是实习", "unknown"),
+    ("开发", "职位类型为实习，岗位性质为全职", "unknown"),
     ("开发", "200元/天，有实习经历优先", "unknown"),
 ])
 def test_classify(title, jd, expected):

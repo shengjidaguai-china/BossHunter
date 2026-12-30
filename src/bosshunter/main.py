@@ -5,6 +5,7 @@ from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.markup import escape
 
 from bosshunter import __version__
 from bosshunter.config import load_config, migrate_legacy_credentials
@@ -84,6 +85,8 @@ def cli(ctx: click.Context, config_path: str | None) -> None:
     base_dir = _runtime_base_dir(path)
     if path is None and (base_dir / "config.yaml").exists():
         path = base_dir / "config.yaml"
+    if not base_dir.is_dir():
+        raise click.BadParameter(f"配置目录不存在：{base_dir}", param_hint="--config")
     ctx.obj["base_dir"] = base_dir
     os.chdir(base_dir)
     if path is not None:
@@ -138,8 +141,8 @@ def ai_status(ctx: click.Context) -> None:
         else:
             marker = "[red]✗[/red]"
             has_error = True
-        console.print(f"{marker} {check.get('message', 'AI 检测结果')}")
-        console.print(f"  [dim]{check.get('detail', '')}[/dim]")
+        console.print(f"{marker} {escape(str(check.get('message', 'AI 检测结果')))}")
+        console.print(f"  [dim]{escape(str(check.get('detail', '')))}[/dim]")
     if has_error:
         raise SystemExit(1)
 
@@ -155,7 +158,7 @@ def scrape(ctx: click.Context, keyword: str | None, limit: int | None) -> None:
     config = ctx.obj["config"]
     keywords = [keyword] if keyword else config["search"]["keywords"]
 
-    console.print(f"[bold]开始采集岗位...[/bold] 关键词: {keywords}")
+    console.print(f"[bold]开始采集岗位...[/bold] 关键词: {escape(str(keywords))}")
     count = scrape_jobs(config, keywords, limit)
     console.print(f"[green]✓[/green] 采集完成，共获取 {count} 个新岗位")
     _hint_web()
@@ -249,9 +252,11 @@ def resume(ctx: click.Context, job_id: str | None) -> None:
 
     config = ctx.obj["config"]
     if job_id:
-        generate_tailored_resume(job_id, config)
+        if generate_tailored_resume(job_id, config) is None:
+            raise SystemExit(1)
     else:
         console.print("[yellow]请指定 --job-id[/yellow]")
+        raise SystemExit(1)
 
 
 @cli.command()
@@ -306,7 +311,7 @@ def monitor(ctx: click.Context, once: bool, interval: int | None) -> None:
 
 
 @cli.command()
-@click.option("--port", "-p", default=8686, help="服务端口（默认 8686）")
+@click.option("--port", "-p", default=8686, type=click.IntRange(1, 65535), help="服务端口（默认 8686）")
 @click.option("--no-open", is_flag=True, help="不自动打开浏览器")
 @click.pass_context
 def web(ctx: click.Context, port: int, no_open: bool) -> None:

@@ -26,10 +26,17 @@ export default function App() {
   useEffect(() => {
     if (!mobileOpen) return
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMobileOpen(false)
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) setMobileOpen(false)
+    }
+    const closeOnDesktop = () => {
+      if (window.innerWidth >= 768) setMobileOpen(false)
     }
     window.addEventListener('keydown', closeOnEscape)
-    return () => window.removeEventListener('keydown', closeOnEscape)
+    window.addEventListener('resize', closeOnDesktop)
+    return () => {
+      window.removeEventListener('keydown', closeOnEscape)
+      window.removeEventListener('resize', closeOnDesktop)
+    }
   }, [mobileOpen])
   const toggleNavigation = () => {
     if (window.innerWidth < 768) {
