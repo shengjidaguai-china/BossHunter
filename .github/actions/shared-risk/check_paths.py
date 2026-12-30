@@ -31,12 +31,12 @@ def matches(patterns, paths):
     # temporary repository, so neither the PR's .gitignore nor a local file affects the result.
     with TemporaryDirectory() as tmp:
         subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
-        (Path(tmp) / ".gitignore").write_text("".join(p + "\n" for p in patterns), encoding="utf-8")
+        (Path(tmp) / ".gitignore").write_text("".join(p + "\n" for p in patterns), encoding="utf-8", newline="\n")
         proc = subprocess.run(["git", "-c", "core.excludesFile=/dev/null", "check-ignore", "--no-index", "--stdin"],
-                              cwd=tmp, text=True, input="".join(p + "\n" for p in paths), capture_output=True)
+                              cwd=tmp, input="".join(p + "\n" for p in paths).encode("utf-8"), capture_output=True)
         if proc.returncode not in (0, 1):
             raise ValueError("无法核对审核路径")
-        return set(proc.stdout.splitlines())
+        return set(proc.stdout.decode("utf-8").splitlines())
 
 
 def inspect_rules(rules):

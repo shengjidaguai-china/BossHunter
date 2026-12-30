@@ -703,9 +703,13 @@ class DashboardPageTests(unittest.TestCase):
             / "historyDetail.ts"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("item.detail_payload.manual_reply", history_detail_source)
-        self.assertIn("item.detail_payload.pending_hr_question", history_detail_source)
-        self.assertIn("item.detail_payload.pending_history_id", history_detail_source)
+        # These fields are read through normalizePayload(payload, action) after
+        # the detail_payload/JSON dual-branch refactor; keep guarding the exact
+        # field fallbacks plus the detail_payload entry branch.
+        self.assertIn("if (item.detail_payload)", history_detail_source)
+        self.assertIn("text(payload.ai_reply) || text(payload.manual_reply)", history_detail_source)
+        self.assertIn("text(payload.hr_question) || text(payload.pending_hr_question)", history_detail_source)
+        self.assertIn("typeof payload.pending_history_id === 'number'", history_detail_source)
 
     def test_monitor_surfaces_resume_generation_failures_as_pending_items(self):
         # Arrange: DashboardPage source is loaded in setUp.
@@ -734,9 +738,11 @@ class DashboardPageTests(unittest.TestCase):
             / "historyDetail.ts"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("item.action === 'resume_failed' ? '' : payloadReply", history_detail_source)
+        # Post-refactor the branch lives in normalizePayload(payload, action),
+        # where `action` is the caller-supplied item.action.
+        self.assertIn("action === 'resume_failed' ? '' : payloadReply", history_detail_source)
         self.assertIn(
-            "item.action === 'resume_failed' ? payloadReply : ''",
+            "action === 'resume_failed' ? payloadReply : ''",
             history_detail_source,
         )
 

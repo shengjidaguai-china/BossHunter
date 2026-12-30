@@ -445,6 +445,37 @@ class RecontactTests(unittest.TestCase):
             self.assertIsNone(result)
             click.assert_not_called()
 
+    def test_send_success_does_not_overwrite_concurrent_replied_status(self):
+        self.seed("concurrent-reply")
+        def send_then_flip(job, text, cfg):
+            db = get_db(self.path)
+            db.execute("UPDATE jobs SET status='replied' WHERE id=?", (job["id"],))
+            db.commit()
+            db.close()
+            return {"success": True}, None
+        with (
+            patch.object(recontact, "should_take_day_off", return_value=False),
+            patch("bosshunter.executor.sender._send_greeting_once", side_effect=send_then_flip),
+            patch("bosshunter.executor.sender.close_tab"),
+        ):
+            report = recontact.send_recontacts(self.config(["concurrent-reply"]), db_path=self.path)
+        self.assertEqual(report["sent"], 1)
+        db = get_db(self.path)
+        self.assertEqual(db.execute("SELECT status FROM jobs WHERE id='concurrent-reply'").fetchone()[0], "replied")
+        db.close()
+
+    def test_record_hr_reply_and_job_closed_skip_duplicate_history_when_already_changed(self):
+        self.seed("already-replied", status="replied")
+        self.seed("already-skipped", status="skipped")
+        db = get_db(self.path)
+        try:
+            recontact._record_hr_reply(db, {"id": "already-replied"})
+            recontact._record_job_closed(db, {"id": "already-skipped"})
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM history WHERE job_id='already-replied' AND action='hr_reply_detected'").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM history WHERE job_id='already-skipped' AND action='job_closed'").fetchone()[0], 0)
+        finally:
+            db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

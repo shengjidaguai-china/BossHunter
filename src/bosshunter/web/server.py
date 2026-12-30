@@ -2058,7 +2058,9 @@ def api_workbench_task_start():
 				if platform not in selected_platforms and isinstance(platform_configs.get(platform), dict):
 					platform_configs[platform]["enabled"] = False
 			base_config["platforms"] = platform_configs
-			before_start = lambda: _write_config(base_config)
+
+			def before_start() -> None:
+				_write_config(base_config)
 		with job_mutation_lock:
 			task = task_runner.start(mode, {**base_config, **extra, "_workbench_live_greeting_settings": True}, before_start=before_start)
 		return _json_response(task)
