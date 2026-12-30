@@ -266,7 +266,7 @@ export function useDashboard(scope: DashboardDataScope = 'all') {
   }
 
   const stopTask = async (taskId: string) => {
-    const res = await fetch(`/api/workbench/task/${taskId}/stop`, { method: 'POST' })
+    const res = await fetch(`/api/workbench/task/${encodeURIComponent(taskId)}/stop`, { method: 'POST' })
     if (!res.ok) {
       const data = await res.json().catch(() => ({}))
       throw new Error(data.error || '停止失败')
