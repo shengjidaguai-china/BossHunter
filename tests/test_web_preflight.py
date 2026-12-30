@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,10 @@ from bosshunter.web.preflight import check_ai_connection, check_browser_connecti
 
 
 class AiPreflightTests(unittest.TestCase):
+	# Contributor machines may export real Anthropic credentials (they are a
+	# documented fallback in ai.credentials); blank them so this assertion is
+	# deterministic regardless of the ambient environment.
+	@patch.dict(os.environ, {"ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": ""})
 	def test_missing_api_key_returns_actionable_error(self):
 		checks = check_ai_connection({"ai": {"model": "claude-sonnet-4-6"}}, required=True)
 

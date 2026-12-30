@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, quote, urljoin, urlparse
 
-from bosshunter.ai.prefilter import salary_filter_result
+from bosshunter.ai.prefilter import is_internship_title, salary_filter_result
 from bosshunter.browser import (
     click as browser_click,
     close_tab,
@@ -110,7 +110,7 @@ def load_zhilian_city_snapshot() -> dict[str, Any]:
 
 def _is_internship(title: str) -> bool:
     """判断岗位是否为实习/管培（只查标题）。"""
-    return title_is_internship_role(title)
+    return is_internship_title(title)
 
 
 def _city_name_variants(city: str) -> set[str]:

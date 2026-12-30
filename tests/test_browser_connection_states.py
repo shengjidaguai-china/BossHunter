@@ -30,16 +30,17 @@ class BrowserConnectionStateTests(unittest.TestCase):
                 stack.enter_context(patch(prefix + "ensure_runtime", return_value=False, side_effect=startup_error))
                 stack.enter_context(patch(prefix + "runtime_health", return_value=health))
                 target_probe = stack.enter_context(patch(prefix + "runtime_targets", return_value=targets))
-                boss = stack.enter_context(patch(prefix + "find_boss_tab", return_value=None))
-                zhilian = stack.enter_context(patch(prefix + "find_zhilian_tab", return_value=None))
+                # Diagnostics resolves tabs through the module-local _find_tab
+                # helper (find_boss_tab/find_zhilian_tab live in the package
+                # __init__ and are not used here).
+                tab_probe = stack.enter_context(patch(prefix + "_find_tab", return_value=None))
                 result = run_browser_diagnostics({})
                 self.assertEqual(result["runtime"], runtime_ready)
                 self.assertEqual(result["chrome"], targets is not None)
                 if not runtime_ready:
                     target_probe.assert_not_called()
                 if targets is None:
-                    boss.assert_not_called()
-                    zhilian.assert_not_called()
+                    tab_probe.assert_not_called()
                 if runtime_ready and targets is None:
                     self.assertEqual(result["errors"], ["Chrome is not connected to Browser Runtime."])
 

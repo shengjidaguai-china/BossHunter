@@ -84,8 +84,29 @@ def _normalize_export_ids(job_ids: Iterable[Any] | None) -> list[str]:
 	return ids
 
 
+_EXPORT_FILTER_KEYS = {
+	"q",
+	"query",
+	"city",
+	"status",
+	"source_platform",
+	"recruitment_type",
+	"education",
+	"min_score",
+	"created_within",
+	"hr_active_within",
+	"salary_min",
+	"salary_max",
+}
+
+
 def _filtered_rows(conn: sqlite3.Connection, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
 	filters = filters or {}
+	# 未知键（多半是拼写错误）若被静默忽略，筛选导出会悄悄放宽成全量导出，
+	# 把 HR 姓名、招呼语、简历路径等整池数据带出去；直接报错让调用方修正。
+	unknown_keys = sorted(str(key) for key in filters if key not in _EXPORT_FILTER_KEYS)
+	if unknown_keys:
+		raise ValueError(f"不支持的筛选条件: {', '.join(unknown_keys)}")
 	activity_filter = validate_hr_activity_filter(str(filters.get("hr_active_within") or "").strip())
 	conditions: list[str] = ["deleted_at IS NULL"]
 	params: list[Any] = []

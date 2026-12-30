@@ -1133,15 +1133,12 @@ def _open_conversation_impl(job: dict, config: dict, tab_holder: dict) -> str | 
                 if _wait_or_stop(config, 2):
                     close_tab(target_id)
                     return None
-                # Verify we're in a chat page
+                # Verify we're actually on a chat page (job detail pages also contain zhipin.com).
                 info = get_page_info(target_id)
                 page_url = info.get("url") if info else None
                 if not isinstance(page_url, str):
                     page_url = ""
                 if "chat" in page_url:
-                    return target_id
-                # Sometimes click navigates to chat
-                if "zhipin.com" in page_url:
                     return target_id
 
             close_tab(target_id)
@@ -2324,7 +2321,7 @@ def _check_follow_ups_impl(config: dict, throttle, replied_job_ids: set | None, 
     Respects config: follow_up.enabled, follow_up.interval_hours, follow_up.max_times, follow_up.skip_weekends.
     Returns count of follow-ups sent.
     """
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     stop_event = get_stop_event(config)
     if stop_event and stop_event.is_set():
@@ -2349,7 +2346,7 @@ def _check_follow_ups_impl(config: dict, throttle, replied_job_ids: set | None, 
         db.close()
         return 0
 
-    cutoff = datetime.now() - timedelta(hours=interval_hours)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=interval_hours)
     stale_jobs = []
     for job in sent_jobs:
         # Skip any job that already had an HR reply this cycle
@@ -2361,6 +2358,10 @@ def _check_follow_ups_impl(config: dict, throttle, replied_job_ids: set | None, 
             continue
         try:
             job_time = datetime.fromisoformat(updated.replace("Z", "+00:00")) if "T" in updated else datetime.strptime(updated, "%Y-%m-%d %H:%M:%S")
+            if job_time.tzinfo is None:
+                job_time = job_time.replace(tzinfo=timezone.utc)
+            else:
+                job_time = job_time.astimezone(timezone.utc)
         except (ValueError, TypeError):
             continue
         if job_time < cutoff:
