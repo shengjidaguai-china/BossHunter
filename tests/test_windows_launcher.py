@@ -49,7 +49,7 @@ class WindowsLauncherTests(unittest.TestCase):
 
 	def test_user_data_dir_argument_is_quoted_for_spaces(self):
 		text = LAUNCHER.read_text(encoding="utf-8")
-		self.assertEqual(text.count('"--user-data-dir=`"$ChromeProfile`""'), 2)
+		self.assertEqual(text.count('"--user-data-dir=`"$ChromeProfile`""'), 3)
 		self.assertNotIn('"--user-data-dir=$ChromeProfile"', text)
 
 

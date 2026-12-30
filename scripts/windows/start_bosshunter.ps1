@@ -39,6 +39,24 @@ if ($PythonPath) {
 	}
 }
 
+function Test-WorkbenchRunning {
+	try {
+		$null = Invoke-WebRequest -Uri "http://127.0.0.1:8686/" -UseBasicParsing -TimeoutSec 2
+		return $true
+	} catch {
+		return $false
+	}
+}
+
+function Test-ChromeDebugReady {
+	try {
+		$null = Invoke-RestMethod -Uri "http://127.0.0.1:9222/json/version" -TimeoutSec 2
+		return $true
+	} catch {
+		return $false
+	}
+}
+
 if (-not $SkipChrome) {
 	$ChromeCandidates = @()
 	if ($env:ProgramFiles) {
@@ -63,7 +81,27 @@ if (-not $SkipChrome) {
 		"--user-data-dir=`"$ChromeProfile`"",
 		"https://www.zhipin.com"
 	)
+}
 
+if (Test-WorkbenchRunning) {
+	Write-Host "BossHunter workbench is already running at http://127.0.0.1:8686."
+	if ($SkipChrome) {
+		Write-Host "Open http://127.0.0.1:8686 in your browser."
+	} elseif (Test-ChromeDebugReady) {
+		Write-Host "The dedicated Chrome is already running; open http://127.0.0.1:8686 in it."
+		Write-Host "No new tab was opened. No duplicate instance was started."
+	} else {
+		Write-Host "The dedicated Chrome is not running; starting it and opening the workbench page..."
+		Start-Process -FilePath $Chrome -ArgumentList @(
+			"--remote-debugging-port=9222",
+			"--user-data-dir=`"$ChromeProfile`"",
+			"http://127.0.0.1:8686"
+		)
+	}
+	exit 0
+}
+
+if (-not $SkipChrome) {
 	Write-Host "Starting the BossHunter Chrome profile..."
 	Start-Process -FilePath $Chrome -ArgumentList $ChromeArguments
 	$ChromeReady = $false
