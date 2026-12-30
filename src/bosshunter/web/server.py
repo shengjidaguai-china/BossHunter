@@ -2251,21 +2251,54 @@ def api_workbench_deliver():
 					job_ids,
 					direct_send=direct_send,
 				)
-			if monitoring_task:
-				# 先排队成功再改岗位状态：排队失败（监测刚结束）时岗位保持原状，可直接重试。
-				monitor_queued_payload = _queue_monitor_delivery(
-					monitoring_task,
-					job_ids,
-					direct_send=direct_send,
-				)
 
 			db = _get_web_db()
 			try:
 				for job_id in status_job_ids:
-					update_job_status(db, job_id, "approved")
-					add_history(db, job_id, "approved", "Web Dashboard 确认直接发送" if direct_send else "Web Dashboard 确认投递")
-			finally:
+					cursor = db.execute(
+						"UPDATE jobs SET status='approved', updated_at=CURRENT_TIMESTAMP "
+						"WHERE id=? AND deleted_at IS NULL AND status IN ('ready','approved','error')",
+						(job_id,),
+					)
+					if cursor.rowcount != 1:
+						raise ValueError("岗位状态已变化，无法确认投递")
+					db.execute(
+						"INSERT INTO history(job_id, action, detail) VALUES (?, 'approved', ?)",
+						(job_id, "人工确认并加入投递队列"),
+					)
+				db.commit()
+			except Exception:
+				db.rollback()
 				db.close()
+				raise
+			else:
+				db.close()
+
+			if monitoring_task:
+				try:
+					monitor_queued_payload = _queue_monitor_delivery(
+						monitoring_task,
+						job_ids,
+						direct_send=direct_send,
+					)
+				except Exception:
+					rollback_db = _get_web_db()
+					try:
+						for job_id in status_job_ids:
+							rollback_db.execute(
+								"UPDATE jobs SET status='ready', updated_at=CURRENT_TIMESTAMP "
+								"WHERE id=? AND deleted_at IS NULL AND status='approved'",
+								(job_id,),
+							)
+							rollback_db.execute(
+								"DELETE FROM history WHERE job_id=? AND action='approved' "
+								"AND detail='人工确认并加入投递队列'",
+								(job_id,),
+							)
+						rollback_db.commit()
+					finally:
+						rollback_db.close()
+					raise
 
 			if queued_payload is not None:
 				return _json_response(queued_payload)

@@ -143,6 +143,31 @@ platforms:
             self.assertEqual(lock["reason"], "captcha")
             reopened.close()
 
+    def test_malformed_risk_lock_deadline_is_persisted_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "bosshunter.db"
+            db = get_db(db_path)
+            db.execute(
+                "INSERT INTO platform_safety_state(id, reason, locked_until) "
+                "VALUES (1, 'malformed', 'not-a-timestamp')",
+            )
+            db.commit()
+
+            first = get_active_platform_safety_lock(db)
+            first_deadline = db.execute(
+                "SELECT locked_until FROM platform_safety_state WHERE id=1",
+            ).fetchone()["locked_until"]
+            second = get_active_platform_safety_lock(db)
+            second_deadline = db.execute(
+                "SELECT locked_until FROM platform_safety_state WHERE id=1",
+            ).fetchone()["locked_until"]
+
+            self.assertIsNotNone(first)
+            self.assertEqual(first["locked_until"], first_deadline)
+            self.assertEqual(second["locked_until"], second_deadline)
+            self.assertEqual(first_deadline, second_deadline)
+            db.close()
+
     def test_collection_risk_stops_and_records_safe_reason(self):
         db = get_db(Path(":memory:"))
         progress = MagicMock()

@@ -251,7 +251,7 @@ def send_recontacts(config: dict, *, db_path: Path | None = None) -> dict:
                 break
             access.ensure_unlocked()
             daily_count = conn.execute(
-                "SELECT COUNT(*) FROM history WHERE action IN ('sent','follow_up_sent') AND date(created_at)=date('now')"
+                "SELECT COUNT(*) FROM history WHERE action IN ('sent','follow_up_sent') AND created_at >= datetime('now','localtime','start of day','utc')"
             ).fetchone()[0]
             if daily_count >= int(throttle_cfg.get("daily_limit", 30)):
                 report["stop_reason"] = "daily_limit"

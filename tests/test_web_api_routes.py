@@ -2709,6 +2709,52 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertTrue(full_task.context["delivery_requested"])
         self.assertEqual(job_status, "approved")
 
+    def test_monitor_delivery_database_write_failure_does_not_queue_or_approve(self):
+        wakeup_event = Event()
+        full_task = WorkbenchTask(id="full-db-failure", mode="full", label="运行全流程")
+        full_task.context.update({
+            "monitoring": True,
+            "monitor_queue_lock": Lock(),
+            "monitor_wakeup_event": wakeup_event,
+            "pending_deliveries": [],
+        })
+        runner = WorkbenchTaskRunner()
+        runner._tasks[full_task.id] = full_task
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("ready-job"))
+                update_job_status(db, "ready-job", "ready")
+                db.execute(
+                    "CREATE TRIGGER fail_approved_history BEFORE INSERT ON history "
+                    "WHEN NEW.action='approved' BEGIN SELECT RAISE(ABORT, 'history write failed'); END"
+                )
+                db.commit()
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+            with patch.object(server, "task_runner", runner):
+                status, _, body = self._request(
+                    "/api/workbench/deliver",
+                    method="POST",
+                    json_body={"job_ids": ["ready-job"]},
+                )
+
+            verify_db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                job_status = verify_db.execute(
+                    "SELECT status FROM jobs WHERE id='ready-job'",
+                ).fetchone()["status"]
+            finally:
+                verify_db.close()
+
+        self.assertTrue(status.startswith("500"), body)
+        self.assertEqual(job_status, "ready")
+        self.assertEqual(full_task.context["pending_deliveries"], [])
+        self.assertFalse(wakeup_event.is_set())
+
     def test_web_api_deliver_queues_jobs_while_full_task_is_monitoring(self):
         # Arrange
         wakeup_event = Event()
