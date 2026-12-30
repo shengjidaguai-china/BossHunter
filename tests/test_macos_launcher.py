@@ -16,11 +16,21 @@ def _free_port() -> int:
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = REPO_ROOT / "scripts" / "macos" / "start_bosshunter.sh"
 INSTALLER = REPO_ROOT / "scripts" / "macos" / "install_launcher.command"
-# The launcher rejects a machine without Chrome before reaching the code under
-# test, so the end-to-end cases only run where Chrome is actually installed.
-_CHROME_INSTALLED = Path("/Applications/Google Chrome.app").is_dir() or (
-	Path.home() / "Applications" / "Google Chrome.app"
-).is_dir()
+# The launcher supports any Chromium-based browser on macOS; the PATH-shim test
+# uses --skip-chrome so it can run wherever bash is available.
+_CHROMIUM_INSTALLED = any(
+	(base / app_name).is_dir()
+	for base in (Path("/Applications"), Path.home() / "Applications")
+	for app_name in (
+		"Google Chrome.app",
+		"Microsoft Edge.app",
+		"Chromium.app",
+		"Brave Browser.app",
+		"Vivaldi.app",
+		"Opera.app",
+		"ego lite.app",
+	)
+)
 
 
 class MacOSLauncherTests(unittest.TestCase):
@@ -113,8 +123,8 @@ class MacOSLauncherTests(unittest.TestCase):
 			self.assertEqual(calls.count(resolved_python), 2)
 
 	@unittest.skipUnless(
-		_CHROME_INSTALLED,
-		"launcher verifies Chrome before the code under test; no macOS Chrome app here",
+		_CHROMIUM_INSTALLED,
+		"no supported macOS Chromium browser installed",
 	)
 	def test_runner_on_path_leaves_no_prefix_and_still_runs(self):
 		"""`bosshunter` on PATH needs no `-m` prefix, so the prefix array is empty.

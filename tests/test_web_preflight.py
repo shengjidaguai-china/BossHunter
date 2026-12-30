@@ -297,6 +297,9 @@ class BrowserPreflightTests(unittest.TestCase):
 			("", "Edg/159.0"),
 			("Chromium", "Chrome/138.0"),
 			("ego lite", "Chrome/138.0"),
+			("Opera", "OPR/118.0"),
+			("Vivaldi", "Vivaldi/7.0"),
+			("Brave Browser", "Brave/1.75"),
 		):
 			with self.subTest(browser_name=browser_name, browser_product=browser_product):
 				diagnostics.return_value = {
@@ -316,22 +319,28 @@ class BrowserPreflightTests(unittest.TestCase):
 
 	@patch("bosshunter.web.preflight.run_browser_diagnostics")
 	def test_non_chromium_browser_is_still_rejected(self, diagnostics):
-		diagnostics.return_value = {
-			"node": {"available": True, "version": "v22"},
-			"runtime": True,
-			"chrome": True,
-			"browser_name": "Firefox",
-			"browser_product": "Firefox/130.0",
-			"boss_tab": None,
-			"errors": [],
-			"runtime_url": "http://127.0.0.1:3456",
-		}
+		for browser_name, browser_product in (
+			("Firefox", "Firefox/130.0"),
+			("Safari", "Safari/18.0"),
+			("WebKit", "WebKit/619.1"),
+		):
+			with self.subTest(browser_name=browser_name, browser_product=browser_product):
+				diagnostics.return_value = {
+					"node": {"available": True, "version": "v22"},
+					"runtime": True,
+					"chrome": True,
+					"browser_name": browser_name,
+					"browser_product": browser_product,
+					"boss_tab": None,
+					"errors": [],
+					"runtime_url": "http://127.0.0.1:3456",
+				}
 
-		checks = check_browser_connection({})
+				checks = check_browser_connection({})
 
-		product_check = next(check for check in checks if check["id"] == "chrome_product")
-		self.assertEqual(product_check["status"], "error")
-		self.assertIn("Chromium", product_check["message"])
+				product_check = next(check for check in checks if check["id"] == "chrome_product")
+				self.assertEqual(product_check["status"], "error")
+				self.assertIn("Chromium", product_check["message"])
 
 	@patch("bosshunter.web.preflight.run_browser_diagnostics")
 	def test_boss_page_dom_login_required_is_detected_even_on_homepage_url(self, diagnostics):

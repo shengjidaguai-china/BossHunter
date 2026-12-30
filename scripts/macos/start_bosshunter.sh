@@ -1,18 +1,19 @@
 #!/bin/bash
 # BossHunter macOS one-click launcher.
 # Mirrors scripts/windows/start_bosshunter.ps1:
-#   ownership preflight -> dedicated Chromium debug profile -> Browser Runtime connect check -> local workbench -> instance record.
+#   ownership preflight + system-default Chromium discovery -> dedicated debug profile -> Browser Runtime -> local workbench -> instance record.
 #
-# Usage: ./start_bosshunter.sh [--skip-chrome] [--python-path /path/to/python] [--browser /path/or/app]
+# Usage: ./start_bosshunter.sh [--skip-chrome] [--python-path /path/to/python] [--browser /path/or/app] [--port 8686] [--proxy-port 3456] [--profile-dir DIR]
 
 set -u
 
 SKIP_CHROME=0
 CUSTOM_PYTHON=""
-CUSTOM_BROWSER=""
+CUSTOM_BROWSER="${BOSS_HUNTER_CHROME:-}"
 WEB_PORT="${BOSSHUNTER_WEB_PORT:-8686}"
 PROXY_PORT="${BOSSHUNTER_BROWSER_PROXY_PORT:-${CDP_PROXY_PORT:-3456}}"
 DEBUG_PORT="${BOSSHUNTER_DEBUG_PORT:-9222}"
+CHROME_PROFILE="${BOSSHUNTER_CHROME_PROFILE:-$HOME/.bosshunter-chrome}"
 STATE_FILE="${BOSSHUNTER_STATE_FILE:-}"
 
 while [ "$#" -gt 0 ]; do
@@ -44,6 +45,22 @@ while [ "$#" -gt 0 ]; do
 			WEB_PORT="$2"
 			shift
 			;;
+		--proxy-port)
+			if [ "$#" -lt 2 ]; then
+				echo "[BossHunter] --proxy-port requires a value." >&2
+				exit 1
+			fi
+			PROXY_PORT="$2"
+			shift
+			;;
+		--profile-dir)
+			if [ "$#" -lt 2 ]; then
+				echo "[BossHunter] --profile-dir requires a value." >&2
+				exit 1
+			fi
+			CHROME_PROFILE="$2"
+			shift
+			;;
 		--state-file)
 			if [ "$#" -lt 2 ]; then
 				echo "[BossHunter] --state-file requires a value." >&2
@@ -64,16 +81,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 LAUNCHER_CTRL="$REPO_ROOT/src/bosshunter/macos_launcher.py"
 
-# Resolve controller Python (standard library only; independent of --python-path
-# test shims that only record argv).
-CTRL_PYTHON=""
-if [ -x "$REPO_ROOT/.venv/bin/python" ]; then
-	CTRL_PYTHON="$REPO_ROOT/.venv/bin/python"
-elif command -v python3 >/dev/null 2>&1; then
-	CTRL_PYTHON="$(command -v python3)"
-elif [ -n "$CUSTOM_PYTHON" ] && [ -x "$CUSTOM_PYTHON" ]; then
-	CTRL_PYTHON="$CUSTOM_PYTHON"
-fi
+# shellcheck source=_common.sh
+source "$SCRIPT_DIR/_common.sh"
+# Controller uses standard library only and stays independent of test --python-path shims.
+bosshunter_resolve_ctrl_python "$REPO_ROOT" "$CUSTOM_PYTHON" 0
 if [ -z "$CTRL_PYTHON" ] || [ ! -f "$LAUNCHER_CTRL" ]; then
 	echo "[BossHunter] Could not find Python controller ($LAUNCHER_CTRL)." >&2
 	exit 1
@@ -110,78 +121,41 @@ else
 	exit 1
 fi
 
-# Locate browser app/binary.
-CHROME_APP="Microsoft Edge"
-# --skip-chrome never launches Chrome, so it must not require Chrome to be installed.
-if [ "$SKIP_CHROME" -eq 0 ]; then
-	if [ -n "$CUSTOM_BROWSER" ]; then
-		CHROME_APP="$CUSTOM_BROWSER"
-		if [ ! -e "$CHROME_APP" ] && [ ! -d "/Applications/$CHROME_APP.app" ] && [ ! -d "$HOME/Applications/$CHROME_APP.app" ]; then
-			echo "[BossHunter] Configured browser does not exist: $CHROME_APP" >&2
-			exit 1
-		fi
-	elif [ -n "${BOSS_HUNTER_CHROME:-}" ]; then
-		CHROME_APP="$BOSS_HUNTER_CHROME"
-		if [ ! -e "$CHROME_APP" ] && [ ! -d "/Applications/$CHROME_APP.app" ] && [ ! -d "$HOME/Applications/$CHROME_APP.app" ]; then
-			echo "[BossHunter] BOSS_HUNTER_CHROME does not exist: $CHROME_APP" >&2
-			exit 1
-		fi
-	elif [ -d "/Applications/Microsoft Edge.app" ] || [ -d "$HOME/Applications/Microsoft Edge.app" ]; then
-		CHROME_APP="Microsoft Edge"
-	elif [ -d "/Applications/Google Chrome.app" ] || [ -d "$HOME/Applications/Google Chrome.app" ]; then
-		CHROME_APP="Google Chrome"
-	elif [ -d "/Applications/ego lite.app" ] || [ -d "$HOME/Applications/ego lite.app" ]; then
-		CHROME_APP="ego lite"
-	else
-		echo "[BossHunter] Could not find Microsoft Edge, Google Chrome, or ego lite. Install a supported Chromium browser or set BOSS_HUNTER_CHROME / --browser." >&2
-		exit 1
-	fi
-fi
-
-# Verify port/instance ownership before launching or reusing any service.
-PREFLIGHT_ARGS=("${CTRL_COMMON_ARGS[@]}" --json)
+# Single-call ownership preflight + system-default Chromium browser discovery.
+PREFLIGHT_ARGS=("${CTRL_COMMON_ARGS[@]}" --shell)
 if [ "$SKIP_CHROME" -eq 1 ]; then
 	PREFLIGHT_ARGS+=(--skip-browser)
+elif [ -n "$CUSTOM_BROWSER" ]; then
+	PREFLIGHT_ARGS+=(--browser "$CUSTOM_BROWSER")
 fi
-PREFLIGHT_JSON=$("$CTRL_PYTHON" "$LAUNCHER_CTRL" preflight-start "${PREFLIGHT_ARGS[@]}")
+
+CHROME_APP=""
+BROWSER_BIN=""
+BROWSER_LABEL=""
+BROWSER_REASON=""
+INSTANCE_ID=""
+LAUNCH_ID=""
+REUSE_WEB="0"
+REUSE_BROWSER="0"
+
+PREFLIGHT_ENV=$("$CTRL_PYTHON" "$LAUNCHER_CTRL" preflight-start "${PREFLIGHT_ARGS[@]}")
 PREFLIGHT_RC=$?
 if [ "$PREFLIGHT_RC" -ne 0 ]; then
-	"$CTRL_PYTHON" -c '
-import json, sys
-try:
-    data = json.loads(sys.argv[1])
-    for err in data.get("errors") or []:
-        print(f"[BossHunter] {err}", file=sys.stderr)
-except Exception:
-    print(f"[BossHunter] {sys.argv[1]}", file=sys.stderr)
-' "$PREFLIGHT_JSON"
 	exit "$PREFLIGHT_RC"
 fi
+eval "$PREFLIGHT_ENV"
 
-INSTANCE_INFO=$("$CTRL_PYTHON" -c '
-import json, sys
-data = json.loads(sys.argv[1])
-reusable = data.get("reusable") or {}
-print(data["instance_id"])
-print(data["launch_id"])
-print("1" if "workbench" in reusable else "0")
-print("1" if "browser" in reusable else "0")
-' "$PREFLIGHT_JSON")
-
-INSTANCE_ID=$(printf '%s\n' "$INSTANCE_INFO" | sed -n '1p')
-LAUNCH_ID=$(printf '%s\n' "$INSTANCE_INFO" | sed -n '2p')
-REUSE_WEB=$(printf '%s\n' "$INSTANCE_INFO" | sed -n '3p')
-REUSE_BROWSER=$(printf '%s\n' "$INSTANCE_INFO" | sed -n '4p')
+if [ "$SKIP_CHROME" -eq 0 ] && [ -n "$BROWSER_REASON" ]; then
+	echo "[BossHunter] $BROWSER_REASON"
+fi
 
 export BOSSHUNTER_INSTANCE_ID="$INSTANCE_ID"
 export BOSSHUNTER_LAUNCH_ID="$LAUNCH_ID"
 export BOSSHUNTER_BROWSER_PROXY_PORT="$PROXY_PORT"
 export BOSSHUNTER_CHROME_PORTS="$DEBUG_PORT,9229,9333"
-
-BROWSER_BIN=""
-if [ "$SKIP_CHROME" -eq 0 ]; then
-	BROWSER_BIN=$("$CTRL_PYTHON" "$LAUNCHER_CTRL" resolve-browser "$CHROME_APP" 2>/dev/null || true)
-fi
+export BOSSHUNTER_CHROME_PROFILE="$CHROME_PROFILE"
+export BOSSHUNTER_BROWSER_LABEL="$BROWSER_LABEL"
+export BOSSHUNTER_CHROME_PROFILE="$CHROME_PROFILE"
 
 LAST_LAUNCHED_BROWSER_PID=""
 launch_chrome() {
@@ -198,9 +172,8 @@ launch_chrome() {
 	fi
 }
 
-# Chrome 136+ ignores --remote-debugging-port on the DEFAULT profile, so a
+# Chrome/Edge 136+ ignores --remote-debugging-port on the DEFAULT profile, so a
 # dedicated --user-data-dir is mandatory. Reuse it for the workbench tab too.
-CHROME_PROFILE="$HOME/.bosshunter-chrome"
 if [ "$DEBUG_PORT" = "9222" ]; then
 	DEBUG_URL="http://127.0.0.1:9222/json/version"
 else
@@ -217,7 +190,7 @@ if [ "$SKIP_CHROME" -eq 0 ]; then
 	if [ "$REUSE_BROWSER" = "1" ]; then
 		echo "[BossHunter] Reusing verified BossHunter browser instance on port $DEBUG_PORT..."
 	else
-		echo "[BossHunter] Starting the BossHunter Chrome profile..."
+		echo "[BossHunter] Starting dedicated Chromium profile (${BROWSER_LABEL:-$CHROME_APP})..."
 		if [ "$DEBUG_PORT" = "9222" ]; then
 			launch_chrome \
 				--remote-debugging-port=9222 \
@@ -244,8 +217,8 @@ if [ "$SKIP_CHROME" -eq 0 ]; then
 			fi
 		done
 		if [ "$CHROME_READY" -eq 0 ]; then
-			echo "[BossHunter] Warning: Chrome remote debugging did not become ready within 10 seconds." >&2
-			echo "[BossHunter] If Chrome was already running with your normal profile, quit it fully and re-run this script." >&2
+			echo "[BossHunter] Warning: Chromium remote debugging did not become ready within 10 seconds." >&2
+			echo "[BossHunter] If the browser was already running with a conflicting lock, try another Chromium browser via --browser." >&2
 		fi
 	fi
 fi
@@ -310,17 +283,8 @@ fi
 if [ "$SKIP_CHROME" -eq 0 ]; then
 	# Ensure BOSS 直聘 is opened if closed or not logged in, and focus workbench inside the dedicated browser.
 	if [ "$WEB_READY" -eq 1 ]; then
-		curl -sS --noproxy '127.0.0.1,localhost' --max-time 5 -X POST \
-			-H 'Content-Type: application/json' \
-			-d '{"platform":"workbench","only_if_unlogged":false}' \
-			"${WORKBENCH_URL}api/browser/open-platform" >/dev/null 2>&1 || true
-		curl -sS --noproxy '127.0.0.1,localhost' --max-time 20 -X POST \
-			-H 'Content-Type: application/json' \
-			-d '{"platform":"boss","only_if_unlogged":true}' \
-			"${WORKBENCH_URL}api/browser/open-platform" >/dev/null 2>&1 || true
-		open -a "$CHROME_APP" >/dev/null 2>&1 || true
+		"$CTRL_PYTHON" "$LAUNCHER_CTRL" open-ui --web-port "$WEB_PORT" --browser "$CHROME_APP" >/dev/null 2>&1 || true
 	else
-		# Fallback when workbench was not yet ready: open via the same debug profile.
 		launch_chrome \
 			--remote-debugging-port="$DEBUG_PORT" \
 			--user-data-dir="$CHROME_PROFILE" \
@@ -328,4 +292,4 @@ if [ "$SKIP_CHROME" -eq 0 ]; then
 	fi
 fi
 
-echo "[BossHunter] BossHunter is ready. Log in manually in the dedicated Chrome window if needed."
+echo "[BossHunter] BossHunter is ready. Log in manually in the dedicated Chromium window if needed."

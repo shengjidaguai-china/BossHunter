@@ -231,6 +231,30 @@ class BrowserDiagnosticsTests(unittest.TestCase):
         client.new_tab.assert_not_called()
         client.activate_tab.assert_not_called()
 
+    @patch("bosshunter.browser.diagnostics.RuntimeClient")
+    @patch("bosshunter.browser.diagnostics.runtime_targets")
+    @patch("bosshunter.browser.diagnostics.ensure_runtime")
+    def test_ensure_platform_tab_workbench_respects_custom_port(
+        self, ensure_runtime, runtime_targets, runtime_client_cls
+    ):
+        from bosshunter.browser.diagnostics import ensure_platform_tab
+
+        ensure_runtime.return_value = True
+        client = runtime_client_cls.return_value
+        runtime_targets.return_value = [{"targetId": "wb-8787", "url": "http://127.0.0.1:8787/"}]
+
+        res = ensure_platform_tab("workbench", {}, workbench_url="http://127.0.0.1:8787/")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["action"], "activated")
+        client.activate_tab.assert_called_once_with("wb-8787")
+
+        client.reset_mock()
+        runtime_targets.return_value = []
+        client.new_tab.return_value = "wb-new"
+        res_new = ensure_platform_tab("workbench", {}, workbench_url="http://127.0.0.1:8787/")
+        self.assertTrue(res_new["ok"])
+        client.new_tab.assert_called_once_with("http://127.0.0.1:8787/", background=False)
+
 
 if __name__ == "__main__":
     unittest.main()

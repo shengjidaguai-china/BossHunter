@@ -131,6 +131,16 @@ class PiiRedactorTests(unittest.TestCase):
         restored = pii_redactor.restore_resume_pii(rev_redacted, mapping)
         self.assertEqual(restored, sample)
 
+        # URL followed by Chinese punctuation must not swallow following phone number.
+        mixed = "主页：https://example.com/me，手机13812345678"
+        redacted_mixed, mixed_map = pii_redactor.redact_resume_pii(mixed, reversible=True)
+        self.assertIn("https://example.com/me", redacted_mixed)
+        self.assertNotIn("13812345678", redacted_mixed)
+        # Even if LLM formats the placeholder phone with dashes, restore still succeeds.
+        phone_token = next(tok for tok, orig in mixed_map.items() if orig == "13812345678")
+        dashed = redacted_mixed.replace(phone_token, f"{phone_token[:3]}-{phone_token[3:7]}-{phone_token[7:]}")
+        self.assertEqual(pii_redactor.restore_resume_pii(dashed, mixed_map), mixed)
+
     @patch("bosshunter.ai.resume.new_tab", return_value=None)
     @patch("bosshunter.ai.resume._render_pdf", return_value=False)
     @patch("bosshunter.ai.resume._call_claude")
@@ -337,6 +347,8 @@ class CdpProxySecurityGuardTests(unittest.TestCase):
             ({"Sec-Fetch-Site": "same-origin"}, "/targets"),
             ({"Host": f"evil.example:{self.port}"}, "/health"),
             ({"Host": f"evil.example:{self.port}"}, "/targets"),
+            ({"Host": "127.0.0.1"}, "/health"),
+            ({"Host": "localhost"}, "/targets"),
         ):
             with self.subTest(headers=headers, path=path):
                 status, body = self._raw_get(path, headers)

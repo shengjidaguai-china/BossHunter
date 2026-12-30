@@ -56,14 +56,9 @@ while [ "$#" -gt 0 ]; do
 	shift
 done
 
-CTRL_PYTHON=""
-if [ -n "$CUSTOM_PYTHON" ] && [ -x "$CUSTOM_PYTHON" ]; then
-	CTRL_PYTHON="$CUSTOM_PYTHON"
-elif [ -x "$REPO_ROOT/.venv/bin/python" ]; then
-	CTRL_PYTHON="$REPO_ROOT/.venv/bin/python"
-elif command -v python3 >/dev/null 2>&1; then
-	CTRL_PYTHON="$(command -v python3)"
-fi
+# shellcheck source=_common.sh
+source "$SCRIPT_DIR/_common.sh"
+bosshunter_resolve_ctrl_python "$REPO_ROOT" "$CUSTOM_PYTHON" 1
 
 if [ -z "$CTRL_PYTHON" ] || [ ! -f "$LAUNCHER_CTRL" ]; then
 	echo "[BossHunter] 无法找到 Python 实例核验控制器，无法确认进程归属，已拒绝停止。" >&2

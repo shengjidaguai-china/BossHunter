@@ -6,6 +6,8 @@ import json
 import time
 from typing import Any
 
+from urllib.parse import urlsplit
+
 import httpx
 from rich.console import Console
 from rich.markup import escape
@@ -13,6 +15,87 @@ from rich.markup import escape
 from bosshunter.browser import evaluate
 from bosshunter.browser.client import RuntimeClient
 from bosshunter.browser.runtime import check_node_available, ensure_runtime, get_runtime_url, runtime_health, runtime_targets
+
+_PRODUCT_NAME_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("Edg/", "Microsoft Edge"),
+    ("OPR/", "Opera"),
+    ("Opera/", "Opera"),
+    ("Vivaldi/", "Vivaldi"),
+    ("Brave/", "Brave Browser"),
+    ("Chromium/", "Chromium"),
+    ("HeadlessChrome/", "Chromium"),
+    ("Chrome/", "Google Chrome"),
+)
+
+_NON_CHROMIUM_MARKERS = (
+    "firefox",
+    "safari",
+    "webkit",
+    "gecko",
+    "tor browser",
+    "orion",
+    "zen",
+)
+
+_SUPPORTED_CHROMIUM_NAMES = {
+    "Google Chrome",
+    "Google Chrome Canary",
+    "Google Chrome Beta",
+    "Google Chrome Dev",
+    "Microsoft Edge",
+    "Microsoft Edge Beta",
+    "Microsoft Edge Dev",
+    "Chromium",
+    "Chromium 浏览器",
+    "ego lite",
+    "ego",
+    "Brave",
+    "Brave Browser",
+    "Arc",
+    "Vivaldi",
+    "Opera",
+    "Opera GX",
+    "Dia",
+    "Comet",
+    "Thorium",
+    "Helium",
+}
+
+
+def identify_browser_from_product(
+    product: str | None,
+    fallback_name: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Map a CDP Browser product string to a canonical ``(product, display_name)``."""
+    raw_product = str(product or "").strip() or None
+    raw_name = str(fallback_name or "").strip() or None
+    mapped_name = None
+    if raw_product:
+        for prefix, label in _PRODUCT_NAME_PREFIXES:
+            if raw_product.startswith(prefix):
+                mapped_name = label
+                break
+    if mapped_name and mapped_name != "Google Chrome":
+        return raw_product, mapped_name
+    if raw_name:
+        return raw_product, raw_name
+    return raw_product, mapped_name
+
+
+def is_supported_chromium_browser(browser_name: str, product: str) -> bool:
+    """Return True for any Chromium-based browser exposing standard CDP."""
+    name = str(browser_name or "").strip()
+    prod = str(product or "").strip()
+    if not name and not prod:
+        return True
+    combined_lower = f"{name} {prod}".lower()
+    if any(marker in combined_lower for marker in _NON_CHROMIUM_MARKERS):
+        return False
+    if name in _SUPPORTED_CHROMIUM_NAMES:
+        return True
+    if any(prod.startswith(prefix) for prefix, _ in _PRODUCT_NAME_PREFIXES):
+        return True
+    return False
 
 
 ZHILIAN_PAGE_STATE_SCRIPT = """
@@ -189,6 +272,7 @@ def ensure_platform_tab(
     config: dict[str, Any] | None = None,
     *,
     only_if_unlogged: bool = False,
+    workbench_url: str | None = None,
 ) -> dict[str, Any]:
     """Open or activate a platform tab in the connected Chromium debug browser.
 
@@ -198,9 +282,17 @@ def ensure_platform_tab(
     - If no BOSS tab exists (e.g. closed by user), opens BOSS in the foreground and
       redirects to login if the browser session is not yet logged in.
     """
-    spec = PLATFORM_TAB_URLS.get(platform)
-    if not spec:
+    base_spec = PLATFORM_TAB_URLS.get(platform)
+    if not base_spec:
         raise ValueError(f"不支持的平台：{platform}")
+    spec = dict(base_spec)
+    if platform == "workbench" and workbench_url:
+        parsed_wb = urlsplit(workbench_url.strip())
+        if parsed_wb.netloc:
+            normalized_wb = f"{parsed_wb.scheme or 'http'}://{parsed_wb.netloc}/"
+            spec["host"] = parsed_wb.netloc
+            spec["home_url"] = normalized_wb
+            spec["login_url"] = normalized_wb
 
     try:
         ensure_runtime(config)
@@ -328,7 +420,7 @@ def _browser_identity(health: dict[str, Any] | None) -> tuple[str | None, str | 
     product = health.get("browserProduct")
     name = health.get("browserName")
     if product or name:
-        return product, name
+        return identify_browser_from_product(product, name)
 
     port = health.get("chromePort")
     if not port:
@@ -340,11 +432,7 @@ def _browser_identity(health: dict[str, Any] | None) -> tuple[str | None, str | 
     except (httpx.HTTPError, TypeError, ValueError):
         return None, None
 
-    if isinstance(product, str) and product.startswith("Edg/"):
-        return product, "Microsoft Edge"
-    if isinstance(product, str) and product.startswith("Chrome/"):
-        return product, "Google Chrome"
-    return product if isinstance(product, str) else None, None
+    return identify_browser_from_product(product if isinstance(product, str) else None)
 
 
 def print_browser_diagnostics(config: dict[str, Any] | None = None, console: Console | None = None) -> bool:
@@ -371,16 +459,16 @@ def print_browser_diagnostics(config: dict[str, Any] | None = None, console: Con
             out.print("  浏览器运行组件进程启动失败，请检查 Node.js 可执行文件及运行权限后重试。")
 
     if result["chrome"]:
-        browser_label = escape(str(result.get("browser_name") or "Chrome"))
+        browser_label = escape(str(result.get("browser_name") or "Chromium 浏览器"))
         out.print(f"[green]✓[/green] 已连接浏览器: {browser_label}")
     elif any("non-BossHunter" in error for error in result["errors"]):
-        out.print("[yellow]![/yellow] 暂未检测 Chrome：Browser Runtime 端口被占用，无法启动内置 Runtime。")
+        out.print("[yellow]![/yellow] 暂未检测 Chrome/Chromium：Browser Runtime 端口被占用，无法启动内置 Runtime。")
     elif not result["runtime"]:
-        out.print("[yellow]![/yellow] 暂未检测 Chrome：请先解决 Browser Runtime 连接问题。")
+        out.print("[yellow]![/yellow] 暂未检测 Chrome/Chromium：请先解决 Browser Runtime 连接问题。")
     else:
-        out.print("[red]✗[/red] Browser Runtime 已启动，但未能连接 Chrome 远程调试。")
-        out.print("  请打开 Chrome，访问 chrome://inspect/#remote-debugging，勾选 Allow remote debugging。")
-        out.print("  或使用: chrome.exe --remote-debugging-port=9222")
+        out.print("[red]✗[/red] Browser Runtime 已启动，但未能连接 Chrome/Chromium 远程调试。")
+        out.print("  请打开任意 Chromium 内核浏览器（Chrome / Microsoft Edge / Brave 等），访问 chrome://inspect/#remote-debugging（Edge 为 edge://inspect）勾选远程调试。")
+        out.print("  或通过启动器以 --remote-debugging-port=9222 启动独立调试窗口。")
 
     if result["boss_tab"]:
         title = escape(str(result["boss_tab"].get("title", "")))

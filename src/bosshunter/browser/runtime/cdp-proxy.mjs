@@ -6,19 +6,26 @@ import http from 'node:http';
 import { URL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
+import {
+  activePortFiles,
+  browserNameFromProduct,
+  checkPort,
+  parseCommonPorts,
+  parseProxyPort,
+  resolveBrowserName,
+  resolveCanonicalTargetPath,
+} from './runtime-common.mjs';
 
-const PORT = parseInt(process.env.BOSSHUNTER_BROWSER_PROXY_PORT || process.env.CDP_PROXY_PORT || '3456', 10);
+const PORT = parseProxyPort();
 const ENABLE_PORT_GUARD = !['0', 'false', 'no'].includes(String(process.env.BOSSHUNTER_ENABLE_PORT_GUARD || 'true').toLowerCase());
-const COMMON_PORTS = String(process.env.BOSSHUNTER_CHROME_PORTS || '9222,9229,9333')
-  .split(',')
-  .map((value) => parseInt(value.trim(), 10))
-  .filter((value) => value > 0 && value < 65536);
+const COMMON_PORTS = parseCommonPorts();
 const RUNTIME_NAME = 'bosshunter';
 const INSTANCE_ID = process.env.BOSSHUNTER_INSTANCE_ID || null;
 const LAUNCH_ID = process.env.BOSSHUNTER_LAUNCH_ID || null;
+const LAUNCHED_BROWSER_LABEL = process.env.BOSSHUNTER_BROWSER_LABEL || null;
+const MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024;
 
 let ws = null;
 let cmdId = 0;
@@ -44,46 +51,6 @@ if (typeof globalThis.WebSocket !== 'undefined') {
   }
 }
 
-function activePortFiles() {
-  const home = os.homedir();
-  const localAppData = process.env.LOCALAPPDATA || '';
-  if (os.platform() === 'darwin') {
-    return [
-      path.join(home, 'Library/Application Support/Google/Chrome/DevToolsActivePort'),
-      path.join(home, 'Library/Application Support/Google/Chrome Canary/DevToolsActivePort'),
-      path.join(home, 'Library/Application Support/Chromium/DevToolsActivePort'),
-      path.join(home, 'Library/Application Support/Microsoft Edge/DevToolsActivePort'),
-      path.join(home, 'Library/Application Support/Citro Labs/ego lite/DevToolsActivePort'),
-      path.join(home, '.bosshunter-chrome/DevToolsActivePort'),
-    ];
-  }
-  if (os.platform() === 'linux') {
-    return [
-      path.join(home, '.config/google-chrome/DevToolsActivePort'),
-      path.join(home, '.config/chromium/DevToolsActivePort'),
-      path.join(home, '.config/microsoft-edge/DevToolsActivePort'),
-      path.join(home, '.bosshunter-chrome/DevToolsActivePort'),
-    ];
-  }
-  if (os.platform() === 'win32') {
-    return [
-      path.join(localAppData, 'Google/Chrome/User Data/DevToolsActivePort'),
-      path.join(localAppData, 'Chromium/User Data/DevToolsActivePort'),
-      path.join(localAppData, 'Microsoft/Edge/User Data/DevToolsActivePort'),
-    ];
-  }
-  return [];
-}
-
-function checkPort(port, host = '127.0.0.1', timeoutMs = 2000) {
-  return new Promise((resolve) => {
-    const socket = net.createConnection(port, host);
-    const timer = setTimeout(() => { socket.destroy(); resolve(false); }, timeoutMs);
-    socket.once('connect', () => { clearTimeout(timer); socket.destroy(); resolve(true); });
-    socket.once('error', () => { clearTimeout(timer); resolve(false); });
-  });
-}
-
 async function getChromeVersion(port) {
   try {
     const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) });
@@ -94,13 +61,6 @@ async function getChromeVersion(port) {
   } catch {
     return null;
   }
-}
-
-function browserNameFromProduct(product) {
-  if (!product) return null;
-  if (product.startsWith('Edg/')) return 'Microsoft Edge';
-  if (product.startsWith('Chrome/')) return 'Google Chrome';
-  return product;
 }
 
 function normalizeDevtoolsWsPath(wsPath) {
@@ -171,16 +131,7 @@ async function discoverChromePort() {
         if (!wsUrl) {
           continue;
         }
-        const browserName = browserNameFromProduct(version?.Browser)
-          || ((filePath.includes('Microsoft Edge') || filePath.includes('microsoft-edge') || filePath.includes('Microsoft/Edge') || filePath.includes('Microsoft\\Edge'))
-            ? 'Microsoft Edge'
-            : filePath.includes('ego lite')
-              ? 'ego lite'
-              : filePath.includes('Chromium')
-                ? 'Chromium'
-                : filePath.includes('Chrome Canary')
-                  ? 'Google Chrome Canary'
-                  : 'Google Chrome');
+        const browserName = resolveBrowserName(version?.Browser, filePath, LAUNCHED_BROWSER_LABEL);
         console.log(`[BossHunter Browser Runtime] DevToolsActivePort: ${port}${wsPath ? ' with wsPath' : ''}`);
         return { port, wsPath, wsUrl, product: version?.Browser || null, browserName };
       }
@@ -192,7 +143,7 @@ async function discoverChromePort() {
       const version = await getChromeVersion(port);
       if (version?.webSocketDebuggerUrl) {
         const product = version.Browser || null;
-        const browserName = browserNameFromProduct(product) || '未知浏览器';
+        const browserName = resolveBrowserName(product, null, LAUNCHED_BROWSER_LABEL);
         console.log(`[BossHunter Browser Runtime] Found Chrome debug port: ${port}`);
         return { port, wsUrl: version.webSocketDebuggerUrl, product, browserName };
       }
@@ -408,9 +359,19 @@ async function waitForLoad(sessionId, timeoutMs = 15000) {
   });
 }
 
-async function readBody(req) {
+async function readBody(req, maxBytes = MAX_REQUEST_BODY_BYTES) {
   let body = '';
-  for await (const chunk of req) body += chunk;
+  let received = 0;
+  for await (const chunk of req) {
+    const size = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
+    received += size;
+    if (received > maxBytes) {
+      const err = new Error('Request body exceeds maximum allowed size');
+      err.statusCode = 413;
+      throw err;
+    }
+    body += chunk;
+  }
   return body;
 }
 
@@ -425,9 +386,7 @@ const ALLOWED_HOSTS = new Set([
   `127.0.0.1:${PORT}`,
   `localhost:${PORT}`,
   `[::1]:${PORT}`,
-  '127.0.0.1',
-  'localhost',
-  '[::1]',
+  ...(PORT === 80 ? ['127.0.0.1', 'localhost', '[::1]'] : []),
 ]);
 const SENSITIVE_DIR_SEGMENTS = new Set(['.ssh', '.gnupg', '.aws', '.config', '.kube']);
 const FORBIDDEN_SYSTEM_PREFIXES = ['/etc/', '/private/etc/', '/System/', '/Library/', '/Applications/', '/usr/', '/bin/', '/sbin/', '/private/var/root/'];
@@ -457,11 +416,7 @@ function writeArtifactSafely(filePath, buffer, allowedExts) {
     err.statusCode = 400;
     throw err;
   }
-  let realParent = path.dirname(resolved);
-  try {
-    realParent = fs.realpathSync(realParent);
-  } catch {}
-  const canonicalTarget = path.join(realParent, path.basename(resolved));
+  const canonicalTarget = resolveCanonicalTargetPath(resolved);
   const normalizedForCheck = canonicalTarget.replace(/\\/g, '/');
   if (FORBIDDEN_SYSTEM_PREFIXES.some((prefix) => normalizedForCheck.startsWith(prefix))) {
     const err = new Error('Refusing to write artifact to a system directory');

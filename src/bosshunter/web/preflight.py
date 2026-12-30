@@ -21,39 +21,15 @@ from bosshunter.ai.credentials import (
 	get_ai_provider,
 	get_ai_service,
 )
-from bosshunter.browser.diagnostics import run_browser_diagnostics
+from bosshunter.browser.diagnostics import is_supported_chromium_browser, run_browser_diagnostics
 from bosshunter.collection.orchestrator import normalize_collection_options
 
 VALID_MODES = {"full", "collect", "rescore", "monitor"}
 
-_SUPPORTED_CHROMIUM_NAMES = {
-	"Google Chrome",
-	"Google Chrome Canary",
-	"Microsoft Edge",
-	"Chromium",
-	"ego lite",
-	"Brave",
-	"Arc",
-	"Vivaldi",
-}
-_SUPPORTED_CHROMIUM_PRODUCT_PREFIXES = (
-	"Chrome/",
-	"Edg/",
-	"Chromium/",
-	"HeadlessChrome/",
-	"Brave/",
-)
-
 
 def _is_supported_chromium_browser(browser_name: str, product: str) -> bool:
-	"""Return True for any Chromium-based browser exposing standard CDP."""
-	if not browser_name and not product:
-		return True
-	if browser_name in _SUPPORTED_CHROMIUM_NAMES:
-		return True
-	if any(product.startswith(prefix) for prefix in _SUPPORTED_CHROMIUM_PRODUCT_PREFIXES):
-		return True
-	return False
+	"""Delegate to single-source-of-truth Chromium check in browser.diagnostics."""
+	return is_supported_chromium_browser(browser_name, product)
 
 
 def collect_preflight_checks(mode: str, config: dict, options: dict | None = None) -> list[dict[str, str]]:

@@ -3,63 +3,26 @@
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  activePortFiles,
+  checkPort,
+  parseCommonPorts,
+  parseProxyPort,
+} from './runtime-common.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PROXY_SCRIPT = path.join(ROOT, 'cdp-proxy.mjs');
-const PROXY_PORT = Number(process.env.BOSSHUNTER_BROWSER_PROXY_PORT || process.env.CDP_PROXY_PORT || 3456);
-const COMMON_PORTS = String(process.env.BOSSHUNTER_CHROME_PORTS || '9222,9229,9333')
-  .split(',')
-  .map((value) => parseInt(value.trim(), 10))
-  .filter((value) => value > 0 && value < 65536);
+const PROXY_PORT = parseProxyPort();
+const COMMON_PORTS = parseCommonPorts();
 
 function checkNode() {
   const major = Number(process.versions.node.split('.')[0]);
   const version = `v${process.versions.node}`;
   if (major >= 22) console.log(`node: ok (${version})`);
   else console.log(`node: warn (${version}, Node.js 22+ recommended)`);
-}
-
-function checkPort(port, host = '127.0.0.1', timeoutMs = 2000) {
-  return new Promise((resolve) => {
-    const socket = net.createConnection(port, host);
-    const timer = setTimeout(() => { socket.destroy(); resolve(false); }, timeoutMs);
-    socket.once('connect', () => { clearTimeout(timer); socket.destroy(); resolve(true); });
-    socket.once('error', () => { clearTimeout(timer); resolve(false); });
-  });
-}
-
-function activePortFiles() {
-  const home = os.homedir();
-  const localAppData = process.env.LOCALAPPDATA || '';
-  if (os.platform() === 'darwin') {
-    return [
-      path.join(home, 'Library/Application Support/Google/Chrome/DevToolsActivePort'),
-      path.join(home, 'Library/Application Support/Chromium/DevToolsActivePort'),
-      path.join(home, 'Library/Application Support/Microsoft Edge/DevToolsActivePort'),
-      path.join(home, 'Library/Application Support/Citro Labs/ego lite/DevToolsActivePort'),
-      path.join(home, '.bosshunter-chrome/DevToolsActivePort'),
-    ];
-  }
-  if (os.platform() === 'linux') {
-    return [
-      path.join(home, '.config/google-chrome/DevToolsActivePort'),
-      path.join(home, '.config/chromium/DevToolsActivePort'),
-      path.join(home, '.config/microsoft-edge/DevToolsActivePort'),
-      path.join(home, '.bosshunter-chrome/DevToolsActivePort'),
-    ];
-  }
-  if (os.platform() === 'win32') {
-    return [
-      path.join(localAppData, 'Google/Chrome/User Data/DevToolsActivePort'),
-      path.join(localAppData, 'Chromium/User Data/DevToolsActivePort'),
-      path.join(localAppData, 'Microsoft/Edge/User Data/DevToolsActivePort'),
-    ];
-  }
-  return [];
 }
 
 async function detectChromePort() {

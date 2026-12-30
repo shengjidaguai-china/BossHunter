@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import signal
 import socket
 import subprocess
@@ -513,6 +514,167 @@ class MacOSInstanceOwnershipSimulationTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_idle_stop_without_state_or_listeners_exits_cleanly(self):
+        code, messages = macos_launcher.stop_instance(
+            self.repo, state_path=self.state_path, system=self.system
+        )
+        self.assertEqual(code, 0, messages)
+        self.assertEqual(self.system.sent_signals, [])
+
+    def test_instance_status_requires_debug_listener_for_browser_running(self):
+        inst_id, state = _write_sample_state(self.repo, self.state_path, web_pid=6001, proxy_pid=6002)
+        state["processes"]["browser"] = {
+            "pid": 6003,
+            "launch_id": "launch-001",
+            "instance_id": inst_id,
+            "executable": "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "expected_executables": ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"],
+            "start_time": "Wed Dec 30 09:59:55 2026",
+            "cmd_markers": ["--remote-debugging-port=9222"],
+            "launch_arg": "--bosshunter-launch-id=launch-001",
+            "port": 9222,
+        }
+        macos_launcher.save_instance_state(self.state_path, state)
+        self.system.processes[6003] = macos_launcher.ProcessInfo(
+            pid=6003,
+            start_time="Wed Dec 30 09:59:55 2026",
+            args="/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge --remote-debugging-port=9222 --bosshunter-launch-id=launch-001",
+            executable="/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        )
+        # No listener on 9222 -> browser_running must be False!
+        st = macos_launcher.instance_status(self.repo, state_path=self.state_path, system=self.system)
+        self.assertFalse(st["browser_running"])
+        # Once 9222 is actively listened on -> browser_running becomes True.
+        self.system.listeners[9222] = [6003]
+        st2 = macos_launcher.instance_status(self.repo, state_path=self.state_path, system=self.system)
+        self.assertTrue(st2["browser_running"])
+
+    def test_preflight_start_checks_recorded_fallback_proxy_port(self):
+        inst_id, _ = _write_sample_state(
+            self.repo, self.state_path, web_pid=7001, proxy_pid=7002, proxy_port=3457
+        )
+        proxy_script = str(self.repo.resolve() / "src" / "bosshunter" / "browser" / "runtime" / "cdp-proxy.mjs")
+        self.system.processes[7002] = macos_launcher.ProcessInfo(
+            pid=7002,
+            start_time="Wed Dec 30 09:59:58 2026",
+            args=f"/usr/local/bin/node {proxy_script}",
+            executable="/usr/local/bin/node",
+        )
+        self.system.listeners[3457] = [7002]
+        self.system.proxy_health[3457] = (
+            "healthy",
+            {"status": "ok", "runtime": "bosshunter", "instance": inst_id, "launchId": "launch-001", "pid": 7002},
+        )
+        ok, payload, errors = macos_launcher.preflight_start(
+            self.repo, proxy_port=3456, skip_browser=True, state_path=self.state_path, system=self.system
+        )
+        self.assertTrue(ok, errors)
+        self.assertIn("cdp_proxy", payload["reusable"])
+        self.assertEqual(payload["reusable"]["cdp_proxy"]["port"], 3457)
+
+
+class DefaultChromiumSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.apps = Path(self._tmp.name) / "Applications"
+        self.apps.mkdir()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _make_app(
+        self,
+        name: str,
+        bundle_id: str,
+        exe_name: str,
+        *,
+        http_https: bool = True,
+        framework_name: str = "",
+        chromium_helpers: bool = False,
+    ) -> Path:
+        app = self.apps / f"{name}.app"
+        (app / "Contents" / "MacOS").mkdir(parents=True)
+        exe = app / "Contents" / "MacOS" / exe_name
+        exe.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(exe, 0o755)
+        plist_data: dict = {
+            "CFBundleIdentifier": bundle_id,
+            "CFBundleDisplayName": name,
+            "CFBundleExecutable": exe_name,
+        }
+        if http_https:
+            plist_data["CFBundleURLTypes"] = [{"CFBundleURLSchemes": ["http", "https"]}]
+        (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps(plist_data))
+        if framework_name:
+            fw = app / "Contents" / "Frameworks" / framework_name
+            fw.mkdir(parents=True)
+            if chromium_helpers:
+                helpers = fw / "Versions" / "Current" / "Helpers"
+                (helpers / "App Helper (Renderer).app").mkdir(parents=True)
+                (helpers / "App Helper (GPU).app").mkdir(parents=True)
+        return app
+
+    def test_prefers_system_default_when_chromium_based(self):
+        ego = self._make_app("ego lite", "com.citrolabs.ego.lite", "ego lite")
+        self._make_app("Microsoft Edge", "com.microsoft.edgemac", "Microsoft Edge")
+        chosen = macos_launcher.select_chromium_browser(
+            default_app_detector=lambda: ego,
+            app_dirs=[self.apps],
+        )
+        self.assertEqual(chosen.source, "system_default")
+        self.assertEqual(chosen.display_name, "ego lite")
+        self.assertEqual(chosen.app_path, str(ego))
+
+    def test_falls_back_when_system_default_is_non_chromium_or_arc(self):
+        safari = self._make_app("Safari", "com.apple.Safari", "Safari")
+        arc = self._make_app("Arc", "company.thebrowser.Browser", "Arc")
+        edge = self._make_app("Microsoft Edge", "com.microsoft.edgemac", "Microsoft Edge")
+        # Non-browser Electron app must never be mistaken for a browser
+        self._make_app(
+            "Visual Studio Code",
+            "com.microsoft.VSCode",
+            "Electron",
+            http_https=False,
+            framework_name="Electron Framework.framework",
+        )
+
+        for default_app in (safari, arc):
+            with self.subTest(default_app=default_app.name):
+                chosen = macos_launcher.select_chromium_browser(
+                    default_app_detector=lambda app=default_app: app,
+                    app_dirs=[self.apps],
+                )
+                self.assertEqual(chosen.source, "fallback")
+                self.assertEqual(chosen.app_path, str(edge))
+
+    def test_discovers_unlisted_chromium_browser_structurally(self):
+        custom = self._make_app(
+            "Dia",
+            "company.custom.dia",
+            "Dia",
+            http_https=True,
+            framework_name="DiaBrowser Framework.framework",
+            chromium_helpers=True,
+        )
+        chosen = macos_launcher.select_chromium_browser(
+            default_app_detector=lambda: custom,
+            app_dirs=[self.apps],
+        )
+        self.assertTrue(chosen.is_chromium)
+        self.assertEqual(chosen.source, "system_default")
+        self.assertEqual(chosen.display_name, "Dia")
+
+    def test_explicit_browser_overrides_system_default(self):
+        ego = self._make_app("ego lite", "com.citrolabs.ego.lite", "ego lite")
+        edge = self._make_app("Microsoft Edge", "com.microsoft.edgemac", "Microsoft Edge")
+        chosen = macos_launcher.select_chromium_browser(
+            explicit_spec=str(edge),
+            default_app_detector=lambda: ego,
+            app_dirs=[self.apps],
+        )
+        self.assertEqual(chosen.source, "explicit")
+        self.assertEqual(chosen.app_path, str(edge))
 
 
 if __name__ == "__main__":

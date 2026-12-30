@@ -40,7 +40,7 @@ from bosshunter.ai.credentials import AIRequestError, ai_uses_no_auth, get_ai_ap
 from bosshunter.ai.local_cli import is_local_ai, local_ai_authorized, verify_local_ai
 from bosshunter.ai.scorer import sanitize_score_trace
 from bosshunter.cities import CityRefreshError, get_city_map, load_city_snapshot, refresh_city_cache
-from bosshunter.portable_launcher import instance_id as workbench_instance_id
+from bosshunter.launcher_common import instance_id as workbench_instance_id, is_loopback_ip
 from bosshunter.config import (
 	AI_SERVICE_PRESETS,
 	load_config,
@@ -154,11 +154,7 @@ greeting_activity = GreetingActivityRegistry()
 
 
 def _is_loopback_address(value: str) -> bool:
-	try:
-		address = ip_address(value)
-		return address.is_loopback or bool(getattr(address, "ipv4_mapped", None) and address.ipv4_mapped.is_loopback)
-	except ValueError:
-		return False
+	return is_loopback_ip(value)
 
 
 @app.hook("before_request")
@@ -1738,10 +1734,13 @@ def api_browser_open_platform():
 	try:
 		from bosshunter.browser.diagnostics import ensure_platform_tab
 
+		scheme = request.environ.get("wsgi.url_scheme", "http")
+		host = request.environ.get("HTTP_HOST") or f"{request.environ.get('SERVER_NAME', '127.0.0.1')}:{request.environ.get('SERVER_PORT', '8686')}"
 		result = ensure_platform_tab(
 			platform,
 			load_config(CONFIG_PATH),
 			only_if_unlogged=only_if_unlogged,
+			workbench_url=f"{scheme}://{host}/",
 		)
 		status_code = 200 if result.get("ok") else 503
 		return _json_response(result, status_code)

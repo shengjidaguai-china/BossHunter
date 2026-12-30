@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from ipaddress import ip_address
 import re
-from urllib.parse import urlsplit
 
 from bosshunter.ai.credentials import get_ai_base_url
 from bosshunter.ai.local_cli import is_local_ai
+from bosshunter.launcher_common import is_loopback_url
 
-_URL_SPAN_RE = re.compile(r"https?://[^\s)>）】]+", re.IGNORECASE)
+_URL_SPAN_RE = re.compile(r"https?://[^\s)>）】\"'，。；！？、]+", re.IGNORECASE)
 _ID_CARD_RE = re.compile(
     r"(?<![0-9A-Za-z])[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])"
     r"(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![0-9A-Za-z])"
@@ -24,26 +23,6 @@ _STATIC_REPLACEMENTS = (
 )
 
 
-def _is_loopback_base_url(base_url: str | None) -> bool:
-    if not base_url:
-        return False
-    try:
-        hostname = urlsplit(str(base_url).strip()).hostname
-    except ValueError:
-        return False
-    if not hostname:
-        return False
-    if hostname.lower() == "localhost":
-        return True
-    try:
-        address = ip_address(hostname)
-    except ValueError:
-        return False
-    return address.is_loopback or bool(
-        getattr(address, "ipv4_mapped", None) and address.ipv4_mapped.is_loopback
-    )
-
-
 def should_redact_resume_pii(config: dict | None) -> bool:
     """Return True when resume PII should be redacted before sending to AI."""
     ai_cfg = config.get("ai") if isinstance(config, dict) else None
@@ -52,7 +31,7 @@ def should_redact_resume_pii(config: dict | None) -> bool:
     if isinstance(config, dict) and is_local_ai(config):
         return False
     base_url = get_ai_base_url(config) if isinstance(config, dict) else None
-    if _is_loopback_base_url(base_url):
+    if is_loopback_url(base_url):
         return False
     return True
 
@@ -139,6 +118,12 @@ def restore_resume_pii(text: str, mapping: dict[str, str]) -> str:
     for token, original in sorted(mapping.items(), key=lambda item: len(item[0]), reverse=True):
         if "@privacy.invalid" in token.lower():
             restored = re.sub(re.escape(token), lambda _: original, restored, flags=re.IGNORECASE)
+        elif token.startswith("1990000") and len(token) == 11 and token.isdigit():
+            # Also restore if the LLM inserted standard phone dashes/spaces (e.g. 199-0000-0001).
+            phone_re = re.compile(
+                rf"{re.escape(token[:3])}[- ]?{re.escape(token[3:7])}[- ]?{re.escape(token[7:])}"
+            )
+            restored = phone_re.sub(lambda _: original, restored)
         else:
             restored = restored.replace(token, original)
     return restored
