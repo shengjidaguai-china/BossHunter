@@ -1,5 +1,6 @@
 """Configuration loader for BossHunter."""
 
+import math
 import os
 import re
 import tempfile
@@ -300,11 +301,13 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
     # Only legacy presets inherit the global model when the field is absent.
     if preset.get("missing_model") != "inherit" and "model" not in user_ai:
         cfg["ai"]["model"] = preset.get("default_model", "")
+    _normalize_ai_model(cfg, preset)
     if preset.get("provider") == "local_cli":
         cfg["_local_ai_config_path"] = str(config_path.resolve())
     if cfg["ai"].get("service") == "custom" and "provider" not in user_ai:
         cfg["ai"]["provider"] = "openai_compatible"
     _validate_ai_provider(cfg)
+    _validate_ai_base_url(cfg)
     # Older versions accepted quoted integers and had no upper bound.
     days = cfg["profile"].get("hr_active_max_days")
     if isinstance(days, str) and days.strip().isdecimal():
@@ -443,6 +446,37 @@ def _write_yaml_atomic(path: Path, data: dict[str, Any]) -> None:
                     pass
 
 
+def _profile_bool(value: Any, *, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"false", "off", "no", "0"}:
+            return False
+        if normalized in {"true", "on", "yes", "1"}:
+            return True
+    return default
+
+
+def _normalize_profile_bool_fields(config: dict[str, Any]) -> None:
+    """Parse quoted YAML booleans in profile switches before any consumer.
+
+    Hand-written ``allow_internship: "false"`` otherwise stays a truthy
+    string: collectors using ``bool()`` let internship jobs through while
+    the strict ``is True`` checks block them, and ``"true"`` is blocked by
+    the strict checks despite the user's intent.  Normalize every profile
+    field whose default is a bool so all consumers see a real bool.
+    """
+    profile = config.get("profile")
+    if not isinstance(profile, dict):
+        return
+    for key, default in DEFAULTS["profile"].items():
+        if isinstance(default, bool) and key in profile:
+            profile[key] = _profile_bool(profile[key], default=default)
+
+
 def _normalize_internship_salary_filter(config: dict[str, Any]) -> None:
     """Daily internship pay must not be rejected as an unparsed monthly salary."""
     profile = config.get("profile")
@@ -450,15 +484,455 @@ def _normalize_internship_salary_filter(config: dict[str, Any]) -> None:
         profile["filter_unparsed_salary"] = False
 
 
+def _normalize_ai_model(config: dict[str, Any], preset: dict[str, Any]) -> None:
+    """Coerce a hand-edited non-string ai.model back to a usable model name.
+
+    A mapping/list model otherwise survives loading: the Anthropic path
+    crashes on the unhashable cache key and the OpenAI-compatible path sends
+    the container's repr as the model name. Numeric scalars (unquoted YAML
+    model versions) keep working via str().
+    """
+    model = config["ai"].get("model")
+    if isinstance(model, str):
+        return
+    if isinstance(model, (int, float)) and not isinstance(model, bool):
+        config["ai"]["model"] = str(model)
+        return
+    # Mirror the absent-model behaviour: legacy presets inherit the global
+    # default, others fall back to their own (possibly empty) default.
+    if preset.get("missing_model") == "inherit" or not preset:
+        config["ai"]["model"] = DEFAULTS["ai"]["model"]
+    else:
+        config["ai"]["model"] = preset.get("default_model", "")
+def _normalize_profile_text_fields(config: dict[str, Any]) -> None:
+    """Fall back to defaults for non-string profile text fields.
+
+    Hand-edited YAML can turn ``education``/``recruitment_type``/
+    ``fixed_greeting``/``resume_path`` etc. into mappings, lists or numbers.
+    Downstream consumers assume strings: the scorer maps
+    ``recruitment_type`` through a dict lookup (unhashable list/dict values
+    crash the whole scoring batch), ``education`` lands in the prompt as a
+    Python repr, and ``Path(resume_path)`` / ``fixed_greeting.strip()``
+    raise TypeError/AttributeError far from the cause.
+    """
+    profile = config.get("profile")
+    if not isinstance(profile, dict):
+        return
+    for field, default in DEFAULTS["profile"].items():
+        if isinstance(default, str) and not isinstance(profile.get(field), str):
+            profile[field] = default
+def _normalize_throttle_browser_bool_fields(config: dict[str, Any]) -> None:
+    """Parse throttle/browser boolean switches written as quoted strings.
+
+    Hand-edited YAML such as ``browse_before_greet: "false"`` or
+    ``auto_start_proxy: "off"`` otherwise reaches truthiness checks as a
+    non-empty string, so the switch the user meant to turn off stays on
+    (pre-send browsing, proxy auto-start, port guard).  Fields whose
+    default is a bool are parsed uniformly: bools pass through, 0/1 and
+    ``false/off/no/0`` / ``true/on/yes/1`` strings (case/space
+    insensitive) resolve to real bools, anything else falls back to the
+    field default.
+    """
+    for section in ("throttle", "browser"):
+        values = config.get(section)
+        defaults = DEFAULTS.get(section)
+        if not isinstance(values, dict) or not isinstance(defaults, dict):
+            continue
+        for key, default in defaults.items():
+            if not isinstance(default, bool) or key not in values:
+                continue
+            value = values[key]
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, (int, float)) and value in (0, 1):
+                values[key] = bool(value)
+            elif isinstance(value, str) and value.strip().lower() in {
+                "false",
+                "off",
+                "no",
+                "0",
+            }:
+                values[key] = False
+            elif isinstance(value, str) and value.strip().lower() in {
+                "true",
+                "on",
+                "yes",
+                "1",
+            }:
+                values[key] = True
+            else:
+                values[key] = default
+
+
 def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
     """Replace malformed sections and discard retired collection-count settings."""
-    for section, defaults in DEFAULTS.items():
-        if isinstance(defaults, dict) and not isinstance(config.get(section), dict):
-            config[section] = _deep_copy_dict(defaults)
+    _restore_malformed_sections(config, DEFAULTS)
 
+    _normalize_profile_bool_fields(config)
+    _normalize_list_settings(config, DEFAULTS)
+    _normalize_profile_text_fields(config)
+    _normalize_throttle_browser_bool_fields(config)
     _normalize_internship_salary_filter(config)
+    _normalize_list_elements(config)
+    _normalize_city_codes(config)
+    _normalize_ai_bool_fields(config)
+    _normalize_platform_enabled(config)
+    _normalize_search_filters(config)
     _normalize_legacy_send_windows(config)
+    _normalize_scoring_threshold(config)
     return remove_retired_collection_settings(config)
+
+
+def _restore_malformed_sections(config: dict[str, Any], defaults: dict[str, Any]) -> None:
+    """Restore defaults wherever a nested mapping was hand-edited to a scalar.
+
+    Top-level sections were already guarded, but e.g. ``platforms.boss: hello``
+    or ``platforms.boss.search: hello`` survived loading and crashed downstream
+    code that unpacks those mappings. Walk the defaults tree so every level
+    that must be a mapping falls back to its default when it is not one.
+    """
+    for key, default in defaults.items():
+        if not isinstance(default, dict):
+            continue
+        if not isinstance(config.get(key), dict):
+            config[key] = _deep_copy_dict(default)
+        else:
+            _restore_malformed_sections(config[key], default)
+def _normalize_list_settings(config: dict[str, Any], defaults: dict[str, Any]) -> None:
+    """Wrap scalar values for list settings instead of iterating them.
+
+    Hand-written YAML often writes ``target_cities: 北京``,
+    ``default_order: zhilian``, ``chrome_ports: '9222'`` or a single
+    ``send_windows`` string. Left as scalars, downstream iteration walks the
+    string character by character (cities 北/京, ports 9,2,2,2), an int
+    port crashes the join, and a scalar send window fails config loading
+    outright. A bare scalar is the single intended entry, matching how
+    scalar deal-breaker config is already treated; anything else malformed
+    (null, mapping, bool) falls back to the default list.
+    """
+    for key, default in defaults.items():
+        if key not in config:
+            continue
+        value = config[key]
+        if isinstance(default, dict):
+            if isinstance(value, dict):
+                _normalize_list_settings(value, default)
+        elif isinstance(default, list) and not isinstance(value, list):
+            if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                config[key] = [value]
+            else:
+                config[key] = default[:]
+def _normalize_scoring_threshold(config: dict[str, Any]) -> None:
+    """Keep a hand-edited threshold from crashing score comparisons downstream.
+
+    ``scoring.threshold: high`` used to survive loading, then
+    ``result.score >= threshold`` in the scorer raised TypeError and the web
+    routes' ``int(threshold)`` raised ValueError. Numeric strings keep working
+    (legacy quoted integers), finite numbers are clamped to the 0-100 slider
+    range, and anything else falls back to the default.
+    """
+    scoring = config.get("scoring")
+    if not isinstance(scoring, dict):
+        return
+    default = DEFAULTS["scoring"]["threshold"]
+    value = scoring.get("threshold", default)
+    if isinstance(value, bool):
+        scoring["threshold"] = default
+        return
+    if isinstance(value, str):
+        try:
+            value = float(value.strip())
+        except ValueError:
+            scoring["threshold"] = default
+            return
+    if not isinstance(value, (int, float)) or not math.isfinite(value):
+        scoring["threshold"] = default
+        return
+    clamped = min(100, max(0, value))
+    scoring["threshold"] = int(clamped) if float(clamped).is_integer() else clamped
+    _normalize_throttle_daily_limit(config)
+    return remove_retired_collection_settings(config)
+
+
+def _normalize_throttle_daily_limit(config: dict[str, Any]) -> None:
+    """Coerce a hand-edited daily_limit to a usable non-negative int.
+
+    sender/recontact/web all do arithmetic or int() on this value, so a
+    quoted "30", null, or a list in config.yaml otherwise crashes the send
+    path with TypeError. Numeric strings keep their value; anything
+    unparseable or non-finite falls back to the default.
+    """
+    throttle = config.get("throttle")
+    if not isinstance(throttle, dict) or "daily_limit" not in throttle:
+        return
+    value = throttle["daily_limit"]
+    default = DEFAULTS["throttle"]["daily_limit"]
+    if isinstance(value, bool):
+        throttle["daily_limit"] = default
+        return
+    try:
+        number = float(value.strip()) if isinstance(value, str) else float(value)
+    except (TypeError, ValueError):
+        throttle["daily_limit"] = default
+        return
+    throttle["daily_limit"] = max(int(number), 0) if math.isfinite(number) else default
+def _normalize_list_elements(config: dict[str, Any]) -> None:
+    """Drop non-scalar elements from list settings instead of leaking reprs.
+
+    Hand-edited YAML such as ``target_cities: [123, {name: 成都}]`` used to
+    pass through loading untouched; downstream ``str()`` coercion then
+    searched for ``"{'name': '成都'}"`` / ``"True"`` / ``"None"`` as a city
+    or keyword. String lists keep strings (stripped) and numbers (as text);
+    bool/None/mapping/nested-list elements are dropped. The integer
+    ``chrome_ports`` list keeps only valid ports and falls back to the
+    default when nothing usable remains. ``throttle.send_windows`` is left
+    alone: its strict validation must keep rejecting malformed windows
+    rather than silently removing a sending restriction.
+    """
+
+    def clean(value: Any, defaults: Any, path: tuple[str, ...]) -> Any:
+        if isinstance(defaults, dict):
+            if isinstance(value, dict):
+                for key, child_defaults in defaults.items():
+                    if key in value:
+                        value[key] = clean(value[key], child_defaults, (*path, key))
+            return value
+        if not isinstance(defaults, list) or not isinstance(value, list):
+            return value
+        if path == ("throttle", "send_windows"):
+            return value
+        if defaults and all(type(item) is int for item in defaults):
+            ports: list[int] = []
+            for item in value:
+                port: int | None = None
+                if type(item) is int:
+                    port = item
+                elif isinstance(item, float) and math.isfinite(item) and item.is_integer():
+                    port = int(item)
+                elif isinstance(item, str) and item.strip().isdecimal():
+                    port = int(item.strip())
+                if port is not None and 1 <= port <= 65535:
+                    ports.append(port)
+            return ports or list(defaults)
+        cleaned: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                text = item.strip()
+            elif type(item) is int or (isinstance(item, float) and math.isfinite(item)):
+                text = str(item)
+            else:
+                continue
+            if text:
+                cleaned.append(text)
+        return cleaned
+
+    clean(config, DEFAULTS, ())
+def _city_code_text(value: Any) -> str:
+    """Return a city name/code only for scalar values, else an empty string."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return str(int(value))
+    return ""
+
+
+def _normalize_city_codes(config: dict[str, Any]) -> None:
+    """Drop non-scalar city_codes entries instead of stringifying them later.
+
+    Hand-edited YAML such as ``city_codes: {成都: {code: 101270100}}`` used to
+    pass loading untouched; downstream ``str()`` coercion then turned the
+    mapping into its repr, which is truthy and blocks the catalog-code
+    fallback. A whole non-mapping value falls back to the default mapping.
+    """
+    searches: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    search = config.get("search")
+    if isinstance(search, dict):
+        searches.append((search, DEFAULTS["search"]["city_codes"]))
+    platforms = config.get("platforms")
+    if isinstance(platforms, dict):
+        for platform, platform_config in platforms.items():
+            if not isinstance(platform_config, dict):
+                continue
+            platform_search = platform_config.get("search")
+            if not isinstance(platform_search, dict) or "city_codes" not in platform_search:
+                continue
+            default_platform = DEFAULTS["platforms"].get(platform, {})
+            default_search = default_platform.get("search", {}) if isinstance(default_platform, dict) else {}
+            searches.append((platform_search, default_search.get("city_codes", {})))
+    for search_config, default_codes in searches:
+        codes = search_config.get("city_codes")
+        if not isinstance(codes, dict):
+            search_config["city_codes"] = dict(default_codes)
+            continue
+        search_config["city_codes"] = {
+            city: code
+            for raw_city, raw_code in codes.items()
+            if (city := _city_code_text(raw_city)) and (code := _city_code_text(raw_code))
+        }
+def _normalize_ai_bool_fields(config: dict[str, Any]) -> None:
+    """Parse quoted ai switches so "false"/"true" match downstream checks.
+
+    Consumers disagree on truthiness: greeting_style_suggestions uses
+    ``is not False`` (so the string "false" enables it) while
+    scoring_second_review uses ``is True`` (so "true"/1 never enable it).
+    Normalizing to real booleans at load time fixes both directions.
+    """
+    ai = config.get("ai")
+    if not isinstance(ai, dict):
+        return
+    for key, default in DEFAULTS["ai"].items():
+        if not isinstance(default, bool) or key not in ai:
+            continue
+        value = ai[key]
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) and value in (0, 1):
+            ai[key] = bool(value)
+        elif isinstance(value, str) and value.strip().lower() in {"false", "off", "no", "0"}:
+            ai[key] = False
+        elif isinstance(value, str) and value.strip().lower() in {"true", "on", "yes", "1"}:
+            ai[key] = True
+        else:
+            ai[key] = default
+def _normalize_platform_enabled(config: dict[str, Any]) -> None:
+    """Parse quoted platform switches so ``"false"`` cannot enable a platform.
+
+    Consumers test ``platforms.<name>.enabled`` by truthiness, so a hand-edited
+    YAML string such as ``enabled: "false"`` would silently turn a disabled
+    platform on (and make BOSS impossible to switch off).  Parse the usual
+    boolean spellings at load time; malformed values fall back to the
+    platform default (unknown platforms default to disabled).
+    """
+    platforms = config.get("platforms")
+    if not isinstance(platforms, dict):
+        return
+    defaults = DEFAULTS["platforms"]
+    for name, platform_config in platforms.items():
+        if not isinstance(platform_config, dict) or "enabled" not in platform_config:
+            continue
+        default = defaults.get(name, {}).get("enabled", False)
+        value = platform_config["enabled"]
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) and value in (0, 1):
+            platform_config["enabled"] = bool(value)
+        elif isinstance(value, str) and value.strip().lower() in {"false", "off", "no", "0"}:
+            platform_config["enabled"] = False
+        elif isinstance(value, str) and value.strip().lower() in {"true", "on", "yes", "1"}:
+            platform_config["enabled"] = True
+        else:
+            platform_config["enabled"] = default
+def _filter_value_text(value: Any) -> str:
+    """Text for one search-filter entry, or "" for non-scalar entries."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float) and math.isfinite(value):
+        return str(int(value)) if value.is_integer() else str(value)
+    return ""
+
+
+def _normalize_filter_mapping(filters: Any) -> dict[str, list[str]]:
+    if not isinstance(filters, dict):
+        return {}
+    normalized: dict[str, list[str]] = {}
+    for key, value in filters.items():
+        if not isinstance(key, str) or not key.strip():
+            continue
+        # A scalar string is the legacy comma-separated form the BOSS
+        # collector splits; keep that meaning instead of one bogus label.
+        entries = value if isinstance(value, list) else re.split(r"[,，、;；]", value) if isinstance(value, str) else [value]
+        cleaned: list[str] = []
+        for entry in entries:
+            text = _filter_value_text(entry)
+            if text and text not in cleaned:
+                cleaned.append(text)
+        if cleaned:
+            normalized.setdefault(key.strip(), []).extend(
+                text for text in cleaned if text not in normalized.get(key.strip(), [])
+            )
+    return normalized
+
+
+def _normalize_search_filters(config: dict[str, Any]) -> None:
+    """Drop non-scalar search-filter entries at load time.
+
+    The BOSS collector whitelists filter labels, but raw-config consumers
+    (internship guard in prefilter/sender/web) read the mapping as stored:
+    ``job_type: ["实习", {bad: 1}]`` searched internship-only while the
+    guard saw a non-string entry and reported not internship-only.
+    Cleaning here keeps every consumer on the same values.
+    """
+    search = config.get("search")
+    if isinstance(search, dict) and "filters" in search:
+        search["filters"] = _normalize_filter_mapping(search["filters"])
+    platforms = config.get("platforms")
+    if isinstance(platforms, dict):
+        for platform in platforms.values():
+            if not isinstance(platform, dict):
+                continue
+            platform_search = platform.get("search")
+            if isinstance(platform_search, dict) and "filters" in platform_search:
+                platform_search["filters"] = _normalize_filter_mapping(platform_search["filters"])
+    _normalize_keyword_start(config)
+    return remove_retired_collection_settings(config)
+
+
+def _keyword_start_value(value: Any) -> int | None:
+    """Parse one hand-written keyword cursor, or None when unusable."""
+    if type(value) is int:
+        return value if value >= 0 else None
+    if isinstance(value, float) and value.is_integer() and value >= 0:
+        return int(value)
+    if isinstance(value, str) and value.strip().isdecimal():
+        return int(value.strip())
+    return None
+
+
+def _normalize_keyword_start(config: dict[str, Any]) -> None:
+    """Drop malformed keyword cursors instead of failing collection later.
+
+    ``keyword_start`` is session state, but a hand-edited config can carry it
+    under ``search``/``platforms.*.search``. The orchestrator strictly
+    rejects non-integer or out-of-range cursors, so one quoted ``"1"`` or a
+    cursor left over after shrinking ``keywords`` would abort the whole
+    collection with an opaque error. Clean it at load: numeric strings and
+    integral floats become ints, unusable entries are dropped (that city
+    simply restarts from the first keyword), and a non-mapping value
+    becomes an empty mapping. Locations without the key are left alone.
+    """
+    searches: list[Any] = [config.get("search")]
+    platforms = config.get("platforms")
+    if isinstance(platforms, dict):
+        searches.extend(
+            platform.get("search") if isinstance(platform, dict) else None
+            for platform in platforms.values()
+        )
+    for search in searches:
+        if not isinstance(search, dict) or "keyword_start" not in search:
+            continue
+        cursor = search["keyword_start"]
+        if not isinstance(cursor, dict):
+            search["keyword_start"] = {}
+            continue
+        keywords = search.get("keywords")
+        limit = len(keywords) if isinstance(keywords, list) and keywords else None
+        cleaned: dict[str, int] = {}
+        for city, value in cursor.items():
+            if not isinstance(city, str) or not city.strip():
+                continue
+            parsed = _keyword_start_value(value)
+            if parsed is None or (limit is not None and parsed >= limit):
+                continue
+            cleaned[city.strip()] = parsed
+        search["keyword_start"] = cleaned
 
 
 def _normalize_legacy_send_windows(config: dict[str, Any]) -> None:
@@ -529,6 +1003,19 @@ def _validate_ai_provider(config: dict[str, Any]) -> None:
     token_field = ai_cfg.get("token_limit_field", AI_SERVICE_PRESETS[service]["token_limit_field"])
     if not isinstance(token_field, str) or token_field not in {"max_tokens", "max_completion_tokens"}:
         raise ValueError("输出 Token 参数仅支持 max_tokens 或 max_completion_tokens。")
+
+
+def _validate_ai_base_url(config: dict[str, Any]) -> None:
+    """Fail fast when ai.base_url is not a string.
+
+    A hand-edited mapping/list/number used to pass loading untouched and
+    crash downstream on ``base_url.rstrip("/")`` with an AttributeError far
+    from the cause. ``None`` (YAML ``base_url:``) and ``""`` stay valid and
+    keep the existing env/preset fallback.
+    """
+    base_url = config.get("ai", {}).get("base_url")
+    if base_url is not None and not isinstance(base_url, str):
+        raise ValueError("AI Base URL 必须是字符串（服务地址），请检查 ai.base_url 配置。")
 
 
 def _deep_copy_dict(d: dict) -> dict:

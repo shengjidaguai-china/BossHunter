@@ -21,7 +21,7 @@ def test_check_follow_ups_compares_iso_z_and_sqlite_utc_timestamps_without_type_
         patch.object(monitor, "_open_conversation", return_value="tab-1"),
         patch.object(monitor, "_wait_or_stop", return_value=False),
         patch.object(monitor, "_send_message_in_chat", return_value=True),
-        patch.object(monitor, "update_job_status"),
+        patch.object(monitor, "_record_monitor_status"),
         patch.object(monitor, "add_history"),
         patch.object(monitor, "close_tab"),
     ):

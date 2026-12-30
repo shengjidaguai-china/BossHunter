@@ -1,6 +1,7 @@
 """Confirmation UI - Rich terminal display for job review."""
 
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 from rich.prompt import Prompt
 
@@ -8,6 +9,14 @@ from bosshunter.db import get_db, get_jobs_pending_confirmation, serialize_job, 
 from bosshunter.outsourcing import load_rules
 
 console = Console()
+
+
+def _ask(*args, **kwargs) -> str | None:
+    """Prompt.ask that returns None on EOF (stdin closed) or Ctrl+C."""
+    try:
+        return Prompt.ask(*args, **kwargs)
+    except (EOFError, KeyboardInterrupt):
+        return None
 
 
 def _outsourcing_badge(job: dict) -> str:
@@ -49,26 +58,31 @@ def show_confirmation(config: dict) -> bool:
 
         score_style = "green" if job["score"] >= 80 else "yellow" if job["score"] >= 60 else "red"
 
+        # Job fields come from platform pages / AI output; escape them so
+        # bracket text like "[/]" renders literally instead of being parsed
+        # as Rich markup (which raises MarkupError and kills the flow).
+        # Escape after truncation: cutting raw text first can also split a
+        # bracket sequence into an invalid tag.
         table.add_row(
             str(i),
-            (job["company"] or "")[:14] + _outsourcing_badge(job),
-            (job["title"] or "")[:22],
-            job.get("salary", "") or "面议",
+            escape((job["company"] or "")[:14]) + _outsourcing_badge(job),
+            escape((job["title"] or "")[:22]),
+            escape(str(job.get("salary", "") or "面议")),
             f"[{score_style}]{job['score']}[/{score_style}]",
-            reason_preview
+            escape(reason_preview)
         )
 
     console.print(table)
     console.print()
 
     # Confirmation options
-    choice = Prompt.ask(
+    choice = _ask(
         "[bold]操作[/bold]",
         choices=["a", "s", "q"],
         default="s"
     )
 
-    if choice == "q":
+    if choice is None or choice == "q":
         console.print("[yellow]已取消[/yellow]")
         db.close()
         return False
@@ -85,13 +99,13 @@ def show_confirmation(config: dict) -> bool:
     # Individual selection mode
     approved_count = 0
     for i, job in enumerate(jobs, 1):
-        console.print(f"\n[bold]#{i}[/bold] {job['company']}{_outsourcing_badge(job)} - {job['title']} ({job.get('salary', '面议')})")
-        console.print(f"  匹配分: {job['score']} | {job.get('score_reason', '')}")
-        console.print(f"  招呼语: {job.get('greeting', '')}")
+        console.print(f"\n[bold]#{i}[/bold] {escape(str(job['company'] or ''))}{_outsourcing_badge(job)} - {escape(str(job['title'] or ''))} ({escape(str(job.get('salary') or '面议'))})")
+        console.print(f"  匹配分: {job['score']} | {escape(str(job.get('score_reason') or ''))}")
+        console.print(f"  招呼语: {escape(str(job.get('greeting') or ''))}")
 
-        action = Prompt.ask("  ", choices=["y", "n", "e", "q"], default="y")
+        action = _ask("  ", choices=["y", "n", "e", "q"], default="y")
 
-        if action == "q":
+        if action is None or action == "q":
             break
         elif action == "y":
             update_job_status(db, job["id"], "approved")
@@ -99,7 +113,9 @@ def show_confirmation(config: dict) -> bool:
             approved_count += 1
         elif action == "e":
             # Edit greeting
-            new_greeting = Prompt.ask("  新招呼语")
+            new_greeting = _ask("  新招呼语")
+            if new_greeting is None:
+                break
             if new_greeting:
                 from bosshunter.db import update_job_greeting
                 update_job_greeting(db, job["id"], new_greeting)

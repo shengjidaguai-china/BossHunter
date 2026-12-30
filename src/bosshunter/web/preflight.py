@@ -16,6 +16,7 @@ from bosshunter.ai.credentials import (
 	get_ai_api_key,
 	get_ai_base_url,
 	get_ai_base_url_source,
+	get_ai_extra_headers,
 	get_ai_key_source,
 	get_ai_provider,
 	get_ai_service,
@@ -24,6 +25,34 @@ from bosshunter.browser.diagnostics import run_browser_diagnostics
 from bosshunter.collection.orchestrator import normalize_collection_options
 
 VALID_MODES = {"full", "collect", "rescore", "monitor"}
+
+
+def _header_credential(value: object) -> str | None:
+	"""Return a header-safe credential, or None if it contains illegal characters.
+
+	首尾空白（env 凭证常见的尾随换行）直接 strip；内部空白、控制字符或
+	非 ASCII 字符（如误填中文占位符）会让 httpx 请求头规范化抛
+	UnicodeEncodeError 或误报连接失败，须在发请求前拦下。空值返回 ""。
+	"""
+	if value is None:
+		return ""
+	if not isinstance(value, str):
+		return None
+	cleaned = value.strip()
+	if any(ord(char) <= 32 or ord(char) >= 127 for char in cleaned):
+		return None
+	return cleaned
+
+
+def _invalid_credential_check(severity: str) -> dict[str, str]:
+	return _check(
+		"ai_credentials",
+		"AI API Key",
+		severity,
+		"API Key 包含非法字符",
+		"当前 API Key/Auth Token 含有空格、换行或非 ASCII 字符（如误填中文占位符），请重新粘贴完整凭证后保存。",
+		"config",
+	)
 
 
 def collect_preflight_checks(mode: str, config: dict, options: dict | None = None) -> list[dict[str, str]]:
@@ -143,7 +172,9 @@ def _check_ai_connection(config: dict, required: bool) -> list[dict[str, str]]:
 	severity = "error" if required else "warning"
 	provider = get_ai_provider(config)
 	service = get_ai_service(config)
-	credential = get_ai_api_key(config)
+	credential = _header_credential(get_ai_api_key(config))
+	if credential is None:
+		return [_invalid_credential_check(severity)]
 	key_source = get_ai_key_source(config)
 	base_url_value = get_ai_base_url(config)
 	base_url_source = get_ai_base_url_source(config)
@@ -184,23 +215,39 @@ def _check_ai_connection(config: dict, required: bool) -> list[dict[str, str]]:
 			)
 		]
 
+	# Gateways that require non-secret routing headers (e.g. x-opencode-session)
+	# reject /models without them, while actual AI calls already send them.
+	# Auth headers are written last so config can never shadow real credentials.
 	if provider == "openai_compatible":
 		models_url = f"{base_url.rstrip('/')}/models"
-		headers = {"Authorization": f"Bearer {credential}"} if credential else {}
+		headers = dict(get_ai_extra_headers(config))
+		if credential:
+			headers["Authorization"] = f"Bearer {credential}"
 	else:
 		root = base_url.rstrip('/') if base_url else "https://api.anthropic.com"
 		models_url = f"{root}/models" if root.endswith('/v1') else f"{root}/v1/models"
 		# 凭证块整体优先：config 任一凭证字段非空就不读 env，与 credentials 解析保持一致。
-		if ai_cfg.get("api_key") or ai_cfg.get("auth_token"):
-			auth_token = ai_cfg.get("auth_token")
+		config_token = ai_cfg.get("auth_token")
+		config_key = ai_cfg.get("api_key")
+		if isinstance(config_token, str) and config_token:
+			auth_token = config_token
+		elif isinstance(config_key, str) and config_key:
+			auth_token = None
 		else:
 			auth_token = os.environ.get("ANTHROPIC_AUTH_TOKEN")
-		headers = (
-			{"Authorization": f"Bearer {auth_token}"}
-			if auth_token
-			else {"x-api-key": str(credential)}
-		)
+		headers = dict(get_ai_extra_headers(config))
+		if ai_cfg.get("api_key") or ai_cfg.get("auth_token"):
+			raw_auth_token = ai_cfg.get("auth_token")
+		else:
+			raw_auth_token = os.environ.get("ANTHROPIC_AUTH_TOKEN")
+		auth_token = _header_credential(raw_auth_token)
+		if auth_token is None:
+			return [_invalid_credential_check(severity)]
 		headers["anthropic-version"] = "2023-06-01"
+		if auth_token:
+			headers["Authorization"] = f"Bearer {auth_token}"
+		else:
+			headers["x-api-key"] = str(credential)
 
 	try:
 		result = httpx.get(models_url, headers=headers, timeout=8, follow_redirects=False, trust_env=False)
@@ -424,8 +471,9 @@ def check_browser_connection(config: dict, collection_options: dict | None = Non
 		selected_platforms = set(collection_options.get("platform_order", [])) if collection_options else {"boss"}
 		if "boss" in selected_platforms:
 			boss_tab = result.get("boss_tab")
-			if boss_tab:
-				url = str(boss_tab.get("url") or "")
+			boss_url = boss_tab.get("url") if isinstance(boss_tab, dict) else None
+			if isinstance(boss_url, str):
+				url = boss_url
 				if any(marker in url.lower() for marker in ("/login", "/user/", "signin")):
 					checks.append(
 						_check(
@@ -453,7 +501,7 @@ def check_browser_connection(config: dict, collection_options: dict | None = Non
 						"boss_tab",
 						"BOSS 直聘页面",
 						"warning",
-						"未发现已打开的 BOSS 直聘页面",
+						"无法确认已打开的 BOSS 直聘页面" if boss_tab else "未发现已打开的 BOSS 直聘页面",
 						"请在已连接的 Google Chrome 中打开 www.zhipin.com 并确认已经登录。",
 						"browser",
 					)

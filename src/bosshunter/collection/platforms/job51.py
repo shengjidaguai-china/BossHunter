@@ -139,12 +139,38 @@ _GENERIC_ROLE_WORDS = [
 CITY_SNAPSHOT_PATH = Path(__file__).resolve().parents[2] / "data" / "51job_cities.json"
 
 
+def _clean_city_entries(cities: Any) -> list[dict[str, str]]:
+    """Keep only entries whose name/code are usable scalars.
+
+    A hand-edited or corrupted snapshot may contain non-mapping elements or
+    non-scalar name/code values; those must not crash city lookup or leak a
+    repr into the search URL. Integer codes are kept as text.
+    """
+    cleaned: list[dict[str, str]] = []
+    if not isinstance(cities, list):
+        return cleaned
+    for item in cities:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        code = item.get("code")
+        if isinstance(code, int) and not isinstance(code, bool):
+            code = str(code)
+        if not isinstance(name, str) or not isinstance(code, str):
+            continue
+        name = name.strip()
+        code = code.strip()
+        if name and code:
+            cleaned.append({"name": name, "code": code})
+    return cleaned
+
+
 def load_51job_city_snapshot() -> dict[str, Any]:
     try:
         payload = json.loads(CITY_SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (OSError, json.JSONDecodeError, TypeError, RecursionError):
         payload = {}
-    cities = payload.get("cities") if isinstance(payload, dict) and isinstance(payload.get("cities"), list) else []
+    cities = _clean_city_entries(payload.get("cities")) if isinstance(payload, dict) else []
     if not cities:
         cities = [dict(item) for item in CITY_SNAPSHOT_FALLBACK]
     return {
@@ -164,9 +190,17 @@ CITY_SNAPSHOT_FALLBACK = (
 
 def get_51job_city_code(city: str) -> str | None:
     normalized = str(city or "").strip().removesuffix("市")
+    if not normalized:
+        return None
     for item in load_51job_city_snapshot()["cities"]:
-        if str(item.get("name", "")).removesuffix("市") == normalized:
-            return item.get("code")
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        code = item.get("code")
+        if not isinstance(name, str) or not isinstance(code, str):
+            continue
+        if name.strip().removesuffix("市") == normalized and code.strip():
+            return code.strip()
     return None
 
 
@@ -367,7 +401,7 @@ def _analyze_api_response(http_status: int, content_type: str, body: str) -> dic
 
     try:
         data = json.loads(stripped)
-    except (json.JSONDecodeError, TypeError):
+    except (json.JSONDecodeError, TypeError, RecursionError):
         return {"ok": False, "level": 1, "signal": "parse_error",
                 "note": "JSON 解析失败", "jobs": [], "total": 0}
 
@@ -515,7 +549,7 @@ def _payload(raw: Any) -> dict[str, Any]:
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             return {}
     return raw if isinstance(raw, dict) else {}
 

@@ -117,8 +117,24 @@ _NEGATED_DEGREE = re.compile(
 
 
 def _education_from_jd(jd: str) -> str:
-    match = re.search(r"博士|硕士|本科|大专|学历不限", _NEGATED_DEGREE.sub("", jd[:100]))
-    return match[0] if match else ""
+    return _education_requirement(_NEGATED_DEGREE.sub("", jd[:100]))
+_EDUCATION = re.compile(r"博士|硕士|本科|大专|学历不限")
+_PREFERRED_SUFFIX = re.compile(r"(?:者|毕业)?优先")
+
+
+def _education_requirement(text: str) -> str:
+    """Return the stated education requirement, not a mere preference.
+
+    “本科优先，学历不限” / “硕士优先，本科及以上” state a lower (or no)
+    requirement with a higher degree merely preferred; recording the
+    preferred degree overstates the requirement for filtering and scoring.
+    A lone preference (“本科优先” with nothing else) is kept as-is.
+    """
+    matches = list(_EDUCATION.finditer(text))
+    for match in matches:
+        if not _PREFERRED_SUFFIX.match(text, match.end()):
+            return match[0]
+    return matches[0][0] if matches else ""
 
 
 def parse_detail(page: dict, city: str, keyword: str, url: str) -> JobCandidate:

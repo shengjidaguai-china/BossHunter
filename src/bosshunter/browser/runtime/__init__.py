@@ -36,6 +36,42 @@ def set_browser_config(config: dict[str, Any] | None) -> None:
     _browser_config = get_browser_config(config)
 
 
+def _valid_port(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if not value.isdigit():
+            return None
+        value = int(value)
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, int) and 1 <= value <= 65535:
+        return value
+    return None
+
+
+def _sanitize_browser_config(merged: dict[str, Any]) -> dict[str, Any]:
+    defaults = _default_browser_config()
+    host = merged.get("proxy_host")
+    if not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", host.strip()):
+        merged["proxy_host"] = defaults["proxy_host"]
+    else:
+        merged["proxy_host"] = host.strip()
+    merged["proxy_port"] = _valid_port(merged.get("proxy_port")) or defaults["proxy_port"]
+    raw_ports = merged.get("chrome_ports")
+    if isinstance(raw_ports, (str, int, float)) and not isinstance(raw_ports, bool):
+        raw_ports = [raw_ports]
+    ports = []
+    if isinstance(raw_ports, (list, tuple)):
+        for item in raw_ports:
+            port = _valid_port(item)
+            if port is not None and port not in ports:
+                ports.append(port)
+    merged["chrome_ports"] = ports or defaults["chrome_ports"]
+    return merged
+
+
 def get_browser_config(config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return browser config merged with defaults."""
     merged = _default_browser_config()
@@ -43,7 +79,7 @@ def get_browser_config(config: dict[str, Any] | None = None) -> dict[str, Any]:
     browser = source.get("browser", source) if isinstance(source, dict) else {}
     if isinstance(browser, dict):
         merged.update(browser)
-    return merged
+    return _sanitize_browser_config(merged)
 
 
 def get_runtime_url(config: dict[str, Any] | None = None) -> str:

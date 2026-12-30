@@ -17,6 +17,7 @@ from bosshunter.outsourcing import (
     _match_company_strict,
     classify_reply_text,
     compute_outsourcing_columns,
+    detect_outsourcing_signals,
     load_rules,
     parse_persisted_columns,
 )
@@ -50,6 +51,32 @@ def test_signal_precedence_and_boolean_agree(job, expected):
     result = compute_outsourcing_columns(job, load_rules({}))
     assert result['outsourcing_level'] == expected
     assert result['outsourcing_confirmed'] == int(expected == 'confirmed')
+
+
+@pytest.mark.parametrize('jd, expected', [
+    ('非外包项目，自研团队', 'clean'),
+    ('本岗位不是外包，正式编制', 'clean'),
+    ('不接受外包/驻场安排', 'clean'),
+    ('无派遣，均为正式员工', 'clean'),
+    ('拒绝劳务派遣', 'clean'),
+    ('外包/驻场均不接受', 'clean'),
+    ('非人力外包公司', 'clean'),
+    ('外包驻场项目', 'confirmed'),
+    ('非外包，但需驻场客户现场', 'confirmed'),
+    ('非外包项目，后期可能转外包', 'confirmed'),
+    ('外包岗位不接受应届生', 'confirmed'),
+])
+def test_negated_hard_signals_do_not_confirm_outsourcing(jd, expected):
+    job = {'company': '测试企业', 'title': 'Java工程师', 'jd': jd}
+    result = compute_outsourcing_columns(job, load_rules({}))
+    assert result['outsourcing_level'] == expected
+    assert result['outsourcing_confirmed'] == int(expected == 'confirmed')
+
+
+def test_negated_hard_signals_in_reply_text():
+    rules = load_rules({'outsourcing_rules': {'use_reply_history': True}})
+    assert classify_reply_text('我们不是外包，是自研团队', rules) == []
+    assert [hit['keyword'] for hit in classify_reply_text('这个是外包驻场', rules)] == ['外包', '驻场']
 
 
 def test_user_rules_and_disabled_detection():
@@ -208,3 +235,78 @@ def test_company_matching_dedups_legal_suffix_registry_entries(company, expected
     result = compute_outsourcing_columns({'company': company}, load_rules({}))
     matches = json.loads(result['outsourcing_matches'])
     assert [m['keyword'] for m in matches if m['layer'] == 'L0'] == expected
+@pytest.mark.parametrize('jd', [
+    '无需出差，不外派',
+    '没有出差安排，无需到客户现场',
+    '不提供出差补贴，也没有项目奖金',
+    '非现场办公，远程为主',
+    '无工作地点限制，远程办公',
+    '零出差，固定办公地点',
+    '出差/外派均无',
+    '出差补贴：无，项目奖金：无',
+    '无需出差和外派',
+])
+def test_negated_soft_and_structural_mentions_are_clean(jd):
+    job = {'title': 'Java开发', 'company': '测试企业', 'jd': jd}
+    result = compute_outsourcing_columns(job, load_rules({}))
+    assert result['outsourcing_level'] == 'clean'
+    assert result['outsourcing_matches'] is None
+    assert detect_outsourcing_signals(job)['outsourcing'] is False
+
+
+@pytest.mark.parametrize('jd', [
+    '出差补贴齐全，需到客户现场',
+    '不出差，但需外派到客户现场',
+    '不定期出差',
+    '出差无补贴',
+    '无出差补贴，但需经常出差',
+    '现场办公，不接受远程',
+    '无固定工作地点，需到客户现场',
+    '不出差，现场办公',
+])
+def test_positive_soft_mentions_still_suspected(jd):
+    job = {'title': 'Java开发', 'company': '测试企业', 'jd': jd}
+    assert compute_outsourcing_columns(job, load_rules({}))['outsourcing_level'] == 'suspected'
+
+
+def test_negated_structural_title_clue_is_clean():
+    job = {'title': '非兼职工程师', 'company': '测试企业', 'jd': '自研产品开发'}
+    assert compute_outsourcing_columns(job, load_rules({}))['outsourcing_level'] == 'clean'
+
+
+def test_negated_驻场补贴_leaves_no_soft_or_structural_layer():
+    # The hard 驻场 hit inside 驻场补贴 is #574's scope; this change only
+    # removes the L2/L3 evidence for the negated mention.
+    job = {'title': 'Java开发', 'company': '测试企业', 'jd': '不出差，无驻场补贴'}
+    result = compute_outsourcing_columns(job, load_rules({}))
+    layers = json.loads(result['outsourcing_layers'] or '[]')
+    assert 'L2' not in layers
+    assert 'L3' not in layers
+def test_classify_reply_text_ignores_negated_hard_signals():
+    rules = load_rules({'outsourcing_rules': {'use_reply_history': True}})
+    for text in (
+        '我们不是外包公司，是自研团队',
+        '这个岗位非外包，不驻场',
+        '不涉及劳务派遣，正式编制',
+        '没有驻场要求，也不用外派',
+        '外包和驻场均不接受',
+        '并非一家人力外包公司',
+    ):
+        assert classify_reply_text(text, rules) == [], text
+
+
+def test_classify_reply_text_keeps_affirmative_hard_signals():
+    rules = load_rules({'outsourcing_rules': {'use_reply_history': True}})
+    keywords = [h['keyword'] for h in classify_reply_text('是外包岗位，需要驻场', rules)]
+    assert '外包' in keywords and '驻场' in keywords
+    # Mixed denial + affirmation: only the affirmed signal survives.
+    keywords = [
+        h['keyword']
+        for h in classify_reply_text('不是外包，但要驻场客户现场', rules)
+    ]
+    assert keywords == ['驻场']
+    # Bare post-negation without quantifier stays affirmative.
+    keywords = [h['keyword'] for h in classify_reply_text('驻场没有补贴', rules)]
+    assert keywords == ['驻场']
+    keywords = [h['keyword'] for h in classify_reply_text('不得不驻场开发', rules)]
+    assert keywords == ['驻场']

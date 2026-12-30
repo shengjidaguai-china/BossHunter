@@ -11,6 +11,7 @@ from copy import deepcopy
 import math
 import re
 from typing import Any
+import unicodedata
 
 
 from bosshunter.collection.capabilities import PLATFORM_LABELS
@@ -24,6 +25,45 @@ _ALLOWED_FIELDS = frozenset(
 )
 _MAX_AGENT_EVALUATIONS = 10
 _GREETING_URL_PATTERN = re.compile(r"(?i)(?:https?://|www\.|[a-z0-9-]+\.[a-z]{2,})(?:/[^\s]*)?")
+# Bidi embedding/override/isolate controls can make the confirmation UI show
+# different text than what would actually be sent to the HR.
+_BIDI_CONTROLS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
+def _reject_control_characters(field: str, text: str) -> None:
+    if any(unicodedata.category(char) == "Cc" or char in _BIDI_CONTROLS for char in text):
+        raise AgentRequestError(f"{field} 不能包含控制字符")
+# Bare IPv4 hosts have no alphabetic TLD, so the pattern above misses them.
+_GREETING_IPV4_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_@.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}"
+    r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![0-9]|\.[0-9])"
+    r"(?::\d{1,5})?(?:/[^\s]*)?"
+)
+_ZERO_WIDTH_CHARS = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad"))
+# Full-width spellings (ｅｘａｍｐｌｅ．ｃｏｍ) fold to ASCII. Deliberately
+# not NFKC: that also rewrites Chinese punctuation (，。) into ASCII, which
+# would break the URL boundary the patterns rely on.
+_FULLWIDTH_CHARS = {
+    **{0xFF21 + i: chr(0x41 + i) for i in range(26)},
+    **{0xFF41 + i: chr(0x61 + i) for i in range(26)},
+    **{0xFF10 + i: chr(0x30 + i) for i in range(10)},
+    **{ord(k): v for k, v in {"．": ".", "／": "/", "：": ":", "－": "-", "＿": "_",
+                               "～": "~", "？": "?", "＃": "#", "＠": "@", "․": "."}.items()},
+}
+# "example。com" uses the ideographic full stop as a dot. Only convert it
+# before a well-known TLD so prose like "熟悉Vue。React也熟练" stays prose.
+_IDEOGRAPHIC_DOT_PATTERN = re.compile(
+    r"(?i)(?<=[a-z0-9-])。(?=(?:com|cn|net|org|io|co|me|dev|app|xyz|top|site|"
+    r"online|info|biz|cc|tv|ai|tech|blog|shop|store|club|vip|pro|work|life|"
+    r"world|today|edu|gov|hk|tw|jp|kr|uk|de|fr|us|ca|au|in|sg)(?![a-z]))"
+)
+
+
+def _normalize_url_candidate_text(text: str) -> str:
+    """Fold full-width/zero-width spellings so URL detection cannot be dodged."""
+    normalized = text.translate(_FULLWIDTH_CHARS)
+    normalized = normalized.translate(_ZERO_WIDTH_CHARS)
+    return _IDEOGRAPHIC_DOT_PATTERN.sub(".", normalized)
 
 
 class AgentRequestError(ValueError):
@@ -47,6 +87,7 @@ def validate_agent_evaluations(value: Any, threshold: int) -> list[dict[str, Any
         job_id = item.get("job_id")
         if not isinstance(job_id, str) or not (job_id := job_id.strip()) or len(job_id) > 200:
             raise AgentRequestError("job_id 必须是非空且不超过 200 字的字符串")
+        _reject_control_characters("job_id", job_id)
         if job_id in seen_job_ids:
             raise AgentRequestError("同一岗位不能重复提交评分")
         seen_job_ids.add(job_id)
@@ -79,9 +120,11 @@ def _validated_agent_greeting(value: Any) -> str:
     if not isinstance(value, str):
         raise AgentRequestError("通过岗位必须提供 greeting 字符串")
     greeting = " ".join(value.split())
+    _reject_control_characters("greeting", greeting)
     if not 20 <= len(greeting) <= 150:
         raise AgentRequestError("greeting 必须在 20-150 字之间")
-    if _GREETING_URL_PATTERN.search(greeting):
+    candidate_text = _normalize_url_candidate_text(greeting)
+    if _GREETING_URL_PATTERN.search(candidate_text) or _GREETING_IPV4_PATTERN.search(candidate_text):
         raise AgentRequestError("greeting 不能包含网址；请由用户在确认时自行补充")
     return greeting
 
@@ -262,6 +305,7 @@ def _validated_string_list(field: str, value: Any) -> list[str]:
         cleaned = item.strip()
         if not cleaned or len(cleaned) > 120:
             raise AgentRequestError(f"{field} 包含空值或过长文本")
+        _reject_control_characters(field, cleaned)
         if cleaned not in result:
             result.append(cleaned)
     return result
@@ -270,7 +314,9 @@ def _validated_string_list(field: str, value: Any) -> list[str]:
 def _validated_optional_text(field: str, value: Any) -> str:
     if not isinstance(value, str) or len(value.strip()) > 60:
         raise AgentRequestError(f"{field} 必须是不超过 60 字的文本")
-    return value.strip()
+    cleaned = value.strip()
+    _reject_control_characters(field, cleaned)
+    return cleaned
 
 
 def _validated_number(field: str, value: Any, minimum: int, maximum: int) -> int:

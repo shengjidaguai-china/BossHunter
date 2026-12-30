@@ -16,6 +16,20 @@ from bosshunter.job_filters import (
 # ".*" (not ".+") so the bare placeholders 某公司/某企业/某集团 and
 # city-prefixed forms like 北京某公司 also match; real company names do not
 # place 某 directly before 公司/企业/集团.
+# Chinese mentions that do not offer an internship/management-trainee role:
+# negated hiring (不招实习生 / 非管培岗位 / 谢绝实习生), interns told not to
+# apply (实习生勿投), mentor roles (实习生导师 / 带教实习生), and a candidate's
+# past experience (实习经验优先). These are stripped before the substring
+# check so full-time titles are not hard-filtered. "非实习生勿投" (only
+# interns may apply) is deliberately not stripped and still counts.
+_NON_OFFERING_INTERNSHIP_MENTION = re.compile(
+    r"(?<!非)(?:实习|管培)生?(?:勿投|不要投递|不招)"
+    r"|(?:不招收|不招聘|不录用|不接受|不招|谢绝|拒绝|拒收|婉拒|严禁|禁止|不要|请勿|并非|不是|没有|非|无|勿)"
+    r"[\s　]*(?:实习|管培)(?!生勿投)生?(?:岗位|职位|岗)?"
+    r"|(?:带教|指导)(?:实习|管培)生?"
+    r"|(?:实习|管培)生?(?:导师|带教)"
+    r"|(?:实习|管培)生?[\s　]*(?:经验|经历|背景)"
+)
 _ANONYMOUS_COMPANY_PATTERN = re.compile(
     r"^(?:[\u4e00-\u9fff]{2,4})?某.*(?:公司|企业|集团)$"
 )
@@ -100,11 +114,29 @@ def salary_filter_result(salary: str, profile: dict) -> tuple[int, str]:
     return 100, "预筛通过"
 
 
+# Double negation: refusing non-interns ("不接受非实习生") means only
+# interns may apply, so it is an internship role despite the negation words.
+_ONLY_INTERNS_MENTION = re.compile(
+    r"(?:不接受|不招收?|不招聘|不录用|谢绝|拒绝|只招|仅招|只接受|仅接受)"
+    r"[\s　]*非[\s　]*(?:实习|管培)"
+)
+
+
 def is_internship_title(title: object) -> bool:
-    """Return whether a job title indicates an internship or management trainee role."""
+    """Return whether a job title indicates an internship or management trainee role.
+
+    The one shared title rule for prefilter and every platform collector:
+    English "intern" needs a word/CamelCase boundary (International and
+    Internal are full-time titles, AllIntern is not), and Chinese mentions
+    that do not offer a role (不招实习生 / 实习生勿投 / 实习生导师 /
+    实习经验优先) are stripped before the substring check.
+    """
     if not title:
         return False
     text = unicodedata.normalize("NFKC", str(title))
+    if _ONLY_INTERNS_MENTION.search(text):
+        return True
+    text = _NON_OFFERING_INTERNSHIP_MENTION.sub("", text)
     return (
         "实习" in text
         or "管培" in text

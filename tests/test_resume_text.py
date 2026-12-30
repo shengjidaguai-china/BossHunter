@@ -18,6 +18,22 @@ class SanitizeResumeTextTests(unittest.TestCase):
 		self.assertEqual(sanitize_resume_text(""), "")
 		self.assertEqual(sanitize_resume_text("\x00\x00"), "")
 
+	def test_strips_ansi_and_control_characters(self):
+		self.assertEqual(
+			sanitize_resume_text("# 张三\x1b[31m红色\x1b[0m\x07\x7f\x85"),
+			"# 张三红色",
+		)
+
+	def test_strips_bidi_controls(self):
+		self.assertEqual(
+			sanitize_resume_text("- 熟悉\u202e倒置\u202c文本\u2066隔离\u2069"),
+			"- 熟悉倒置文本隔离",
+		)
+
+	def test_keeps_structure_and_zwj_emoji(self):
+		text = "# 简历\r\n\t- 技能👩\u200d💻，熟悉 Python。"
+		self.assertEqual(sanitize_resume_text(text), text)
+
 
 class ResumeCacheBusterTests(unittest.TestCase):
 	def test_uses_integer_epoch_seconds(self):

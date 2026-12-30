@@ -220,6 +220,36 @@ class EnsureWorkbenchTests(unittest.TestCase):
         self.assertIn("启动失败", result.message)
         self.assertIn("address in use", result.log_tail)
 
+    def test_non_finite_or_non_positive_timeout_falls_back_to_default(self):
+        for timeout in (float("inf"), float("nan"), -1.0, 0.0, "bad", None, True):
+            with self.subTest(timeout=timeout):
+                process = FakeProcess()
+                result, _ = self._run(
+                    lambda port, timeout: ("unreachable", None),
+                    spawn=lambda *a: process,
+                    timeout=timeout,
+                )
+                self.assertFalse(result.ok)
+                self.assertIn("15 秒内未就绪", result.message)
+                self.assertTrue(process.terminated)
+
+    def test_oversized_timeout_is_clamped(self):
+        process = FakeProcess()
+        result = ensure_workbench(
+            self.dist_root,
+            self.port,
+            self.python_exe,
+            self.log_path,
+            timeout=1e308,
+            probe=lambda port, timeout: ("unreachable", None),
+            spawn=lambda *a: process,
+            sleep=lambda _seconds: None,
+            clock=iter(range(0, 1000, 100)).__next__,
+        )
+        self.assertFalse(result.ok)
+        self.assertIn("600 秒内未就绪", result.message)
+        self.assertTrue(process.terminated)
+
     def test_instance_mismatch_during_startup_fails_closed(self):
         process = FakeProcess()
         states = iter([("unreachable", None), ("healthy", {"status": "ok", "instance": "someone-else"})])
@@ -263,6 +293,13 @@ class LauncherCliTests(unittest.TestCase):
                 with patch("bosshunter.portable_launcher.ensure_workbench") as ensure, \
                      contextlib.redirect_stderr(stderr):
                     code = main(["--dist-root", tempfile.gettempdir(), f"--timeout={timeout}"])
+    def test_cli_rejects_invalid_timeout_without_starting(self):
+        for value in ("inf", "-inf", "nan", "0", "-1", "601", "1e308"):
+            with self.subTest(value=value):
+                stderr = io.StringIO()
+                with patch("bosshunter.portable_launcher.ensure_workbench") as ensure, \
+                     contextlib.redirect_stderr(stderr):
+                    code = main(["--dist-root", tempfile.gettempdir(), f"--timeout={value}"])
                 self.assertEqual(code, 2)
                 self.assertIn("Invalid timeout", stderr.getvalue())
                 ensure.assert_not_called()
