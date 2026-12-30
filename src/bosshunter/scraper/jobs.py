@@ -10,7 +10,10 @@ from __future__ import annotations
 import time
 
 from rich.console import Console
-from rich.progress import Progress, SpinnerColumn, TextColumn
+# Progress is a test patch seam: test_collection_safety and
+# test_scraper_background patch bosshunter.scraper.jobs.Progress to fake the
+# progress bar context, so the name must stay importable here.
+from rich.progress import Progress, SpinnerColumn, TextColumn  # noqa: F401
 
 from bosshunter.browser import close_tab, evaluate, navigate, new_tab, scroll, wait_for_load
 from bosshunter.cancellation import get_stop_event
