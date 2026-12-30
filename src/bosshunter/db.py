@@ -646,16 +646,23 @@ def shixiseng_detail_updates(conn: sqlite3.Connection, job: dict[str, Any]) -> t
     return row, updates
 
 
-def fill_shixiseng_job_details(conn: sqlite3.Connection, job: dict[str, Any], *, rules: Rules) -> bool:
-    """Fill missing fields while the caller owns a write transaction."""
-    row, updates = shixiseng_detail_updates(conn, job)
+def fill_shixiseng_job_details(
+    conn: sqlite3.Connection, row: sqlite3.Row | None, updates: dict[str, Any], *, rules: Rules,
+) -> bool:
+    """Write the result of ``shixiseng_detail_updates`` while the caller owns a write transaction.
+
+    The row was read before this transaction, so nothing is written if any field
+    being filled has changed since then.
+    """
     if row is None or not updates:
         return False
-    updates.update(compute_outsourcing_columns({**dict(row), **updates}, rules))
-    assignments = ", ".join(f"{field} = ?" for field in updates)
+    values = {**updates, **compute_outsourcing_columns({**dict(row), **updates}, rules)}
+    assignments = ", ".join(f"{field} = ?" for field in values)
+    unchanged = " AND ".join(f"{field} IS ?" for field in updates)
     cursor = conn.execute(
-        f"UPDATE jobs SET {assignments}, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL",
-        (*updates.values(), row["id"]),
+        f"UPDATE jobs SET {assignments}, updated_at = CURRENT_TIMESTAMP "
+        f"WHERE id = ? AND deleted_at IS NULL AND {unchanged}",
+        (*values.values(), row["id"], *(row[field] for field in updates)),
     )
     return cursor.rowcount == 1
 

@@ -337,6 +337,7 @@ class _SharedProcessor:
         self.error_records: list[dict[str, Any]] = []
         self.city_context = None
         self.last_receipt = {"sequence": 0, "inserted": False}
+        self.shixiseng_details: tuple[str, Any, dict[str, Any]] = ("", None, {})
 
     def bind_city(self, city, tracker) -> None:
         self.city_context = (city, tracker)
@@ -377,9 +378,12 @@ class _SharedProcessor:
             candidate.source_job_id,
             legacy_job_id=candidate.storage_id,
         )
-        if exists and not (
-            candidate.platform == "shixiseng" and shixiseng_detail_updates(self.conn, candidate.as_job_record())[1]
-        ):
+        row, updates = None, {}
+        if exists and candidate.platform == "shixiseng":
+            row, updates = shixiseng_detail_updates(self.conn, candidate.as_job_record())
+        # save() reuses this result for the same job instead of querying again.
+        self.shixiseng_details = (candidate.storage_id, row, updates)
+        if exists and not updates:
             self.progress.duplicate += 1
             self.event()
             return False
@@ -425,8 +429,9 @@ class _SharedProcessor:
                 job = candidate.as_job_record()
                 with self.conn:
                     inserted = insert_job_if_new(self.conn, job, rules=self.outsourcing_rules, commit=False)
-                    if not inserted:
-                        updated = fill_shixiseng_job_details(self.conn, job, rules=self.outsourcing_rules)
+                    inspected_id, row, updates = self.shixiseng_details
+                    if not inserted and inspected_id == candidate.storage_id:
+                        updated = fill_shixiseng_job_details(self.conn, row, updates, rules=self.outsourcing_rules)
                 self.last_receipt.update(inserted=inserted, updated=updated, job_id=candidate.storage_id)
             else:
                 inserted = insert_job_if_new(self.conn, candidate.as_job_record(), rules=self.outsourcing_rules)

@@ -186,6 +186,8 @@ def _detail_city(address: str, facts: str, cities: list[str], header: list[str])
 
     # The explicit work address outranks a city token in the header. A province
     # prefix may be followed by slashes, or run directly into the city name.
+    # 「吉林」既是省名也是市名：带「省」字时按省份剥离，再看后面的城市（吉林省/长春市 → 长春）；
+    # 不带「省」字时无法区分，按城市处理（吉林/长春市 → 吉林）。只有「吉林省」时视为城市未知。
     address = re.sub(r"^(?:(?![省市区县旗])[\u3400-\u9fff]){2,8}(?:省|自治区)[\s/／·]*", "", address, count=1)
     boundary = r"(?=$|市|[\s/／·,，、]|(?:(?![省市区县旗])[\u3400-\u9fff]){1,10}(?:区|县|旗))"
     for base in sorted(labels, key=len, reverse=True):

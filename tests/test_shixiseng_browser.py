@@ -24,7 +24,7 @@ from bosshunter.collection.platforms.shixiseng_browser import (
     next_results_page,
     search_url,
 )
-from bosshunter.db import get_active_platform_safety_lock, get_db, insert_job
+from bosshunter.db import get_active_platform_safety_lock, get_db, insert_job, shixiseng_detail_updates
 from bosshunter.platform_safety import PlatformSafetyStop
 from bosshunter.web import server
 from bosshunter.web.preflight import check_browser_connection
@@ -137,6 +137,9 @@ def test_readable_pages_are_collected_when_the_load_event_is_delayed(tmp_path):
     ("北京市海淀区省级研究中心", ["上海"], "", None),
     ("广东省深圳市南山区科技路", ["深圳"], "", "深圳"),
     ("吉林省/长春市/朝阳区", ["吉林"], "", None),
+    ("吉林省吉林市昌邑区", ["吉林"], "", "吉林"),
+    ("吉林/长春市", ["吉林"], "", "吉林"),
+    ("吉林省", ["吉林"], "", ""),
     ("中关村大街1号", ["上海"], "", ""),
     ("北京银行大厦", ["上海"], "", ""),
 ])
@@ -282,6 +285,44 @@ def test_recollection_fills_old_list_record_without_creating_a_duplicate(tmp_pat
         assert recycled["platforms"]["shixiseng"]["duplicate"] == 1
         [row] = db.execute("SELECT city, deleted_at FROM jobs").fetchall()
         assert row["city"] == "" and row["deleted_at"] is not None
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("changed_meanwhile", [False, True])
+def test_recollection_queries_details_once_and_never_overwrites_a_newer_value(tmp_path, changed_meanwhile):
+    db_path = tmp_path / "jobs.db"
+    db = get_db(db_path)
+    old_job = build_candidate({"url": JOB}, ["上海"], "Python", fallback_title="列表职位").as_job_record()
+    insert_job(db, old_job)
+    lookups = []
+
+    def lookup(conn, job):
+        found = shixiseng_detail_updates(conn, job)
+        lookups.append(job["source_job_id"])
+        if changed_meanwhile:
+            with db:
+                db.execute("UPDATE jobs SET city='杭州' WHERE id=?", (old_job["id"],))
+        return found
+
+    config = {"_workbench_stop_event": InstantEvent(), "profile": {"allow_internship": True}}
+    options = {
+        "platform_order": ["shixiseng"],
+        "platforms": {"shixiseng": {"cities": ["上海"], "keywords": ["Python"], "max_pages": 1}},
+    }
+    try:
+        with patch(
+            "bosshunter.collection.orchestrator.BrowserShixisengCollector",
+            side_effect=lambda config, conn: BrowserShixisengCollector(config, conn, runtime=FixtureRuntime()),
+        ), patch("bosshunter.collection.orchestrator.shixiseng_detail_updates", side_effect=lookup), patch(
+            "bosshunter.db.shixiseng_detail_updates", side_effect=lookup,
+        ):
+            result = CollectionOrchestrator(config, db_path=db_path).run(options)
+        assert lookups == ["inn_sample"]
+        [row] = db.execute("SELECT city, company FROM jobs").fetchall()
+        expected = ("杭州", "公司未知") if changed_meanwhile else ("上海", "示例公司")
+        assert tuple(row) == expected
+        assert result["platforms"]["shixiseng"]["duplicate"] == int(changed_meanwhile)
     finally:
         db.close()
 
