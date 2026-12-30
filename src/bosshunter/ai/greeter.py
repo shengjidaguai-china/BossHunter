@@ -609,8 +609,11 @@ def _generate_with_token_retry(
                 return result
         return None
     except AIRequestError as exc:
-        if exc.kind == "output_truncated":
-            _notify(config, f"{job['company']}｜{job['title']} 的招呼语回答被截断，正在增大输出 Token 上限后重试。")
+        if exc.kind in {"output_truncated", "reasoning_exhausted"}:
+            if exc.kind == "output_truncated":
+                _notify(config, f"{job['company']}｜{job['title']} 的招呼语回答被截断，正在增大输出 Token 上限后重试。")
+            else:
+                _notify(config, f"{job['company']}｜{job['title']} 的输出预算被推理耗尽，正在增大输出 Token 上限后重试招呼语。")
             compact = False
             ai_cfg = config.get("ai", {}) if isinstance(config.get("ai"), dict) else {}
             try:

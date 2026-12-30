@@ -691,6 +691,33 @@ def _request_score(
                     return ScoreOutcome(failure_detail="当前模型不接受调整后的输出 Token 设置")
                 else:
                     return ScoreOutcome(pause_reason=f"降低输出 Token 重试后失败：{retry_exc}")
+        elif exc.kind == "reasoning_exhausted":
+            # The model spent the whole completion budget on reasoning and
+            # returned no answer. Lowering max_tokens (as for output_limit)
+            # guarantees another empty reply, so retry with more headroom.
+            _notify(
+                config,
+                f"{job['company']}｜{job['title']} 的输出预算被推理耗尽，正在增大输出 Token 上限后重试。",
+            )
+            try:
+                configured_tokens = int(ai_cfg.get("scoring_max_tokens", 8192) or 8192)
+            except (TypeError, ValueError):
+                configured_tokens = 8192
+            retry_tokens = min(max(configured_tokens * 2, 16384), 65536)
+            try:
+                response = _call_claude(_build_scoring_prompt(job, resume, config), config, retry_tokens)
+            except AIRequestError as retry_exc:
+                if retry_exc.kind == "empty_response":
+                    response = None
+                elif retry_exc.kind in {
+                    "output_truncated",
+                    "output_limit",
+                    "context_limit",
+                    "reasoning_exhausted",
+                }:
+                    return ScoreOutcome(failure_detail="增大输出 Token 后仍未获得完整评分")
+                else:
+                    return ScoreOutcome(pause_reason=f"增大输出 Token 重试后失败：{retry_exc}")
         elif exc.kind == "context_limit":
             _notify(config, f"{job['company']}｜{job['title']} 内容较长，保留完整简历与JD，减少预留输出空间后重试评分。")
             try:
