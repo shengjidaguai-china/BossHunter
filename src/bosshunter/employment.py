@@ -32,6 +32,7 @@ _NON_INTERN_ROLE = re.compile(rf"非实习(?!{_CANDIDATE_INTERN_TAIL})")
 # not classified as internship; a separate real mention still counts.
 _NON_OFFERING_TITLE_MENTION = re.compile(
     rf"实习生?[\s　]*(?:导师|带教)|带教[\s　]*实习生?|实习{_CANDIDATE_INTERN_TAIL}"
+    r"|(?<!非)实习生?(?:勿投|不要投递)"
 )
 # Affirmative full-time role. 接受全职 means "also acceptable", and 非/不是/并非 negates it.
 _EXCLUSIVE_FULL_TIME_JOB = re.compile(

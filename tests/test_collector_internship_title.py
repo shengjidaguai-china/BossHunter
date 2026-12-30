@@ -6,7 +6,7 @@ import pytest
 from bosshunter.collection.platforms.job51 import _is_internship as job51_is_internship
 from bosshunter.collection.platforms.liepin import _is_internship as liepin_is_internship
 from bosshunter.collection.platforms.zhilian import _is_internship as zhilian_is_internship
-from bosshunter.employment import title_is_internship_role
+from bosshunter.ai.prefilter import is_internship_title
 
 
 @pytest.mark.parametrize("title", [
@@ -22,20 +22,22 @@ from bosshunter.employment import title_is_internship_role
     "高级工程师",
 ])
 def test_full_time_titles_are_not_internships(title):
-    assert title_is_internship_role(title) is False
+    assert is_internship_title(title) is False
 
 
 @pytest.mark.parametrize("title", [
     "Python实习生",
     "管培生",
     "Software Intern",
+    "AllIntern",
+    "不接受非实习生",
     "Internship Program",
     "非实习生勿投",
     "不招实习生，但招管培生",
     "实习生/正式工均可",
 ])
 def test_internship_titles_still_match(title):
-    assert title_is_internship_role(title) is True
+    assert is_internship_title(title) is True
 
 
 def test_all_collectors_share_the_gate():

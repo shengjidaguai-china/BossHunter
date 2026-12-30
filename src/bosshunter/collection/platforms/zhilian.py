@@ -41,7 +41,6 @@ from bosshunter.db import (
     prune_page_progress,
     upsert_page_progress,
 )
-from bosshunter.employment import title_is_internship_role
 from bosshunter.job_filters import matching_blocked_company, matching_deal_breaker
 from bosshunter.throttle import SendWindowChecker, should_take_day_off
 

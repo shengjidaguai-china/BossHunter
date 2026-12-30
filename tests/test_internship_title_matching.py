@@ -60,6 +60,9 @@ BOSS_INTERNSHIP_ONLY_CONFIG = {
         "BackendINTERNAL",
         "MobileINTERNET",
         "Ｉｎｔｅｒｎａｔｉｏｎａｌ Sales",
+        "实习生勿投",
+        "Python工程师（不招实习生）",
+        "实习生导师",
     ],
 )
 def test_english_words_containing_intern_are_not_falsely_blocked(title):
@@ -89,6 +92,7 @@ def test_english_words_containing_intern_are_not_falsely_blocked(title):
         "Intern-算法工程师",
         "AI_Intern_2027",
         "AIIntern",
+        "AllIntern",
         "DataIntern",
         "SummerInternship",
         "InternEngineer",

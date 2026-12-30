@@ -114,11 +114,29 @@ def salary_filter_result(salary: str, profile: dict) -> tuple[int, str]:
     return 100, "预筛通过"
 
 
+# Double negation: refusing non-interns ("不接受非实习生") means only
+# interns may apply, so it is an internship role despite the negation words.
+_ONLY_INTERNS_MENTION = re.compile(
+    r"(?:不接受|不招收?|不招聘|不录用|谢绝|拒绝|只招|仅招|只接受|仅接受)"
+    r"[\s　]*非[\s　]*(?:实习|管培)"
+)
+
+
 def is_internship_title(title: object) -> bool:
-    """Return whether a job title indicates an internship or management trainee role."""
+    """Return whether a job title indicates an internship or management trainee role.
+
+    The one shared title rule for prefilter and every platform collector:
+    English "intern" needs a word/CamelCase boundary (International and
+    Internal are full-time titles, AllIntern is not), and Chinese mentions
+    that do not offer a role (不招实习生 / 实习生勿投 / 实习生导师 /
+    实习经验优先) are stripped before the substring check.
+    """
     if not title:
         return False
     text = unicodedata.normalize("NFKC", str(title))
+    if _ONLY_INTERNS_MENTION.search(text):
+        return True
+    text = _NON_OFFERING_INTERNSHIP_MENTION.sub("", text)
     return (
         "实习" in text
         or "管培" in text
