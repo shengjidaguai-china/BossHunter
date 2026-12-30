@@ -110,11 +110,33 @@ class PiiRedactorTests(unittest.TestCase):
         self.assertIn("https://portfolio.example.org/zhangsan", summary)
         self.assertIn("13812345678", full_text)
 
+    def test_urls_with_11_digit_ids_or_at_handles_are_not_corrupted(self):
+        sample = (
+            "手机：13812345678\n"
+            "邮箱：alice@company.com\n"
+            "作品集：https://example.com/item/13812345678.html\n"
+            "博客：https://medium.com/@alice.dev/post\n"
+            "带参数网址：https://example.com/u@foo.com/view\n"
+        )
+        redacted, _ = pii_redactor.redact_resume_pii(sample, reversible=False)
+        self.assertIn("[手机号已脱敏]", redacted)
+        self.assertIn("[邮箱已脱敏]", redacted)
+        self.assertIn("https://example.com/item/13812345678.html", redacted)
+        self.assertIn("https://medium.com/@alice.dev/post", redacted)
+        self.assertIn("https://example.com/u@foo.com/view", redacted)
+
+        rev_redacted, mapping = pii_redactor.redact_resume_pii(sample, reversible=True)
+        self.assertNotIn("alice@company.com", rev_redacted)
+        self.assertIn("https://example.com/item/13812345678.html", rev_redacted)
+        restored = pii_redactor.restore_resume_pii(rev_redacted, mapping)
+        self.assertEqual(restored, sample)
+
+    @patch("bosshunter.ai.resume.new_tab", return_value=None)
     @patch("bosshunter.ai.resume._render_pdf", return_value=False)
     @patch("bosshunter.ai.resume._call_claude")
     @patch("bosshunter.ai.resume.get_db")
     def test_generate_tailored_resume_redacts_prompt_and_restores_locally(
-        self, get_db, call_claude, render_pdf
+        self, get_db, call_claude, render_pdf, _new_tab
     ):
         db = Mock()
         db.execute.return_value.fetchone.return_value = {

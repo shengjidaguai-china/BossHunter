@@ -1,26 +1,80 @@
 #!/bin/bash
 # BossHunter macOS stop helper.
-# Stops the local workbench (port 8686), CDP proxy (port 3456), and background processes.
+# Verifies PID, launch identity, executable path, and process start time before
+# terminating only processes owned by this BossHunter repository instance.
 
 set -u
 
-echo "[BossHunter] 正在关闭 BossHunter 服务..."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+LAUNCHER_CTRL="$REPO_ROOT/src/bosshunter/macos_launcher.py"
 
-# 1. 查找并停止占用 8686 (web) 和 3456 (cdp-proxy) 的端口进程
-PIDS=$(lsof -ti :8686 -ti :3456 2>/dev/null || true)
-if [ -n "$PIDS" ]; then
-	kill $PIDS 2>/dev/null || true
-	sleep 0.5
-	REMAINING=$(lsof -ti :8686 -ti :3456 2>/dev/null || true)
-	if [ -n "$REMAINING" ]; then
-		kill -9 $REMAINING 2>/dev/null || true
-	fi
+WEB_PORT="${BOSSHUNTER_WEB_PORT:-8686}"
+PROXY_PORT="${BOSSHUNTER_BROWSER_PROXY_PORT:-${CDP_PROXY_PORT:-3456}}"
+STATE_FILE="${BOSSHUNTER_STATE_FILE:-}"
+CUSTOM_PYTHON=""
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--port)
+			if [ "$#" -lt 2 ]; then
+				echo "[BossHunter] --port requires a value." >&2
+				exit 1
+			fi
+			WEB_PORT="$2"
+			shift
+			;;
+		--proxy-port)
+			if [ "$#" -lt 2 ]; then
+				echo "[BossHunter] --proxy-port requires a value." >&2
+				exit 1
+			fi
+			PROXY_PORT="$2"
+			shift
+			;;
+		--state-file)
+			if [ "$#" -lt 2 ]; then
+				echo "[BossHunter] --state-file requires a value." >&2
+				exit 1
+			fi
+			STATE_FILE="$2"
+			shift
+			;;
+		--python-path)
+			if [ "$#" -lt 2 ]; then
+				echo "[BossHunter] --python-path requires a value." >&2
+				exit 1
+			fi
+			CUSTOM_PYTHON="$2"
+			shift
+			;;
+		*)
+			echo "[BossHunter] Unknown argument: $1" >&2
+			exit 1
+			;;
+	esac
+	shift
+done
+
+CTRL_PYTHON=""
+if [ -n "$CUSTOM_PYTHON" ] && [ -x "$CUSTOM_PYTHON" ]; then
+	CTRL_PYTHON="$CUSTOM_PYTHON"
+elif [ -x "$REPO_ROOT/.venv/bin/python" ]; then
+	CTRL_PYTHON="$REPO_ROOT/.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+	CTRL_PYTHON="$(command -v python3)"
 fi
 
-# 2. 终止可能残留的后台进程与 BossHunter 专用调试浏览器（不影响个人日常浏览器）
-pkill -f "bosshunter\.main web" 2>/dev/null || true
-pkill -f "cdp-proxy\.mjs" 2>/dev/null || true
-pkill -f "user-data-dir=.*\.bosshunter-chrome" 2>/dev/null || true
+if [ -z "$CTRL_PYTHON" ] || [ ! -f "$LAUNCHER_CTRL" ]; then
+	echo "[BossHunter] 无法找到 Python 实例核验控制器，无法确认进程归属，已拒绝停止。" >&2
+	exit 1
+fi
 
-echo "[BossHunter] 服务已完全关闭。"
+echo "[BossHunter] 正在核验并关闭当前 BossHunter 实例服务..."
 
+STOP_ARGS=(stop --repo-root "$REPO_ROOT" --web-port "$WEB_PORT" --proxy-port "$PROXY_PORT")
+if [ -n "$STATE_FILE" ]; then
+	STOP_ARGS+=(--state-file "$STATE_FILE")
+fi
+
+exec "$CTRL_PYTHON" "$LAUNCHER_CTRL" "${STOP_ARGS[@]}"

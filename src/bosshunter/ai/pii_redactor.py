@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from bosshunter.ai.credentials import get_ai_base_url
 from bosshunter.ai.local_cli import is_local_ai
 
+_URL_SPAN_RE = re.compile(r"https?://[^\s)>）】]+", re.IGNORECASE)
 _ID_CARD_RE = re.compile(
     r"(?<![0-9A-Za-z])[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])"
     r"(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![0-9A-Za-z])"
@@ -69,6 +70,21 @@ def _next_placeholder(kind: str, idx: int, source_text: str) -> tuple[str, int]:
             return token, idx
 
 
+def _apply_redaction_preserving_urls(text: str, transform) -> str:
+    """Apply PII pattern replacements only outside http/https URLs."""
+    parts: list[str] = []
+    last = 0
+    for match in _URL_SPAN_RE.finditer(text):
+        start, end = match.span()
+        if start > last:
+            parts.append(transform(text[last:start]))
+        parts.append(match.group(0))
+        last = end
+    if last < len(text):
+        parts.append(transform(text[last:]))
+    return "".join(parts)
+
+
 def redact_resume_pii(text: str, *, reversible: bool = False) -> tuple[str, dict[str, str]]:
     """Redact Chinese ID card numbers, email addresses, and mobile numbers.
 
@@ -79,10 +95,13 @@ def redact_resume_pii(text: str, *, reversible: bool = False) -> tuple[str, dict
         return "", {}
 
     if not reversible:
-        redacted = text
-        for pattern, placeholder in _STATIC_REPLACEMENTS:
-            redacted = pattern.sub(placeholder, redacted)
-        return redacted, {}
+        def _static_transform(segment: str) -> str:
+            out = segment
+            for pattern, placeholder in _STATIC_REPLACEMENTS:
+                out = pattern.sub(placeholder, out)
+            return out
+
+        return _apply_redaction_preserving_urls(text, _static_transform), {}
 
     original_to_token: dict[str, str] = {}
     token_to_original: dict[str, str] = {}
@@ -102,9 +121,12 @@ def redact_resume_pii(text: str, *, reversible: bool = False) -> tuple[str, dict
 
         return _replacer
 
-    redacted = _ID_CARD_RE.sub(_replace_with_token("id_card"), text)
-    redacted = _EMAIL_RE.sub(_replace_with_token("email"), redacted)
-    redacted = _PHONE_RE.sub(_replace_with_token("phone"), redacted)
+    def _reversible_transform(segment: str) -> str:
+        out = _ID_CARD_RE.sub(_replace_with_token("id_card"), segment)
+        out = _EMAIL_RE.sub(_replace_with_token("email"), out)
+        return _PHONE_RE.sub(_replace_with_token("phone"), out)
+
+    redacted = _apply_redaction_preserving_urls(text, _reversible_transform)
     return redacted, token_to_original
 
 

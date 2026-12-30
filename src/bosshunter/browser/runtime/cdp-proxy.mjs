@@ -17,6 +17,8 @@ const COMMON_PORTS = String(process.env.BOSSHUNTER_CHROME_PORTS || '9222,9229,93
   .map((value) => parseInt(value.trim(), 10))
   .filter((value) => value > 0 && value < 65536);
 const RUNTIME_NAME = 'bosshunter';
+const INSTANCE_ID = process.env.BOSSHUNTER_INSTANCE_ID || null;
+const LAUNCH_ID = process.env.BOSSHUNTER_LAUNCH_ID || null;
 
 let ws = null;
 let cmdId = 0;
@@ -349,8 +351,10 @@ async function enablePortGuard(sessionId) {
       patterns: [
         { urlPattern: `http://127.0.0.1:${chromePort}/*`, requestStage: 'Request' },
         { urlPattern: `http://localhost:${chromePort}/*`, requestStage: 'Request' },
+        { urlPattern: `http://[::1]:${chromePort}/*`, requestStage: 'Request' },
         { urlPattern: `http://127.0.0.1:${PORT}/*`, requestStage: 'Request' },
         { urlPattern: `http://localhost:${PORT}/*`, requestStage: 'Request' },
+        { urlPattern: `http://[::1]:${PORT}/*`, requestStage: 'Request' },
       ],
     }, sessionId);
     portGuardedSessions.add(sessionId);
@@ -426,7 +430,7 @@ const ALLOWED_HOSTS = new Set([
   '[::1]',
 ]);
 const SENSITIVE_DIR_SEGMENTS = new Set(['.ssh', '.gnupg', '.aws', '.config', '.kube']);
-const FORBIDDEN_SYSTEM_PREFIXES = ['/etc/', '/System/', '/usr/', '/bin/', '/sbin/'];
+const FORBIDDEN_SYSTEM_PREFIXES = ['/etc/', '/private/etc/', '/System/', '/Library/', '/Applications/', '/usr/', '/bin/', '/sbin/', '/private/var/root/'];
 
 function validateLocalRequest(req, pathname) {
   const remoteAddress = req.socket?.remoteAddress || '';
@@ -453,13 +457,18 @@ function writeArtifactSafely(filePath, buffer, allowedExts) {
     err.statusCode = 400;
     throw err;
   }
-  const normalizedForCheck = resolved.replace(/\\/g, '/');
+  let realParent = path.dirname(resolved);
+  try {
+    realParent = fs.realpathSync(realParent);
+  } catch {}
+  const canonicalTarget = path.join(realParent, path.basename(resolved));
+  const normalizedForCheck = canonicalTarget.replace(/\\/g, '/');
   if (FORBIDDEN_SYSTEM_PREFIXES.some((prefix) => normalizedForCheck.startsWith(prefix))) {
     const err = new Error('Refusing to write artifact to a system directory');
     err.statusCode = 400;
     throw err;
   }
-  const segments = resolved.split(path.sep);
+  const segments = canonicalTarget.split(path.sep);
   if (segments.some((seg) => SENSITIVE_DIR_SEGMENTS.has(seg))) {
     const err = new Error('Refusing to write artifact to a sensitive directory');
     err.statusCode = 400;
@@ -467,7 +476,7 @@ function writeArtifactSafely(filePath, buffer, allowedExts) {
   }
   const flags = fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC
     | (fs.constants.O_NOFOLLOW || 0);
-  const fd = fs.openSync(resolved, flags, 0o600);
+  const fd = fs.openSync(canonicalTarget, flags, 0o600);
   try {
     fs.writeFileSync(fd, buffer);
   } finally {
@@ -488,7 +497,20 @@ const server = http.createServer(async (req, res) => {
   try {
     if (pathname === '/health') {
       const connected = Boolean(ws && (ws.readyState === WS.OPEN || ws.readyState === 1));
-      sendJson(res, { status: 'ok', runtime: RUNTIME_NAME, connected, sessions: sessions.size, chromePort, browserProduct: chromeProduct, browserName: chromeName, portGuard: ENABLE_PORT_GUARD });
+      const payload = {
+        status: 'ok',
+        runtime: RUNTIME_NAME,
+        connected,
+        sessions: sessions.size,
+        chromePort,
+        browserProduct: chromeProduct,
+        browserName: chromeName,
+        portGuard: ENABLE_PORT_GUARD,
+        pid: process.pid,
+      };
+      if (INSTANCE_ID) payload.instance = INSTANCE_ID;
+      if (LAUNCH_ID) payload.launchId = LAUNCH_ID;
+      sendJson(res, payload);
       return;
     }
 

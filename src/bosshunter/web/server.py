@@ -13,6 +13,7 @@ from ipaddress import ip_address
 from urllib.parse import urlsplit
 import math
 import mimetypes
+import os
 import random
 import socket
 import sys
@@ -1243,7 +1244,16 @@ task_runner._executors.update({
 def health():
 	# instance identifies the runtime directory so portable launchers never
 	# mistake another workbench for their own package instance.
-	return _json_response({"status": "ok", "version": __version__, "instance": workbench_instance_id(BASE_DIR)})
+	payload = {
+		"status": "ok",
+		"version": __version__,
+		"instance": workbench_instance_id(BASE_DIR),
+	}
+	launch_id = os.environ.get("BOSSHUNTER_LAUNCH_ID", "").strip()
+	if launch_id:
+		payload["launch_id"] = launch_id
+		payload["pid"] = os.getpid()
+	return _json_response(payload)
 
 
 # ─── Dashboard APIs ──────────────────────────────────────
@@ -1719,6 +1729,12 @@ def api_browser_open_platform():
 	body = request.json if isinstance(request.json, dict) else {}
 	platform = str(body.get("platform") or "boss").strip().lower()
 	only_if_unlogged = bool(body.get("only_if_unlogged", False))
+	active = task_runner.status().get("active")
+	if active and active.get("mode") in {"full", "collect", "send", "monitor"}:
+		return _json_response(
+			{"ok": False, "error": f"当前正在运行{active.get('label') or '浏览器任务'}，请等待或停止后再切换浏览器标签页"},
+			409,
+		)
 	try:
 		from bosshunter.browser.diagnostics import ensure_platform_tab
 

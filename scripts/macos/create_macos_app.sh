@@ -75,31 +75,42 @@ set repoDir to "$REPO_ROOT"
 set browserApp to "$BROWSER_APP"
 set startScript to repoDir & "/scripts/macos/start_bosshunter.sh"
 set stopScript to repoDir & "/scripts/macos/stop_bosshunter.sh"
+set ctrlScript to repoDir & "/src/bosshunter/macos_launcher.py"
+set venvPython to repoDir & "/.venv/bin/python"
 set profileDir to POSIX path of (path to home folder) & ".bosshunter-chrome"
 
-set isRunning to false
+set ctrlPython to "python3"
 try
-	set checkCmd to "lsof -i :8686 | grep LISTEN"
-	set res to do shell script checkCmd
-	if res is not "" then
-		set isRunning to true
-	end if
+	do shell script "test -x " & quoted form of venvPython
+	set ctrlPython to venvPython
 end try
 
-if isRunning then
-	set actionChoice to button returned of (display dialog "BossHunter 当前正在后台运行中。" & return & return & "请选择要执行的操作：" buttons {"取消", "打开工作台", "关闭退出"} default button "打开工作台" with title "BossHunter" with icon note)
+set statusJson to ""
+try
+	set statusJson to do shell script quoted form of ctrlPython & " " & quoted form of ctrlScript & " status --repo-root " & quoted form of repoDir & " --json"
+end try
+
+set isRunning to false
+set hasConflict to false
+set isBrowserRunning to false
+if statusJson contains "\"running\": true" then
+	set isRunning to true
+else if statusJson contains "\"conflict\": true" then
+	set hasConflict to true
+end if
+if statusJson contains "\"browser_running\": true" then
+	set isBrowserRunning to true
+end if
+
+if hasConflict then
+	display dialog "检测到端口 8686 已被其他服务或非当前目录的实例占用，无法确认属于本 BossHunter 实例。" & return & return & "请先关闭占用程序或改用其他端口启动。" buttons {"确定"} default button "确定" with title "BossHunter" with icon caution
+else if isRunning then
+	set actionChoice to button returned of (display dialog "BossHunter（当前目录实例）正在后台运行中。" & return & return & "请选择要执行的操作：" buttons {"取消", "打开工作台", "关闭退出"} default button "打开工作台" with title "BossHunter" with icon note)
 	if actionChoice is "打开工作台" then
-		set hasDebugBrowser to false
-		try
-			set dbgRes to do shell script "lsof -i :9222 | grep LISTEN"
-			if dbgRes is not "" then
-				set hasDebugBrowser to true
-			end if
-		end try
-		if hasDebugBrowser then
+		if isBrowserRunning then
 			try
 				do shell script "curl -sS --noproxy '127.0.0.1,localhost' --max-time 5 -X POST -H 'Content-Type: application/json' -d '{\"platform\":\"workbench\",\"only_if_unlogged\":false}' http://127.0.0.1:8686/api/browser/open-platform >/dev/null 2>&1 || true"
-				do shell script "curl -sS --noproxy '127.0.0.1,localhost' --max-time 8 -X POST -H 'Content-Type: application/json' -d '{\"platform\":\"boss\",\"only_if_unlogged\":true}' http://127.0.0.1:8686/api/browser/open-platform >/dev/null 2>&1 || true"
+				do shell script "curl -sS --noproxy '127.0.0.1,localhost' --max-time 20 -X POST -H 'Content-Type: application/json' -d '{\"platform\":\"boss\",\"only_if_unlogged\":true}' http://127.0.0.1:8686/api/browser/open-platform >/dev/null 2>&1 || true"
 				do shell script "open -a " & quoted form of browserApp
 			on error
 				do shell script "open -na " & quoted form of browserApp & " --args --remote-debugging-port=9222 --user-data-dir=" & quoted form of profileDir & " " & quoted form of "http://127.0.0.1:8686/"
@@ -109,8 +120,12 @@ if isRunning then
 			do shell script "BOSS_HUNTER_CHROME=" & quoted form of browserApp & " /bin/bash " & quoted form of startScript & " </dev/null >/dev/null 2>&1 &"
 		end if
 	else if actionChoice is "关闭退出" then
-		do shell script "/bin/bash " & quoted form of stopScript
-		display notification "BossHunter 服务已安全关闭。" with title "BossHunter"
+		try
+			do shell script "/bin/bash " & quoted form of stopScript
+			display notification "BossHunter 服务已安全关闭。" with title "BossHunter"
+		on error errMsg
+			display dialog "关闭 BossHunter 时未能确认部分进程归属，已保护其他服务不予误杀：" & return & return & errMsg buttons {"确定"} default button "确定" with title "BossHunter" with icon caution
+		end try
 	end if
 else
 	display notification "正在启动 BossHunter 与 ${BROWSER_LABEL} 专用窗口..." with title "BossHunter"

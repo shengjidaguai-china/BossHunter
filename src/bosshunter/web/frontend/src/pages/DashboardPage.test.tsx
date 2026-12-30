@@ -663,4 +663,30 @@ describe('DashboardPage safe job link actions', () => {
     expect(openSpy).toHaveBeenCalledWith('https://www.zhipin.com/job_detail/abc.html', '_blank', 'noopener,noreferrer')
     openSpy.mockRestore()
   })
+
+  it('offers one-click BOSS tab reopen button when preflight reports unlogged BOSS tab', async () => {
+    preflightResponse = () => jsonResponse({
+      ok: false,
+      checks: [{
+        id: 'boss_login',
+        title: 'BOSS 直聘登录',
+        status: 'warning',
+        message: 'BOSS 直聘尚未登录',
+        detail: '请点击「打开 BOSS 直聘」完成登录。',
+        action: 'browser',
+      }],
+    })
+    render(<DashboardPage view="workbench" />)
+    fireEvent.click(await screen.findByRole('button', { name: '全流程预检' }))
+    const openBtn = await screen.findByRole('button', { name: '打开 BOSS 直聘' })
+    fireEvent.click(openBtn)
+    await waitFor(() => {
+      const openCall = fetchMock.mock.calls.find(([url]) => url === '/api/browser/open-platform')
+      expect(openCall).toBeTruthy()
+      expect(JSON.parse(String((openCall?.[1] as RequestInit)?.body))).toEqual({
+        platform: 'boss',
+        only_if_unlogged: false,
+      })
+    })
+  })
 })

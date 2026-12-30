@@ -1,9 +1,16 @@
 from pathlib import Path
 import os
+import socket
 import subprocess
 import tempfile
 import time
 import unittest
+
+
+def _free_port() -> int:
+	with socket.socket() as sock:
+		sock.bind(("127.0.0.1", 0))
+		return int(sock.getsockname()[1])
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +79,11 @@ class MacOSLauncherTests(unittest.TestCase):
 			# macOS tempdirs live behind the /var -> /private/var symlink; hand the
 			# launcher the canonical path so argv equality checks are meaningful.
 			resolved_python = str(fake_python.resolve())
+			env = dict(os.environ)
+			env["BOSSHUNTER_WEB_PORT"] = str(_free_port())
+			env["BOSSHUNTER_BROWSER_PROXY_PORT"] = str(_free_port())
+			env["BOSSHUNTER_DEBUG_PORT"] = str(_free_port())
+			env["BOSSHUNTER_STATE_FILE"] = str(Path(tmp) / "state.json")
 
 			proc = subprocess.Popen(
 				[
@@ -83,6 +95,7 @@ class MacOSLauncherTests(unittest.TestCase):
 				],
 				stdout=subprocess.DEVNULL,
 				stderr=subprocess.DEVNULL,
+				env=env,
 			)
 			try:
 				calls = self._wait_for_calls(log_path)
@@ -125,6 +138,10 @@ class MacOSLauncherTests(unittest.TestCase):
 
 			env = dict(os.environ)
 			env["PATH"] = f"{shim_dir}{os.pathsep}{env.get('PATH', '')}"
+			env["BOSSHUNTER_WEB_PORT"] = str(_free_port())
+			env["BOSSHUNTER_BROWSER_PROXY_PORT"] = str(_free_port())
+			env["BOSSHUNTER_DEBUG_PORT"] = str(_free_port())
+			env["BOSSHUNTER_STATE_FILE"] = str(Path(tmp) / "state.json")
 			# A repo-relative .venv would win over python3 but not over the PATH
 			# shim, so the empty-prefix branch is the one actually exercised.
 			proc = subprocess.Popen(
