@@ -1062,9 +1062,11 @@ def _open_conversation(job: dict, config: dict) -> str | None:
                 if _wait_or_stop(config, 2):
                     close_tab(target_id)
                     return None
-                # Verify we're actually on a chat page (job detail pages also contain zhipin.com).
+                # Verify we're in a chat page (parsed host + path, not
+                # substrings: a look-alike or non-chat page must retry /
+                # fall back to the chat list, never run chat logic).
                 info = get_page_info(target_id)
-                if info and "chat" in (info.get("url") or ""):
+                if info and _is_boss_chat_url(info.get("url")):
                     return target_id
 
             close_tab(target_id)
