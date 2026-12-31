@@ -159,6 +159,16 @@ def normalize_ai_error(exc: Exception, response: object | None = None) -> AIRequ
         "限流",
         "频率限制",
     )
+    reasoning_exhausted_markers = (
+        # Gateways such as WorkBuddy return 502 when the model spends the
+        # entire completion budget on reasoning and leaves no answer text.
+        "spent on reasoning",
+        "empty reply",
+        "answered nothing",
+        "ask for less reasoning",
+        "用于推理",
+        "推理耗尽",
+    )
 
     # 判定顺序：明确的 401/403 状态最先归为鉴权——错误体关键词只是启发式，401+「额度」类
     # 混排错误体不应误导恢复建议。其后额度/限流先于上下文：真实错误体常混排多种提示（如
@@ -172,6 +182,12 @@ def normalize_ai_error(exc: Exception, response: object | None = None) -> AIRequ
         return AIRequestError("rate_limit", "AI 服务触发请求或 Token 频率限制", status_code)
     if any(marker in raw for marker in context_markers):
         return AIRequestError("context_limit", "请求内容超过当前模型的上下文限制", status_code)
+    if any(marker in raw for marker in reasoning_exhausted_markers):
+        return AIRequestError(
+            "reasoning_exhausted",
+            "模型把输出预算全部用于推理，未返回正文；请关闭推理或增大输出 Token 上限",
+            status_code,
+        )
     if any(marker in raw for marker in output_limit_markers):
         return AIRequestError("output_limit", "当前模型不接受设置的输出 Token 上限", status_code)
     if isinstance(exc, httpx.InvalidURL):
@@ -325,9 +341,22 @@ def _openai_thinking_strategies(
         # consistently accept Anthropic's explicit enabled parameter.
         return [({}, expanded_tokens)]
     if mode == "disabled":
-        strategies = [({"thinking": {"type": "disabled"}}, max_tokens)]
+        # OpenAI-compatible gateways generally ignore Anthropic's `thinking`
+        # field. Also ask for `reasoning_effort=none`; otherwise a reasoning
+        # model can spend the whole output budget before answering and the
+        # gateway returns an empty reply (WorkBuddy 502).
+        disabled_overrides = {
+            "thinking": {"type": "disabled"},
+            "reasoning_effort": "none",
+        }
+        strategies = [(dict(disabled_overrides), max_tokens)]
         if expanded_tokens != max_tokens:
-            strategies.append(({"thinking": {"type": "disabled"}}, expanded_tokens))
+            strategies.append((dict(disabled_overrides), expanded_tokens))
+        # A gateway may reject either optional parameter; keep a plain request
+        # as the last resort instead of failing the whole scoring batch.
+        strategies.append(({}, max_tokens))
+        if expanded_tokens != max_tokens:
+            strategies.append(({}, expanded_tokens))
         return strategies
     if mode == "auto":
         strategies = [({"thinking": {"type": "disabled"}}, max_tokens)]
@@ -776,7 +805,7 @@ def call_openai_compatible_text(
         record(status="invalid_config")
         raise AIRequestError("invalid_config", "请选择有效的输出 Token 参数")
     for overrides, token_limit in strategies:
-        if thinking_rejected and "thinking" in overrides:
+        if thinking_rejected and ("thinking" in overrides or "reasoning_effort" in overrides):
             continue
         fallback = mode == "auto" and not effort and "thinking" not in overrides
         response = None

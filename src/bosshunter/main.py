@@ -326,5 +326,32 @@ def web(ctx: click.Context, port: int, no_open: bool) -> None:
     run_server(host="127.0.0.1", port=port, open_browser=not no_open)
 
 
+@cli.command()
+@click.option("--include-chrome", is_flag=True, help="同时关闭 BossHunter 专用 Chrome 窗口")
+@click.option("--dry-run", is_flag=True, help="只显示将关闭的进程，不实际关闭")
+def stop(include_chrome: bool, dry_run: bool) -> None:
+    """关闭 BossHunter 后台（工作台 + 浏览器运行时）"""
+    from bosshunter.process_control import stop_background
+
+    result = stop_background(include_chrome=include_chrome, dry_run=dry_run)
+    targets = result["targets"]
+    if not targets:
+        console.print("[green]✓[/green] 没有发现正在运行的后台进程")
+        return
+    if dry_run:
+        console.print(f"[bold]将关闭 {len(targets)} 个进程：[/bold]")
+        for proc in targets:
+            console.print(f"  [dim]{proc.pid}[/dim] {proc.name}  {proc.cmd[:120]}")
+        return
+    console.print(f"[green]✓[/green] 已关闭 {result['stopped']}")
+    remaining = result["remaining"]
+    if remaining:
+        console.print(f"[yellow]仍有 {len(remaining)} 个进程未关闭，请重试或手动结束：[/yellow]")
+        for proc in remaining:
+            console.print(f"  [dim]{proc.pid}[/dim] {proc.name}  {proc.cmd[:120]}")
+        raise SystemExit(1)
+    console.print("[dim]可用 netstat -ano | findstr :8686 再次确认[/dim]")
+
+
 if __name__ == "__main__":
     cli()

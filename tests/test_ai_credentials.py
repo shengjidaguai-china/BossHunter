@@ -2,6 +2,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
+
 from bosshunter.ai import credentials
 
 
@@ -490,6 +492,68 @@ class AnthropicCredentialTests(unittest.TestCase):
         self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer deepseek-secret")
         self.assertEqual(post.call_args.kwargs["json"]["model"], "provider-current-model")
         self.assertFalse(post.call_args.kwargs["trust_env"])
+
+    def test_openai_disabled_thinking_requests_reasoning_effort_none(self):
+        class CompletionResponse:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"choices": [{"message": {"content": "ok"}}]}
+
+        config = {
+            "ai": {
+                "service": "custom",
+                "provider": "openai_compatible",
+                "model": "provider-current-model",
+                "base_url": "https://gateway.example/v1",
+                "api_key": "secret",
+                "thinking": "disabled",
+            }
+        }
+        with patch("bosshunter.ai.credentials.httpx.post", return_value=CompletionResponse()) as post:
+            result = credentials.call_openai_compatible_text("prompt", config, 8192)
+
+        self.assertEqual(result, "ok")
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(payload["reasoning_effort"], "none")
+        self.assertEqual(payload["max_tokens"], 8192)
+
+    def test_openai_disabled_thinking_falls_back_when_optional_parameters_are_rejected(self):
+        class CompletionResponse:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"choices": [{"message": {"content": "ok"}}]}
+
+        request = httpx.Request("POST", "https://gateway.example/v1/chat/completions")
+        rejected = httpx.Response(
+            400,
+            request=request,
+            json={"error": {"message": "Unsupported parameter: reasoning_effort"}},
+        )
+        config = {
+            "ai": {
+                "service": "custom",
+                "provider": "openai_compatible",
+                "model": "provider-current-model",
+                "base_url": "https://gateway.example/v1",
+                "api_key": "secret",
+                "thinking": "disabled",
+            }
+        }
+        with patch(
+            "bosshunter.ai.credentials.httpx.post",
+            side_effect=[rejected, CompletionResponse()],
+        ) as post:
+            result = credentials.call_openai_compatible_text("prompt", config, 8192)
+
+        self.assertEqual(result, "ok")
+        self.assertEqual(post.call_count, 2)
+        fallback_payload = post.call_args_list[1].kwargs["json"]
+        self.assertNotIn("reasoning_effort", fallback_payload)
+        self.assertNotIn("thinking", fallback_payload)
 
     def test_deepseek_shorthand_model_is_resolved_before_chat_request(self):
         class ModelsResponse:

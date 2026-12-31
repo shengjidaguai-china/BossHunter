@@ -77,6 +77,28 @@ class AiCredentialErrorTests(unittest.TestCase):
         self.assertEqual(normalized.kind, "context_limit")
         self.assertIn("上下文限制", normalized.user_message)
 
+    def test_reasoning_exhaustion_is_not_misclassified_as_output_limit(self):
+        request = httpx.Request("POST", "https://gateway.example/chat/completions")
+        response = httpx.Response(
+            502,
+            request=request,
+            json={
+                "error": {
+                    "message": (
+                        "WorkBuddy: an empty reply (the model answered nothing) — "
+                        "the whole output spent on reasoning (the request's limit was "
+                        "8192 tokens: raise max_tokens in the agent, or ask for less reasoning)"
+                    )
+                }
+            },
+        )
+        error = httpx.HTTPStatusError("502 Bad Gateway", request=request, response=response)
+
+        normalized = credentials.normalize_ai_error(error, response)
+
+        self.assertEqual(normalized.kind, "reasoning_exhausted")
+        self.assertIn("推理", normalized.user_message)
+
     def test_openai_truncated_response_is_reported_separately(self):
         request = httpx.Request("POST", "https://api.deepseek.com/chat/completions")
         response = httpx.Response(
@@ -644,6 +666,42 @@ class ScorerTokenResilienceTests(unittest.TestCase):
         self.assertEqual(call_ai.call_count, 2)
         self.assertEqual(call_ai.call_args_list[1].args[2], 128)
         self.assertTrue(any("降低输出 Token 上限后重试评分" in message for message in logs))
+
+    def test_reasoning_exhausted_retries_with_larger_output_limit(self):
+        db = MagicMock()
+        job = _job("reasoning")
+        logs: list[str] = []
+
+        with (
+            patch("bosshunter.ai.scorer.get_db", return_value=db),
+            patch("bosshunter.ai.scorer._load_resume", return_value="真实简历"),
+            patch("bosshunter.ai.scorer.get_jobs_by_status", return_value=[job]),
+            patch("bosshunter.ai.scorer.quick_score", return_value=(80, "通过")),
+            patch(
+                "bosshunter.ai.scorer._call_claude",
+                side_effect=[
+                    credentials.AIRequestError(
+                        "reasoning_exhausted",
+                        "模型把输出预算全部用于推理，未返回正文",
+                    ),
+                    _score_response(82),
+                ],
+            ) as call_ai,
+            patch("bosshunter.ai.scorer.update_job_quick_score"),
+            patch("bosshunter.ai.scorer.update_job_score"),
+            patch("bosshunter.ai.scorer.update_job_status"),
+        ):
+            scored, filtered = scorer.score_jobs(
+                {
+                    "scoring": {"threshold": 70},
+                    "_workbench_log": logs.append,
+                }
+            )
+
+        self.assertEqual((scored, filtered), (1, 0))
+        self.assertEqual(call_ai.call_count, 2)
+        self.assertEqual(call_ai.call_args_list[1].args[2], 16384)
+        self.assertTrue(any("输出预算被推理耗尽" in message for message in logs))
 
     def test_truncated_score_retries_with_larger_output_limit(self):
         db = MagicMock()
@@ -1508,6 +1566,39 @@ class GreeterTokenResilienceTests(unittest.TestCase):
         self.assertEqual(call_ai.call_args_list[0].args[2], 8192)
         self.assertEqual(call_ai.call_args_list[1].args[2], 16384)
         self.assertTrue(any("回答被截断" in message and "增大输出 Token" in message for message in logs))
+
+    def test_reasoning_exhausted_greeting_retries_with_larger_output_limit(self):
+        db = MagicMock()
+        jobs = [_job("1")]
+        logs: list[str] = []
+
+        with (
+            patch("bosshunter.ai.greeter.get_db", return_value=db),
+            patch("bosshunter.ai.greeter.get_jobs_by_status", return_value=jobs),
+            patch("bosshunter.ai.greeter._get_resume_summary", return_value="真实简历摘要"),
+            patch(
+                "bosshunter.ai.greeter._call_claude",
+                side_effect=[
+                    credentials.AIRequestError(
+                        "reasoning_exhausted",
+                        "模型把输出预算全部用于推理，未返回正文",
+                    ),
+                    "完整的个性化招呼语",
+                ],
+            ) as call_ai,
+            patch("bosshunter.ai.greeter.save_generated_greeting_preview", return_value=True),
+        ):
+            count = greeter.generate_greetings(
+                {
+                    "ai": {"greeting_max_iterations": 0},
+                    "_workbench_log": logs.append,
+                }
+            )
+
+        self.assertEqual(count, 1)
+        self.assertEqual(call_ai.call_args_list[0].args[2], 8192)
+        self.assertEqual(call_ai.call_args_list[1].args[2], 16384)
+        self.assertTrue(any("输出预算被推理耗尽" in message and "增大输出 Token" in message for message in logs))
 
     def test_empty_response_retries_then_generates_greeting(self):
         db = MagicMock()
