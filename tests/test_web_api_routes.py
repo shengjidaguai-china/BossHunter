@@ -86,6 +86,27 @@ def _agent_score() -> dict:
 
 
 class WebApiRouteTests(unittest.TestCase):
+    def test_reasoning_config_roundtrip_and_diagnostics(self):
+        from bosshunter.ai import reasoning
+        with tempfile.TemporaryDirectory() as tmp, patch.object(reasoning, "_latest", {}):
+            server.set_base_dir(Path(tmp))
+            ai = {"service": "openai", "model": "gpt-5.2", "reasoning_effort": "medium",
+                  "greeting_reasoning_effort": "max", "scoring_reasoning_effort": "default",
+                  "greeting_review_reasoning_effort": "low"}
+            status, _, body = self._request("/api/config", "POST", {"ai": ai})
+            self.assertTrue(status.startswith("200"), body)
+            saved = json.loads(self._request("/api/config")[2])["ai"]
+            self.assertEqual({key: saved[key] for key in ai}, ai)
+            original = server.CONFIG_PATH.read_bytes()
+            for override in ({"reasoning_effort": []}, {"thinking": "disabled"}, {"model": "gpt-4o"}):
+                status, _, body = self._request("/api/config", "POST", {"ai": {**ai, **override}})
+                self.assertTrue(status.startswith("400"), body)
+                self.assertEqual(server.CONFIG_PATH.read_bytes(), original)
+            reasoning.record_effort("greeting", "gpt-5.2", "auto", "max", reasoning.Effort("reasoning_effort", "xhigh"))
+            status, _, body = self._request("/api/diagnostics/reasoning")
+            self.assertTrue(status.startswith("200"), body)
+            self.assertEqual(json.loads(body)["requests"][0]["value"], "xhigh")
+
     def test_send_window_save_reload_and_invalid_update_does_not_write(self):
         with tempfile.TemporaryDirectory() as tmp:
             server.set_base_dir(Path(tmp))

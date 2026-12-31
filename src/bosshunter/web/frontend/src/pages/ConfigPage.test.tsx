@@ -7,6 +7,46 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('saves separate reasoning levels and displays actual request metadata without probing the provider', async () => {
+  let saved = { ai: { service: 'openai', provider: 'openai_compatible', model: 'gpt-5.2', thinking: 'auto' } }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === '/api/config') {
+      if (init?.method === 'POST') {
+        saved = JSON.parse(String(init.body))
+        return Response.json({ success: true })
+      }
+      return Response.json(saved)
+    }
+    if (String(input) === '/api/diagnostics/reasoning') return Response.json({ requests: [
+      { task: 'greeting', model: 'gpt-5.2', mode: 'auto', requested: 'max', parameter: 'reasoning_effort',
+        value: 'xhigh', fallback: false, status: 'unconfirmed' },
+      { task: 'scoring', model: 'gpt-5.2', mode: 'auto', fallback: true, status: 'unconfirmed' },
+    ] })
+    return Response.json({})
+  }))
+  const page = render(<ConfigPage />)
+  fireEvent.click(await screen.findByRole('button', { name: 'AI 设置' }))
+  const levels = { 全局思考强度: 'medium', 招呼语生成强度: 'max', 岗位评分强度: 'default', 招呼语质量检查强度: 'low' }
+  for (const [name, value] of Object.entries(levels)) {
+    fireEvent.change(screen.getByLabelText(name), { target: { value } })
+  }
+  fireEvent.click(screen.getByRole('button', { name: '保存' }))
+  await screen.findByText('配置已保存')
+  expect(saved.ai).toMatchObject({ reasoning_effort: 'medium', greeting_reasoning_effort: 'max',
+    scoring_reasoning_effort: 'default', greeting_review_reasoning_effort: 'low' })
+  page.unmount()
+  render(<ConfigPage />)
+  fireEvent.click(await screen.findByRole('button', { name: 'AI 设置' }))
+  for (const [name, value] of Object.entries(levels)) {
+    expect((screen.getByLabelText(name) as HTMLSelectElement).value).toBe(value)
+  }
+  fireEvent.click(screen.getByRole('button', { name: '查看最近推理请求' }))
+  expect(await screen.findByText(/reasoning_effort=xhigh.*服务端未确认/)).toBeTruthy()
+  expect(screen.getByText(/已兼容回退/)).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('Thinking 模式'), { target: { value: 'off' } })
+  expect(screen.getByText(/请将 Thinking 模式改为自动兼容/)).toBeTruthy()
+})
+
 it('loads provider choices from the backend and accepts a provider absent from frontend code', async () => {
   let saved: Record<string, any> = { ai: { service: 'anthropic', provider: 'anthropic', model: 'old-model' } }
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
