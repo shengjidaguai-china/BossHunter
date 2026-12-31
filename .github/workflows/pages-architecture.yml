@@ -31,7 +31,7 @@ jobs:
         with:
           ref: e32ef7e98d5b4519d6a2459c31dde1953d040bcf
           path: .pages-demo
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
