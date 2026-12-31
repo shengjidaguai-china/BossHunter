@@ -9,7 +9,7 @@ from typing import Any, Literal
 from bosshunter.collection.text import clean_job_description
 
 
-PlatformId = Literal["boss", "zhilian", "51job", "liepin", "yupao"]
+PlatformId = Literal["boss", "zhilian", "51job", "liepin", "yupao", "shixiseng"]
 
 
 # Negated experience-year requirements, e.g. 不要求3年经验 / 无需5年以上工作经验 /
