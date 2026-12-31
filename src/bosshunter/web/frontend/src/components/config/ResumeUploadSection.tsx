@@ -93,9 +93,9 @@ export function ResumeUploadSection({ currentResumePath = '', updateConfig }: Re
     form.append('file', file)
     try {
       const res = await fetch('/api/resume/upload', { method: 'POST', body: form })
-      const data = await res.json()
-      if (!res.ok || !data.success) {
-        setPanelMessages((prev) => afterResumeLoadFailure(prev, data.error || '简历上传失败'))
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.success) {
+        setPanelMessages((prev) => afterResumeLoadFailure(prev, (data && data.error) || '简历上传失败'))
         return
       }
       const { success: _success, ...info } = data
@@ -127,6 +127,7 @@ export function ResumeUploadSection({ currentResumePath = '', updateConfig }: Re
   const handleResumeDragLeave = (e: DragEvent<HTMLElement>) => {
     e.preventDefault()
     e.stopPropagation()
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return
     setResumeDragActive(false)
   }
 
