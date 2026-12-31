@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from bosshunter.ai.prefilter import is_internship_title, salary_filter_result
 from bosshunter.browser import close_tab, evaluate, get_page_targets, new_tab
@@ -520,6 +520,25 @@ def _payload(raw: Any) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def _safe_job_url(value: object) -> str:
+    """Keep only https job URLs on 51job.com (dot-boundary, no userinfo).
+
+    API 返回的 jobHref 是平台数据而非可信链接：file://、UNC、仿冒域名、
+    http、带 userinfo 一律置空，避免原样入库后被当作可点击链接。
+    """
+    url = value.strip() if isinstance(value, str) else ""
+    if not url:
+        return ""
+    try:
+        parsed = urlsplit(url)
+        hostname = (parsed.hostname or "").rstrip(".")
+    except ValueError:
+        return ""
+    if parsed.scheme != "https" or parsed.username or parsed.password:
+        return ""
+    return url if hostname == "51job.com" or hostname.endswith(".51job.com") else ""
+
+
 class Job51Collector:
     platform = "51job"
 
@@ -651,7 +670,7 @@ class Job51Collector:
             hr_title=text(item.get("hrPosition")),
             company_size=text(item.get("companySizeString")),
             company_industry=text(item.get("industryType1Str")),
-            url=text(item.get("jobHref")),
+            url=_safe_job_url(item.get("jobHref")),
             source_keyword=keyword,
         )
 
@@ -670,17 +689,33 @@ class Job51Collector:
         code = request.city_codes.get(request.cities[0]) if request.cities else "020000"
 
         for t in self.browser.get_page_targets():
-            if "we.51job.com" in str(t.get("url", "")):
-                candidate_target = t.get("targetId")
-                if not candidate_target:
-                    continue
-                try:
-                    alive_js = JS_FETCH_API_PAGE.replace("__KW__", quote(keyword)).replace("__AREA__", code).replace("__PAGE__", "1")
-                    alive = self.browser.evaluate(candidate_target, alive_js, timeout=8)
-                    if alive and "error" not in str(alive):
-                        return str(candidate_target), False
-                except Exception:
-                    continue
+            # 宿主页会在其上下文执行 fetch 脚本，必须按解析后的 hostname
+            # 精确匹配 we.51job.com。子串匹配会被
+            # https://evil.example/?next=we.51job.com 或
+            # we.51job.com.evil.example 这类页面冒充，在其上下文执行脚本
+            # 并回传伪造岗位。
+            try:
+                parsed = urlsplit(str(t.get("url", "") or ""))
+                hostname = parsed.hostname or ""
+            except ValueError:
+                continue
+            if not (
+                parsed.scheme == "https"
+                and not parsed.username
+                and not parsed.password
+                and hostname == "we.51job.com"
+            ):
+                continue
+            candidate_target = t.get("targetId")
+            if not candidate_target:
+                continue
+            try:
+                alive_js = JS_FETCH_API_PAGE.replace("__KW__", quote(keyword)).replace("__AREA__", code).replace("__PAGE__", "1")
+                alive = self.browser.evaluate(candidate_target, alive_js, timeout=8)
+                if alive and "error" not in str(alive):
+                    return str(candidate_target), False
+            except Exception:
+                continue
 
         tmp_url = SEARCH_URL.format(area=code, keyword=quote(keyword))
         host_target = self.browser.new_tab(tmp_url, background=False)

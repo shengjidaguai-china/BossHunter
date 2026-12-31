@@ -660,8 +660,19 @@ def _source_job_id(url: str, attrs: dict[str, str] | None = None) -> str:
 def _detail_url(url: str, source_job_id: str) -> str:
     """Return a direct detail URL, falling back to the card's platform ID."""
     candidate_url = urljoin(DETAIL_BASE_URL, str(url or "").strip())
-    parsed = urlparse(candidate_url)
-    if parsed.netloc.lower().endswith("zhaopin.com") and DETAIL_PATH_PATTERN.search(parsed.path):
+    try:
+        parsed = urlparse(candidate_url)
+        hostname = (parsed.hostname or "").rstrip(".")
+    except ValueError:
+        parsed, hostname = None, ""
+    if (
+        parsed is not None
+        and parsed.scheme == "https"
+        and not parsed.username
+        and not parsed.password
+        and (hostname == "zhaopin.com" or hostname.endswith(".zhaopin.com"))
+        and DETAIL_PATH_PATTERN.search(parsed.path)
+    ):
         return candidate_url
     source_job_id = str(source_job_id or "").strip()
     if source_job_id:
@@ -1046,22 +1057,37 @@ class ZhilianCollector:
             code = str(request.city_codes.get(request.cities[0]) or "").strip()
 
         for t in self.browser.get_page_targets():
-            if "zhaopin.com" in str(t.get("url", "")):
-                candidate_target = t.get("targetId")
-                if not candidate_target:
-                    continue
-                try:
-                    alive_js = (
-                        JS_FETCH_API_PAGE
-                        .replace("__KW__", quote(keyword))
-                        .replace("__CITY_ID__", code or "530")
-                        .replace("__START__", "0")
-                    )
-                    alive = self._evaluate_with_timeout(candidate_target, alive_js, 8)
-                    if alive and "error" not in str(alive):
-                        return str(candidate_target), False
-                except Exception:
-                    continue
+            # 宿主页会在其上下文执行 fetch 脚本，必须按解析后的 hostname
+            # 做点边界匹配。子串匹配会被
+            # https://evil.example/?next=zhaopin.com 或 fakezhaopin.com
+            # 这类页面冒充，在其上下文执行脚本并回传伪造岗位。
+            try:
+                parsed = urlparse(str(t.get("url", "") or ""))
+                hostname = parsed.hostname or ""
+            except ValueError:
+                continue
+            if not (
+                parsed.scheme == "https"
+                and not parsed.username
+                and not parsed.password
+                and (hostname == "zhaopin.com" or hostname.endswith(".zhaopin.com"))
+            ):
+                continue
+            candidate_target = t.get("targetId")
+            if not candidate_target:
+                continue
+            try:
+                alive_js = (
+                    JS_FETCH_API_PAGE
+                    .replace("__KW__", quote(keyword))
+                    .replace("__CITY_ID__", code or "530")
+                    .replace("__START__", "0")
+                )
+                alive = self._evaluate_with_timeout(candidate_target, alive_js, 8)
+                if alive and "error" not in str(alive):
+                    return str(candidate_target), False
+            except Exception:
+                continue
 
         tmp_url = SEARCH_URL.format(city_code=quote(code or "530"))
         host_target = self.browser.new_tab(tmp_url, background=False)
@@ -1131,9 +1157,7 @@ class ZhilianCollector:
         education = str(
             item.get("education") or item.get("degree") or ""
         ).strip()
-        url_str = str(item.get("url") or item.get("positionURL") or "").strip()
-        if not url_str:
-            url_str = _detail_url("", job_id)
+        url_str = _detail_url(str(item.get("url") or item.get("positionURL") or ""), job_id)
         return JobCandidate(
             platform="zhilian",
             source_job_id=job_id,

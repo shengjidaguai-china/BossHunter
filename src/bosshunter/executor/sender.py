@@ -5,7 +5,7 @@ from bosshunter.employment import internship_rejection
 from contextlib import nullcontext
 import json
 from threading import Event
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 from rich.console import Console
 from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
@@ -848,6 +848,37 @@ def _recontact_conversation_state(target_id: str, job: dict) -> str:
         return "unreadable"
 
 
+def _is_boss_job_url(url: object) -> bool:
+    """True only for a BOSS job-detail URL on the platform host.
+
+    The sender opens ``job["url"]`` in the user's logged-in Chrome and then
+    clicks the chat button and submits the greeting on whatever page loads.
+    Rows can reach the database through imports, manual edits or older
+    collectors, so a foreign host (or a javascript:/data:/file: URL) must
+    never be opened, let alone acted on. The collector only ever stores
+    ``https://www.zhipin.com/job_detail/...``; http is accepted for legacy
+    rows, credentials and non-standard ports are not. The path is left
+    alone: any page on the platform host is the platform's own surface,
+    and the existing chat-target identity checks guard the conversation.
+    """
+    if not isinstance(url, str) or not url.strip():
+        return False
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https"):
+        return False
+    if (parts.hostname or "") != "www.zhipin.com":
+        return False
+    if parts.username or parts.password:
+        return False
+    if port is not None and port != (443 if parts.scheme == "https" else 80):
+        return False
+    return True
+
+
 def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tuple[dict, str | None]:
     stop_event = throttle_config.get("_workbench_stop_event")
     existing_only = bool(throttle_config.get("_recontact_existing_only"))
@@ -858,6 +889,13 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
 
     if window_closed():
         return {"success": False, "error": "outside_window", "skip_backoff": True}, None
+    if not _is_boss_job_url(job.get("url")):
+        return {
+            "success": False,
+            "error": "invalid_job_url",
+            "history_detail": "岗位链接不是 BOSS 直聘职位详情页，已拒绝打开",
+            "skip_backoff": True,
+        }, None
     label = f"{job.get('company') or '公司未知'}｜{job.get('title') or '职位未知'}"
     _sender_progress(throttle_config, f"重新核验岗位详情：{label}") if existing_only else None
     existing_target_ids = {

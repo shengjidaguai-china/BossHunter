@@ -150,6 +150,37 @@ class BrowserFacadeTests(unittest.TestCase):
 
         self.assertEqual(result["targetId"], "2")
 
+    def test_find_platform_tabs_reject_substring_spoofed_urls(self):
+        import bosshunter.browser as browser
+
+        spoofed = [
+            {"targetId": "evil-1", "url": "https://evil.example/?next=zhaopin.com"},
+            {"targetId": "evil-2", "url": "https://evil.example/?next=zhipin.com"},
+            {"targetId": "evil-3", "url": "https://fakezhaopin.com/sou/"},
+            {"targetId": "evil-4", "url": "https://fakezhipin.com/web/geek/job"},
+            {"targetId": "evil-5", "url": "https://www.zhaopin.com.evil.example/sou/"},
+            {"targetId": "evil-6", "url": "https://www.zhipin.com.evil.example/web/geek/job"},
+            {"targetId": "evil-7", "url": "http://www.zhaopin.com/sou/"},
+            {"targetId": "evil-8", "url": "http://www.zhipin.com/web/geek/job"},
+            {"targetId": "evil-9", "url": "https://user:pass@www.zhaopin.com/sou/"},
+            {"targetId": "evil-10", "url": "https://user:pass@www.zhipin.com/web/geek/job"},
+        ]
+        with patch("bosshunter.browser.get_page_targets", return_value=spoofed):
+            self.assertIsNone(browser.find_zhilian_tab())
+            self.assertIsNone(browser.find_boss_tab())
+
+    def test_find_platform_tabs_accept_real_https_hosts(self):
+        import bosshunter.browser as browser
+
+        targets = [
+            {"targetId": "evil", "url": "https://evil.example/?next=zhaopin.com"},
+            {"targetId": "zhilian", "url": "https://www.zhaopin.com/sou/jl530/"},
+            {"targetId": "boss", "url": "https://www.zhipin.com/web/geek/job"},
+        ]
+        with patch("bosshunter.browser.get_page_targets", return_value=targets):
+            self.assertEqual(browser.find_zhilian_tab()["targetId"], "zhilian")
+            self.assertEqual(browser.find_boss_tab()["targetId"], "boss")
+
     @patch("bosshunter.browser.RuntimeClient")
     @patch("bosshunter.browser.ensure_runtime")
     def test_print_pdf_delegates_to_client(self, ensure_runtime, client_cls):

@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from threading import Event
 from typing import Any
+from urllib.parse import urlsplit
 
 from bosshunter.browser.client import RuntimeClient
 from bosshunter.browser.runtime import ensure_runtime, get_runtime_url, set_browser_config
@@ -45,10 +46,33 @@ def get_page_targets() -> list[dict]:
     return _client().targets()
 
 
+def _is_https_platform_tab(url: Any, domain: str) -> bool:
+    """True only for https URLs on ``domain`` or a dot-boundary subdomain.
+
+    Tab lookup must parse the URL and compare the hostname: substring
+    matching also accepted look-alike pages such as
+    ``https://evil.example/?next=zhaopin.com`` or ``https://fakezhaopin.com``,
+    and callers may run scripts in the returned tab's context. URLs with
+    userinfo are rejected as well, mirroring the frontend ``safeJobUrl``
+    policy.
+    """
+    try:
+        parsed = urlsplit(str(url or ""))
+        hostname = parsed.hostname or ""
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "https"
+        and not parsed.username
+        and not parsed.password
+        and (hostname == domain or hostname.endswith(f".{domain}"))
+    )
+
+
 def find_boss_tab() -> dict | None:
     """Find a BOSS直聘 tab in Chrome."""
     for target in get_page_targets():
-        if "zhipin.com" in target.get("url", ""):
+        if _is_https_platform_tab(target.get("url", ""), "zhipin.com"):
             return target
     return None
 
@@ -56,8 +80,7 @@ def find_boss_tab() -> dict | None:
 def find_zhilian_tab() -> dict | None:
     """Find a 智联招聘 tab in Chrome without opening or logging in."""
     for target in get_page_targets():
-        url = str(target.get("url", ""))
-        if "zhaopin.com" in url:
+        if _is_https_platform_tab(target.get("url", ""), "zhaopin.com"):
             return target
     return None
 
