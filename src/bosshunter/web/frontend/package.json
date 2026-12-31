@@ -20,7 +20,7 @@
     "react-hook-form": "^7.94.0",
     "react-router-dom": "^6.30.4",
     "recharts": "^2.12.7",
-    "tailwind-merge": "^2.3.0",
+    "tailwind-merge": "^3.7.3",
     "zod": "^3.23.8"
   },
   "devDependencies": {
