@@ -45,6 +45,13 @@ src/bosshunter/web/frontend/dist/
 # Local generated artifacts
 output/
 tmp/
+# Runtime leftovers recreated at repo root by tests/tools (locks, AI session
+# dirs, pytest/pip temp dirs) — local checkout hardening, root-anchored.
+/bosshunter-browser-*.lock
+/bosshunter-ai-*/
+/pytest-of-*/
+/pip-*/
+/tmp*/
 
 # OS
 .DS_Store
