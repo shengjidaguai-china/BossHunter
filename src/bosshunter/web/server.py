@@ -137,6 +137,7 @@ from bosshunter.web.resume_original import (
 from bosshunter.web.resume_upload import ResumeUploadError, prepare_resume_content
 from bosshunter.web.city_lookup import CityLookupError, lookup_city
 from bosshunter.web.tasks import (
+	MonitorDeliveryNotQueuedError,
 	TaskAlreadyRunningError,
 	WorkbenchTask,
 	WorkbenchTaskRunner,
@@ -188,6 +189,45 @@ def _restrict_agent_to_local_requests():
 			headers={"Content-Type": "application/json; charset=utf-8"},
 		)
 
+
+@app.hook("before_request")
+def _reject_cross_site_mutations():
+	"""拒绝带非本机 Origin 的浏览器跨站写请求。
+
+	无 Origin 头的请求（本机脚本/curl）不受影响。Origin 和 Host 都必须是
+	localhost 或本机回环地址，且主机名、端口保持一致。
+	"""
+	if request.method not in {"POST", "PUT", "DELETE", "PATCH"}:
+		return
+	if not request.path.startswith("/api/"):
+		return
+	origin = request.environ.get("HTTP_ORIGIN")
+	if origin is None:
+		return
+	host = request.environ.get("HTTP_HOST") or f"{request.environ.get('SERVER_NAME', '')}:{request.environ.get('SERVER_PORT', '')}"
+	try:
+		origin_url = urlsplit(origin)
+		host_url = urlsplit("http://" + host)
+		origin_host = (origin_url.hostname or "").lower()
+		host_name = (host_url.hostname or "").lower()
+		valid_origin = (
+			origin_url.scheme in {"http", "https"}
+			and origin_url.scheme == request.environ.get("wsgi.url_scheme", "http")
+			and not origin_url.username
+			and not origin_url.password
+			and (origin_host == "localhost" or _is_loopback_address(origin_host))
+			and (host_name == "localhost" or _is_loopback_address(host_name))
+			and origin_host == host_name
+			and origin_url.port == host_url.port
+		)
+	except (TypeError, ValueError):
+		valid_origin = False
+	if not valid_origin:
+		raise HTTPResponse(
+			status=403,
+			body=json.dumps({"error": "拒绝跨站写请求（Origin 校验失败）", "code": "cross_site_forbidden"}, ensure_ascii=False),
+			headers={"Content-Type": "application/json; charset=utf-8"},
+		)
 
 @app.hook("after_request")
 def _set_nosniff_header():
@@ -692,11 +732,12 @@ def _queue_monitor_delivery(
 	direct_send: bool = False,
 ) -> dict:
 	"""Queue confirmed jobs on a task that is already in its monitor loop."""
-	queue_lock = task.context.get("monitor_queue_lock")
-	if queue_lock is None:
-		queue_lock = Lock()
-		task.context["monitor_queue_lock"] = queue_lock
+	# 与监测线程的 setdefault 使用同一把锁（finally 不再移除该锁），
+	# 锁内复查 monitoring，杜绝"监测刚退出仍入队"的竞态。
+	queue_lock = task.context.setdefault("monitor_queue_lock", Lock())
 	with queue_lock:
+		if not task.context.get("monitoring"):
+			raise MonitorDeliveryNotQueuedError("监测任务已结束，未能加入投递队列，请重新发起投递")
 		pending = task.context.setdefault("pending_deliveries", [])
 		queued_ids = {
 			str(job_id)
@@ -740,8 +781,7 @@ def _execute_monitor(task: WorkbenchTask, config: dict, *, initial_cooldown: boo
 	monitor_config["_monitor_runtime_state"] = {}
 	interval_min = get_effective_monitor_interval_minutes(config)
 	interval_sec = max(interval_min * 60, 1)
-	# Side-effect only: publish the lock into task.context for consumers; the
-	# local alias was never read (ruff F841).
+	# 预创建监测队列锁：finally 不再移除，_queue_monitor_delivery 依赖它做原子复查
 	task.context.setdefault("monitor_queue_lock", Lock())
 	wakeup_event = task.context.setdefault("monitor_wakeup_event", Event())
 	task.context["monitoring"] = True
@@ -783,9 +823,20 @@ def _execute_monitor(task: WorkbenchTask, config: dict, *, initial_cooldown: boo
 	finally:
 		from bosshunter.executor.monitor import close_monitor_chat_target
 		close_monitor_chat_target(monitor_config)
-		task.context["monitoring"] = False
+		# 保留 monitor_queue_lock 供 _queue_monitor_delivery 复查；在锁内关闭
+		# monitoring 标志并检查残留队列，防止竞态下入队后无人消费。
+		final_lock = task.context.get("monitor_queue_lock")
+		undelivered_batches: list[dict] = []
+		if final_lock is not None:
+			with final_lock:
+				task.context["monitoring"] = False
+				undelivered_batches = list(task.context.get("pending_deliveries", []))
+		else:
+			task.context["monitoring"] = False
 		task.context.pop("monitor_wakeup_event", None)
-		task.context.pop("monitor_queue_lock", None)
+		if undelivered_batches:
+			total = sum(len(batch.get("job_ids", [])) for batch in undelivered_batches)
+			_log(task, f"监测已结束，{total} 个已确认岗位仍在投递队列未被处理，请在岗位列表重新发起投递")
 
 
 def _execute_full(task: WorkbenchTask, config: dict) -> None:
@@ -1633,7 +1684,7 @@ def api_workbench():
 		threshold = config.get("scoring", {}).get("threshold", 60)
 		daily_limit = int(config.get("throttle", {}).get("daily_limit", 30) or 30)
 		today_sent_row = db.execute(
-			"SELECT COUNT(*) AS cnt FROM history WHERE action IN ('sent','follow_up_sent') AND date(created_at)=date('now')"
+			"SELECT COUNT(*) AS cnt FROM history WHERE action IN ('sent','follow_up_sent') AND created_at >= datetime('now','localtime','start of day','utc')"
 		).fetchone()
 		today_sent = int(today_sent_row["cnt"] if today_sent_row else 0)
 		status = task_runner.status()
@@ -2201,6 +2252,7 @@ def api_workbench_deliver():
 
 			queued_payload = None
 			status_job_ids = job_ids
+			monitor_queued_payload = None
 			if delivery_task:
 				queued_payload, status_job_ids = _queue_active_delivery(
 					delivery_task,
@@ -2211,13 +2263,56 @@ def api_workbench_deliver():
 			db = _get_web_db()
 			try:
 				for job_id in status_job_ids:
-					update_job_status(db, job_id, "approved")
-					add_history(db, job_id, "approved", "Web Dashboard 确认直接发送" if direct_send else "Web Dashboard 确认投递")
-			finally:
+					cursor = db.execute(
+						"UPDATE jobs SET status='approved', updated_at=CURRENT_TIMESTAMP "
+						"WHERE id=? AND deleted_at IS NULL AND status IN ('ready','approved','error')",
+						(job_id,),
+					)
+					if cursor.rowcount != 1:
+						raise ValueError("岗位状态已变化，无法确认投递")
+					db.execute(
+						"INSERT INTO history(job_id, action, detail) VALUES (?, 'approved', ?)",
+						(job_id, "人工确认并加入投递队列"),
+					)
+				db.commit()
+			except Exception:
+				db.rollback()
 				db.close()
+				raise
+			else:
+				db.close()
+
+			if monitoring_task:
+				try:
+					monitor_queued_payload = _queue_monitor_delivery(
+						monitoring_task,
+						job_ids,
+						direct_send=direct_send,
+					)
+				except Exception:
+					rollback_db = _get_web_db()
+					try:
+						for job_id in status_job_ids:
+							rollback_db.execute(
+								"UPDATE jobs SET status='ready', updated_at=CURRENT_TIMESTAMP "
+								"WHERE id=? AND deleted_at IS NULL AND status='approved'",
+								(job_id,),
+							)
+							rollback_db.execute(
+								"DELETE FROM history WHERE job_id=? AND action='approved' "
+								"AND detail='人工确认并加入投递队列'",
+								(job_id,),
+							)
+						rollback_db.commit()
+					finally:
+						rollback_db.close()
+					raise
 
 			if queued_payload is not None:
 				return _json_response(queued_payload)
+
+			if monitor_queued_payload is not None:
+				return _json_response(monitor_queued_payload)
 
 			if waiting_task:
 				# Merge instead of overwrite: a second confirmation landing
@@ -2237,15 +2332,6 @@ def api_workbench_deliver():
 					confirmation_event.set()
 				return _json_response(waiting_task.snapshot())
 
-			if monitoring_task:
-				return _json_response(
-					_queue_monitor_delivery(
-						monitoring_task,
-						job_ids,
-						direct_send=direct_send,
-					)
-				)
-
 			deliver_options = {"_workbench_job_ids": job_ids}
 			if direct_send:
 				# The greeting is already finalized on the review card. Keep direct
@@ -2255,6 +2341,8 @@ def api_workbench_deliver():
 			task = task_runner.start("deliver", _task_config(deliver_options))
 			return _json_response(task)
 	except TaskAlreadyRunningError as e:
+		return _json_response({"error": str(e)}, 409)
+	except MonitorDeliveryNotQueuedError as e:
 		return _json_response({"error": str(e)}, 409)
 	except Exception as e:
 		return _json_response({"error": str(e)}, 500)

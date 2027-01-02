@@ -947,6 +947,29 @@ class WebApiRouteTests(unittest.TestCase):
             status, _, _ = self._request("/api/collection/sessions/night/invalid", "POST", {})
             self.assertTrue(status.startswith("400"))
 
+    def test_cross_site_mutation_guard_rejects_foreign_and_rebinding_origins(self):
+        denied = [
+            {"HTTP_HOST": "evil.example:8686", "HTTP_ORIGIN": "http://evil.example:8686"},
+            {"HTTP_HOST": "127.0.0.1:8686", "HTTP_ORIGIN": "http://evil.example:8686"},
+            {"HTTP_HOST": "127.0.0.1:8686", "HTTP_ORIGIN": "null"},
+            {"HTTP_HOST": "127.0.0.1:8686", "HTTP_ORIGIN": "https://127.0.0.1:8686"},
+            {"HTTP_HOST": "127.0.0.1:invalid", "HTTP_ORIGIN": "http://127.0.0.1:8686"},
+        ]
+        with patch.object(server, "_write_config") as write:
+            for environ in denied:
+                with self.subTest(environ=environ):
+                    status, _, body = self._request("/api/config", "POST", {"profile": {}}, environ)
+                    self.assertTrue(status.startswith("403"), body)
+            write.assert_not_called()
+
+        status, _, body = self._request(
+            "/api/config",
+            "POST",
+            {"profile": {}},
+            {"HTTP_HOST": "127.0.0.1:8686", "HTTP_ORIGIN": "http://127.0.0.1:8686"},
+        )
+        self.assertFalse(status.startswith("403"), body)
+
     def test_agent_local_guard_rejects_remote_rebinding_and_cross_origin(self):
         denied = [
             {"REMOTE_ADDR": "192.168.1.5"},
@@ -2706,6 +2729,111 @@ class WebApiRouteTests(unittest.TestCase):
         self.assertEqual(full_task.context["confirmed_job_ids"], ["ready-job"])
         self.assertTrue(full_task.context["delivery_requested"])
         self.assertEqual(job_status, "approved")
+
+    def test_monitor_delivery_database_write_failure_does_not_queue_or_approve(self):
+        wakeup_event = Event()
+        full_task = WorkbenchTask(id="full-db-failure", mode="full", label="运行全流程")
+        full_task.context.update({
+            "monitoring": True,
+            "monitor_queue_lock": Lock(),
+            "monitor_wakeup_event": wakeup_event,
+            "pending_deliveries": [],
+        })
+        runner = WorkbenchTaskRunner()
+        runner._tasks[full_task.id] = full_task
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("ready-job"))
+                update_job_status(db, "ready-job", "ready")
+                db.execute(
+                    "CREATE TRIGGER fail_approved_history BEFORE INSERT ON history "
+                    "WHEN NEW.action='approved' BEGIN SELECT RAISE(ABORT, 'history write failed'); END"
+                )
+                db.commit()
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+            with patch.object(server, "task_runner", runner):
+                status, _, body = self._request(
+                    "/api/workbench/deliver",
+                    method="POST",
+                    json_body={"job_ids": ["ready-job"]},
+                )
+
+            verify_db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                job_status = verify_db.execute(
+                    "SELECT status FROM jobs WHERE id='ready-job'",
+                ).fetchone()["status"]
+            finally:
+                verify_db.close()
+
+        self.assertTrue(status.startswith("500"), body)
+        self.assertEqual(job_status, "ready")
+        self.assertEqual(full_task.context["pending_deliveries"], [])
+        self.assertFalse(wakeup_event.is_set())
+
+    def test_monitor_delivery_early_take_is_not_overwritten_to_approved(self):
+        wakeup_event = Event()
+        full_task = WorkbenchTask(id="full-early-take", mode="full", label="运行全流程")
+        full_task.context.update({
+            "monitoring": True,
+            "monitor_queue_lock": Lock(),
+            "monitor_wakeup_event": wakeup_event,
+            "pending_deliveries": [],
+        })
+        runner = WorkbenchTaskRunner()
+        runner._tasks[full_task.id] = full_task
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                insert_job(db, _job("ready-job"))
+                update_job_status(db, "ready-job", "ready")
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            real_queue = server._queue_monitor_delivery
+
+            def queue_then_consume(task, job_ids, *, direct_send=False):
+                # 监测线程在接口返回前就取走批次并完成发送。
+                payload = real_queue(task, job_ids, direct_send=direct_send)
+                self.assertEqual(
+                    server._take_monitor_deliveries(task),
+                    [{"job_ids": ["ready-job"], "direct_send": False}],
+                )
+                consume_db = get_db(Path(base_dir) / "data" / "bosshunter.db")
+                try:
+                    update_job_status(consume_db, "ready-job", "sent")
+                finally:
+                    consume_db.close()
+                return payload
+
+            with patch.object(server, "task_runner", runner), \
+                    patch.object(server, "_queue_monitor_delivery", side_effect=queue_then_consume):
+                status, _, body = self._request(
+                    "/api/workbench/deliver",
+                    method="POST",
+                    json_body={"job_ids": ["ready-job"]},
+                )
+
+            verify_db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                job_status = verify_db.execute(
+                    "SELECT status FROM jobs WHERE id='ready-job'",
+                ).fetchone()["status"]
+            finally:
+                verify_db.close()
+
+        self.assertTrue(status.startswith("200"), body)
+        self.assertEqual(job_status, "sent")
+        self.assertEqual(full_task.context["pending_deliveries"], [])
+        self.assertTrue(wakeup_event.is_set())
 
     def test_web_api_deliver_queues_jobs_while_full_task_is_monitoring(self):
         # Arrange

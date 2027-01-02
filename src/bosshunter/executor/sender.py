@@ -1317,7 +1317,7 @@ def send_greetings(config: dict, force: bool = False, db_path=None) -> int:
 
     # Count today's sent
     today_sent = db.execute(
-        "SELECT COUNT(*) as cnt FROM history WHERE action IN ('sent','follow_up_sent') AND date(created_at)=date('now')"
+        "SELECT COUNT(*) as cnt FROM history WHERE action IN ('sent','follow_up_sent') AND created_at >= datetime('now','localtime','start of day','utc')"
     ).fetchone()
     already_sent = today_sent["cnt"] if today_sent else 0
 
