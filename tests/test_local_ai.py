@@ -355,6 +355,31 @@ class LocalAiTests(unittest.TestCase):
         self.assertEqual(loaded["ai"]["provider"], "local_cli")
         self.assertEqual(loaded["ai"]["model"], "")
 
+    def test_windows_npm_claude_wrapper_resolves_to_packaged_binary(self):
+        # npm installs claude as a .cmd shim pointing at a native binary in
+        # the package; the shim must never go through a shell, and it must
+        # not be rejected as "unsupported installation" either.
+        wrapper = self.root / "claude.cmd"
+        wrapper.write_text("do not run this shell wrapper", encoding="utf-8")
+        exe = self.root / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"MZ fake native binary")
+        self.command_patch.stop()
+        self.config["ai"]["service"] = "claude_cli"
+        with patch.object(local_cli.shutil, "which", return_value=str(wrapper)):
+            command = local_cli._command(self.config)
+        self.assertEqual(command, [str(exe.resolve())])
+
+    def test_windows_npm_claude_without_packaged_binary_fails_closed(self):
+        wrapper = self.root / "claude.cmd"
+        wrapper.write_text("do not run this shell wrapper", encoding="utf-8")
+        self.command_patch.stop()
+        self.config["ai"]["service"] = "claude_cli"
+        with patch.object(local_cli.shutil, "which", return_value=str(wrapper)):
+            with self.assertRaises(AIRequestError) as ctx:
+                local_cli._command(self.config)
+        self.assertIn("安装", ctx.exception.user_message)
+
 
 if __name__ == "__main__":
     unittest.main()

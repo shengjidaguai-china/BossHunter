@@ -13,8 +13,17 @@ class RequestThrottle:
     """Rate limiter with Gaussian-distributed delays and burst detection."""
 
     def __init__(self, delay_min: float = 60.0, delay_max: float = 180.0) -> None:
-        self._delay_min = delay_min
-        self._delay_max = delay_max
+        # config.yaml is hand-edited: coerce numeric strings ("60") the same
+        # way the collection throttles coerce day_off_probability, keep the
+        # gaussian parameters ordered (a reversed pair makes gauss() raise
+        # "sigma < 0"), and clamp negatives — a config typo must not crash
+        # the send task.
+        delay_min = float(delay_min)
+        delay_max = float(delay_max)
+        if delay_min > delay_max:
+            delay_min, delay_max = delay_max, delay_min
+        self._delay_min = max(0.0, delay_min)
+        self._delay_max = max(0.0, delay_max)
         self._last_request_time = 0.0
         self._recent_times: deque[float] = deque(maxlen=12)
 

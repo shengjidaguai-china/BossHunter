@@ -100,6 +100,12 @@ def show_confirmation(config: dict) -> bool:
         elif action == "e":
             # Edit greeting
             new_greeting = Prompt.ask("  新招呼语")
+            if new_greeting and len(new_greeting) > 300:
+                # The whole project caps greetings at 300 chars (db.select_
+                # greeting, greeter.py); keep the job pending instead of
+                # writing overlong text the sender would later fail on.
+                console.print("[red]招呼语不能超过300字，本岗位未编辑也未确认，将留在待确认列表[/red]")
+                continue
             if new_greeting:
                 from bosshunter.db import update_job_greeting
                 update_job_greeting(db, job["id"], new_greeting)
