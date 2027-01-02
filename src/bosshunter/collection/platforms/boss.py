@@ -312,31 +312,39 @@ def _matches_boss_search(url: Any, requested_url: str) -> bool:
     )
 
 
+# Internship tags can precede the degree. Year ranges may still contain BOSS font glyphs here.
+_JS_JOB_REQUIREMENTS = r"""tags => {
+    const years = /^[\d\ue000-\uf8ff]+\s*(?:[-–~至]\s*[\d\ue000-\uf8ff]+\s*)?年(?:以内|及?以上)?(?:工作经验|经验)?$/;
+    return {
+        experience: tags.find(t => /^(经验不限|应届生|在校生|在校\/应届)$/.test(t) || years.test(t)) || '',
+        education: tags.find(t => /学历不限|在读|初中|高中|中专|中技|大专|专科|本科|硕士|博士/.test(t)) || '',
+    };
+}"""
+
 JS_EXTRACT_LIST = """
 (() => {
+    const jobRequirements = __JOB_REQUIREMENTS__;
     const wraps = document.querySelectorAll('.job-card-wrap');
     const jobs = [];
     wraps.forEach((wrap) => {
         const box = wrap.querySelector('.job-card-box') || wrap;
         const nameEl = box.querySelector('.job-name');
         const salaryEl = box.querySelector('.job-salary');
-        const tags = box.querySelectorAll('.tag-list li');
+        const tags = Array.from(box.querySelectorAll('.tag-list li'), t => t.textContent.trim()).filter(Boolean);
         const companyEl = box.querySelector('.boss-name') || box.querySelector('.company-name');
         const locationEl = box.querySelector('.company-location');
         const href = nameEl ? nameEl.getAttribute('href') : '';
         if (!nameEl || !href) return;
         jobs.push({
             title: nameEl.textContent.trim(), salary: salaryEl ? salaryEl.textContent.trim() : '',
-            experience: tags[0] ? tags[0].textContent.trim() : '',
-            education: tags[1] ? tags[1].textContent.trim() : '',
-            tags: Array.from(tags).map((t) => t.textContent.trim()).filter(Boolean),
+            tags, ...jobRequirements(tags),
             company: companyEl ? companyEl.textContent.trim() : '',
             location: locationEl ? locationEl.textContent.trim() : '', url: href
         });
     });
     return JSON.stringify(jobs);
 })()
-"""
+""".replace("__JOB_REQUIREMENTS__", _JS_JOB_REQUIREMENTS)
 
 # HR activity labels shown on a BOSS detail card, e.g. 在线 / 刚刚活跃 / 3日内活跃 / 2周内活跃 / 两天内活跃 / 半年前活跃.
 # One pattern feeds both the label extraction and the name clean-up in JS_EXTRACT_DETAIL (and the tests), so they cannot drift.
@@ -344,16 +352,14 @@ HR_ACTIVE_PATTERN = "在线|刚刚活跃|今日活跃|本周活跃|本月活跃|
 
 JS_EXTRACT_DETAIL = """
 (() => {
-    const info = {};
+    const jobRequirements = __JOB_REQUIREMENTS__;
+    const tagItems = document.querySelectorAll('.info-primary .tag-list span');
+    const info = jobRequirements(Array.from(tagItems, t => t.textContent.trim()));
     info.title = document.querySelector('.info-primary .name h1')?.textContent?.trim()
         || document.querySelector('.name h1')?.textContent?.trim()
         || document.title.split('-')[0]?.trim();
     info.salary = document.querySelector('.info-primary .salary')?.textContent?.trim()
         || document.querySelector('.salary')?.textContent?.trim() || '';
-    const tagItems = document.querySelectorAll('.info-primary .tag-list span');
-    const tagTexts = Array.from(tagItems).map(t => t.textContent.trim());
-    info.experience = tagTexts[0] || '';
-    info.education = tagTexts[1] || '';
     const pageText = [info.title, info.experience, document.querySelector('.job-sec-text')?.textContent || ''].join(' ');
     info.recruitment_type = /校招|校园招聘|应届|毕业生|管培生/.test(pageText)
         ? 'campus'
@@ -400,7 +406,7 @@ JS_EXTRACT_DETAIL = """
     info.url = window.location.pathname;
     return JSON.stringify(info);
 })()
-""".replace("__HR_ACTIVE_PATTERN__", HR_ACTIVE_PATTERN)
+""".replace("__JOB_REQUIREMENTS__", _JS_JOB_REQUIREMENTS).replace("__HR_ACTIVE_PATTERN__", HR_ACTIVE_PATTERN)
 
 JS_DETECT_COLLECTION_RISK = """
 (() => {

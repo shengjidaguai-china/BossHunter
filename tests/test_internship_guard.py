@@ -856,28 +856,42 @@ def test_employment_source_migration_reraises_unrelated_sqlite_error(tmp_path):
         inner.close()
 
 
-def test_list_extractor_returns_full_card_tags_for_evidence():
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("Node.js required for the DOM fixture")
-    # Execute the real collector JS against bounded DOM fixtures, not a live site.
-    code = r'''
-const assert = require('node:assert/strict');
-const script = SCRIPT;
+@pytest.mark.parametrize(
+	"tags,experience,education,recruitment_type",
+	[
+		(["5天/周", "4个月", "本科及以上"], "", "本科及以上", "unknown"),
+		(["5天/周", "3个月", "在读本科/专科"], "", "在读本科/专科", "unknown"),
+		(["5天/周", "3个月"], "", "", "unknown"),
+		(["3-5年", "本科"], "3-5年", "本科", "experienced"),
+		(["3年及以上", "本科"], "3年及以上", "本科", "experienced"),
+		(["1~3年", "硕士"], "1~3年", "硕士", "experienced"),
+		(["\ue032-\ue034年", "学历不限"], "\ue032-\ue034年", "学历不限", "experienced"),
+		(["硕士", "经验不限"], "经验不限", "硕士", "unknown"),
+		(["应届生"], "应届生", "", "campus"),
+		(["在校/应届", "本科"], "在校/应届", "本科", "campus"),
+	],
+)
+def test_boss_extractors_match_job_tags_and_keep_card_evidence(tags, experience, education, recruitment_type):
+	node = shutil.which("node")
+	if not node:
+		pytest.skip("Node.js required for the DOM fixture")
+	# Execute the real collector JS against bounded DOM fixtures, not a live site.
+	code = r"""
+const [listScript, detailScript, tags] = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 function el(text) {
     return {
         textContent: text,
-        getAttribute: (name) => (name === 'href' ? CARD_HREF : null),
+        getAttribute: (name) => (name === 'href' ? '/job_detail/card.html' : null),
     };
 }
-const tags = ["5天/周", "3个月", "本科"].map(el);
+const tagNodes = tags.map(el);
 const box = {
     querySelector: (sel) => box["q" + sel] ?? null,
     querySelectorAll: (sel) => box["a" + sel] ?? null,
 };
 box["q.job-name"] = el("软件测试");
 box["q.job-salary"] = el("10-20K");
-box["a.tag-list li"] = tags;
+box["a.tag-list li"] = tagNodes;
 box["q.boss-name"] = el("测试企业");
 box["q.company-location"] = el("深圳");
 // 没有独立的 .job-card-box 节点时，wrap 自身被当作 box 使用。
@@ -885,18 +899,29 @@ const wrap = {
     querySelector: (sel) => (sel === '.job-card-box' ? null : box["q" + sel] ?? null),
     querySelectorAll: (sel) => box["a" + sel] ?? [],
 };
-const wraps = [wrap];
-global.document = {querySelectorAll: () => wraps};
-const job = JSON.parse(eval(script))[0];
-assert.equal(job.title, "软件测试");
-assert.equal(job.salary, "10-20K");
-// 现有取法不动：前两个标签仍是 experience/education。
-assert.equal(job.experience, "5天/周");
-assert.equal(job.education, "3个月");
-// #308：完整标签列表进入采集器，供卡片实习证据 stamped 使用。
-assert.deepEqual(job.tags, ["5天/周", "3个月", "本科"]);
-console.log("internship card tags DOM: ok");
-'''.replace("SCRIPT", json.dumps(JS_EXTRACT_LIST)).replace("CARD_HREF", json.dumps("/job_detail/card.html"))
-    result = subprocess.run([node, "-e", code], capture_output=True, text=True, check=False)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.strip() == "internship card tags DOM: ok"
+const window = {location: {pathname: '/job_detail/card.html'}};
+const document = {
+    title: '软件测试-深圳_测试企业招聘',
+    querySelector: (sel) => sel === '.job-sec-text' ? el('负责功能测试') : null,
+    querySelectorAll: (sel) => {
+        if (sel === '.job-card-wrap') return [wrap];
+        if (sel === '.info-primary .tag-list span') return tagNodes;
+        return [];
+    },
+};
+console.log(JSON.stringify([JSON.parse(eval(listScript))[0], JSON.parse(eval(detailScript))]));
+"""
+	payload = json.dumps([JS_EXTRACT_LIST, JS_EXTRACT_DETAIL, tags])
+	result = subprocess.run([node, "-e", code], input=payload, capture_output=True, encoding="utf-8", check=True)
+	job, detail = json.loads(result.stdout)
+	assert job["title"] == "软件测试"
+	assert job["salary"] == "10-20K"
+	assert job["tags"] == tags  # #308: keep the full list for internship evidence.
+	for fields in (job, detail):
+		assert fields["experience"] == experience
+		assert fields["education"] == education
+	candidate = BossCollector._list_candidate(job, "深圳", "101280600", "软件测试")
+	merged = BossCollector._merge_detail(candidate, detail, candidate.url)
+	if recruitment_type == "campus":
+		assert merged.recruitment_type == "campus"
+	assert merged.as_job_record()["recruitment_type"] == recruitment_type
