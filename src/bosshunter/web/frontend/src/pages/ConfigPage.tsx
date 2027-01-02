@@ -7,6 +7,7 @@ import { Slider } from '@/components/ui/slider'
 import { TagsInput } from '@/components/ui/tags-input'
 import { CityMultiSelect, type CityOption } from '@/components/config/CityMultiSelect'
 import { ResumeUploadSection } from '@/components/config/ResumeUploadSection'
+import { ReasoningSettings, resetReasoningSettings } from '@/components/config/ReasoningSettings'
 import { SendWindowsInput, sendWindowsError } from '@/components/config/SendWindowsInput'
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card'
 import { Save, RotateCcw, ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
@@ -211,6 +212,7 @@ export default function ConfigPage() {
     updateConfig('ai.auth_mode', preset.authMode || 'api_key')
     updateConfig('ai.token_limit_field', preset.tokenLimitField || 'max_tokens')
     updateConfig('ai.thinking', 'off')
+    resetReasoningSettings(updateConfig)
     updateConfig('ai.api_key', '')
     updateConfig('ai.api_key_masked', '')
     updateConfig('ai.auth_token_masked', '')
@@ -745,6 +747,7 @@ export default function ConfigPage() {
             <div className="grid gap-4 md:grid-cols-2">
               <Field label="Thinking 模式">
                 <Select
+                  aria-label="Thinking 模式"
                   value={config.ai?.thinking || 'auto'}
                   onChange={e => updateConfig('ai.thinking', e.target.value)}
                 >
@@ -753,7 +756,7 @@ export default function ConfigPage() {
                   <option value="enabled">强制开启</option>
                   <option value="off">不发送参数</option>
                 </Select>
-                <p className="mt-1 text-xs text-muted">自动模式优先获取纯文本；接口不支持 thinking 参数时会安全回退。</p>
+                <p className="mt-1 text-xs text-muted">未指定强度时，自动模式优先获取纯文本，接口不支持 thinking 参数时可回退。</p>
               </Field>
               <Field label="Thinking 预算 Token">
                 <Input
@@ -766,6 +769,7 @@ export default function ConfigPage() {
                 />
               </Field>
             </div>
+            <ReasoningSettings ai={config.ai || {}} update={updateConfig} />
             </>}
             <Field label="AI 请求超时 (秒)">
               <Input

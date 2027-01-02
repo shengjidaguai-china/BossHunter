@@ -70,6 +70,32 @@ bosshunter ai-status
 
 只有检测通过后再运行完整流程。
 
+### 单独设置招呼语的思考强度
+
+在「配置 → AI 设置」中，将 Thinking 模式选为「自动兼容」或「强制开启」。保持全局思考强度为「不指定」，将招呼语生成强度选为「高」并保存。这样只有生成招呼语时会请求 `high`。对应的 YAML 片段如下。
+
+```yaml
+ai:
+  thinking: "auto"
+  reasoning_effort: "default"
+  greeting_reasoning_effort: "high"
+  scoring_reasoning_effort: "inherit"
+  greeting_review_reasoning_effort: "inherit"
+```
+
+三个任务分别读取自己的设置。`inherit` 跟随全局，`default` 取消本任务的强度指定。质量检查独立于生成，仍需开启「招呼语质量提醒」。未指定强度时沿用原有 Thinking 策略。显式指定强度后跳过关闭推理的自动探测和 Thinking 预算，任务的输出 Token 上限仍生效。强制关闭、不发送参数和本机 AI 工具均不接受显式强度。
+
+| 协议与模型 | 工作台发送的参数 |
+| --- | --- |
+| OpenAI 兼容 Chat Completions | `reasoning_effort`，可尝试 `low`、`medium`、`high`。具体支持情况取决于模型和网关 |
+| GPT-5.2 | 选择 `max` 时发送 `xhigh` |
+| DeepSeek V4 Pro / Flash | 选择 `medium` 时发送 `high`，选择 `max` 时发送 `max` |
+| Anthropic Messages 的 Claude Opus / Sonnet 4.6 | 使用自适应思考，`output_config.effort` 传递所选等级 |
+
+未适配的 `max` 和其他 Anthropic 模型会提示不支持。网关拒绝显式强度时不会自动换成较低等级。参数含义可查阅 [OpenAI](https://developers.openai.com/api/docs/models/gpt-5.2)、[DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode/) 和 [Anthropic](https://platform.claude.com/docs/en/build-with-claude/effort) 的说明。
+
+运行任务后，在 AI 设置里点击「查看最近推理请求」。每类任务只保留本次工作台进程内的最近一条记录，重启即清空。记录包含模型、模式、选择与实际发送的强度、回退情况和请求状态，不含密钥、提示词或简历。「服务端未确认实际强度」表示只能核对发出的参数。连接测试不会生成这类记录。
+
 ## 简历
 
 配置项 `profile.resume_path` 必须指向本人的真实简历。支持 Markdown（`.md`）、Word（`.docx`）和带文字层的 PDF（`.pdf`）；加密、损坏、扫描版或无文字层 PDF 无法直接解析，扫描件应先进行 OCR。旧版二进制 `.doc` 暂不支持。

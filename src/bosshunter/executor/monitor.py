@@ -260,6 +260,15 @@ JS_EXTRACT_CONVERSATION = r"""
     const msgs = document.querySelectorAll(MESSAGE_SELECTORS);
     const results = [];
     msgs.forEach(msg => {
+        if (msg.matches('.message-item.item-system')) {
+            const card = msg.querySelector('.message-card-wrap');
+            const filename = visibleText(card?.querySelector('.message-card-top-title'));
+            const action = visibleText(card?.querySelector('.card-btn'));
+            if (/\.pdf$/i.test(filename) && action === '点击预览附件简历') {
+                results.push({sender: 'system', text: filename.substring(0, 500), kind: 'resume_sent_card'});
+                return;
+            }
+        }
         const text = collectVisibleText(msg);
         if (text) {
             results.push({
@@ -504,6 +513,14 @@ def _attachment_resume_notice(text: str) -> str:
     return ""
 
 
+def _is_pdf_attachment_preview(conversation: dict) -> bool:
+    """A filename can be a BOSS attachment preview; the full chat must prove it."""
+    return (
+        conversation.get("last_direction") != "hr"
+        and str(conversation.get("last_message") or "").strip().lower().endswith(".pdf")
+    )
+
+
 def _resume_notice_was_checked(db, job_id: str, conversation: dict) -> bool:
     """Skip an unchanged verified preview, but let unread messages reopen it."""
     if conversation.get("has_unread"):
@@ -513,7 +530,7 @@ def _resume_notice_was_checked(db, job_id: str, conversation: dict) -> bool:
         (job_id,),
     ).fetchone()
     return (
-        _row_text(row, "action") == "resume_notice_checked"
+        _row_text(row, "action") in {"resume_notice_checked", "resume_sent"}
         and _chat_list_fingerprint_from_detail(_row_text(row, "detail"))
         == _reply_fingerprint_from_hr_question(conversation.get("last_message", ""))
     )
@@ -521,15 +538,21 @@ def _resume_notice_was_checked(db, job_id: str, conversation: dict) -> bool:
 
 def _record_resume_notice_check(job_id: str, conversation: dict | None) -> None:
     """Remember a completed notice check without claiming a resume was sent."""
-    if not _attachment_resume_notice((conversation or {}).get("last_message", "")):
+    if not conversation:
+        return
+    notice = _attachment_resume_notice(conversation.get("last_message", ""))
+    if not notice and not _is_pdf_attachment_preview(conversation):
         return
     db = get_db()
     try:
-        if not db.execute(
-            "SELECT 1 FROM jobs WHERE id = ? AND deleted_at IS NULL "
-            "AND status IN ('sent', 'replied', 'needs_resume', 'resume_sent', 'follow_up_sent')",
+        row = db.execute(
+            "SELECT status FROM jobs WHERE id = ? AND deleted_at IS NULL",
             (job_id,),
-        ).fetchone():
+        ).fetchone()
+        allowed = {"needs_resume", "resume_sent"}
+        if notice:
+            allowed.update({"sent", "replied", "follow_up_sent"})
+        if _row_text(row, "status") not in allowed:
             return
         preview = dict(conversation, has_unread=False)
         if not _resume_notice_was_checked(db, job_id, preview):
@@ -717,7 +740,7 @@ def _reconcile_outbound_chat_preview(
         return messages
     preview = _normalized_message_text(str((conversation or {}).get("last_message") or ""))
     for message in reversed(messages):
-        if _attachment_resume_notice(message.get("text", "")):
+        if message.get("kind") == "resume_sent_card" or _attachment_resume_notice(message.get("text", "")):
             continue
         full_text = _normalized_message_text(str(message.get("text") or ""))
         if preview and (
@@ -1034,12 +1057,9 @@ def _open_conversation(job: dict, config: dict) -> str | None:
                 if _wait_or_stop(config, 2):
                     close_tab(target_id)
                     return None
-                # Verify we're in a chat page
+                # Verify we're actually on a chat page (job detail pages also contain zhipin.com).
                 info = get_page_info(target_id)
                 if info and "chat" in (info.get("url") or ""):
-                    return target_id
-                # Sometimes click navigates to chat
-                if info and "zhipin.com" in (info.get("url") or ""):
                     return target_id
 
             close_tab(target_id)
@@ -1391,7 +1411,11 @@ def _check_boss_replies(config: dict, tracked_jobs: list[dict] | None = None) ->
             # A system preview can hide the HR request. Verify the full thread;
             # neither a list preview nor a request-sent notice proves delivery.
             notice = _attachment_resume_notice(conv.get("last_message", ""))
-            if notice:
+            pdf_preview = (
+                matched_job.get("status") in {"needs_resume", "resume_sent"}
+                and _is_pdf_attachment_preview(conv)
+            )
+            if notice or pdf_preview:
                 if notice == "sent" and matched_job.get("status") == "resume_sent" and not conv.get("has_unread"):
                     continue
                 pending = _get_unresolved_pending_reply(db, matched_job["id"])
@@ -1654,7 +1678,8 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
     last_hr = max((i for i, m in enumerate(messages) if m.get("sender") == "hr"), default=-1)
     last_receipt = max((i for i, m in enumerate(messages)
                         if m.get("sender") == "system"
-                        and _attachment_resume_notice(m.get("text", "")) == "sent"), default=-1)
+                        and (_attachment_resume_notice(m.get("text", "")) == "sent"
+                             or (last_hr >= 0 and m.get("kind") == "resume_sent_card"))), default=-1)
     if last_receipt >= 0 and last_receipt > last_hr and not _detect_rejection(messages):
         if stop_requested(config):
             close_tab(target_id)
@@ -1668,7 +1693,15 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
                 (job["id"],),
             ).rowcount
             if changed:
-                add_history(db, job["id"], "resume_sent", "已核对完整会话中的附件简历发送回执（未自动发送）")
+                detail = "已核对完整会话中的附件简历发送回执（未自动发送）"
+                receipt = messages[last_receipt]
+                if receipt.get("kind") == "resume_sent_card":
+                    detail = json.dumps({
+                        "schema": "resume_sent.external.v1",
+                        "ai_reply": detail,
+                        "chat_list_last_message": _normalized_message_text(receipt["text"]),
+                    }, ensure_ascii=False)
+                add_history(db, job["id"], "resume_sent", detail)
             db.commit()
             current = db.execute(
                 "SELECT status FROM jobs WHERE id = ? AND deleted_at IS NULL",
@@ -2129,7 +2162,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
     Respects config: follow_up.enabled, follow_up.interval_hours, follow_up.max_times, follow_up.skip_weekends.
     Returns count of follow-ups sent.
     """
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     stop_event = get_stop_event(config)
     if stop_event and stop_event.is_set():
@@ -2153,7 +2186,7 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
         db.close()
         return 0
 
-    cutoff = datetime.now() - timedelta(hours=interval_hours)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=interval_hours)
     stale_jobs = []
     for job in sent_jobs:
         # Skip any job that already had an HR reply this cycle
@@ -2165,6 +2198,10 @@ def _check_follow_ups(config: dict, throttle, replied_job_ids: set | None = None
             continue
         try:
             job_time = datetime.fromisoformat(updated.replace("Z", "+00:00")) if "T" in updated else datetime.strptime(updated, "%Y-%m-%d %H:%M:%S")
+            if job_time.tzinfo is None:
+                job_time = job_time.replace(tzinfo=timezone.utc)
+            else:
+                job_time = job_time.astimezone(timezone.utc)
         except (ValueError, TypeError):
             continue
         if job_time < cutoff:

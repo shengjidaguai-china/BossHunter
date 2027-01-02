@@ -10,8 +10,8 @@ from typing import Any
 
 import yaml
 
+from bosshunter.ai.reasoning import validate_effort_settings
 from bosshunter.job_filters import validate_hr_activity_config
-
 
 _CONFIG_IO_LOCK = threading.RLock()
 
@@ -226,6 +226,10 @@ DEFAULTS: dict[str, Any] = {
         "model": "claude-sonnet-4-6",
         "thinking": "auto",
         "thinking_budget": 2048,
+        "reasoning_effort": "default",
+        "scoring_reasoning_effort": "inherit",
+        "greeting_reasoning_effort": "inherit",
+        "greeting_review_reasoning_effort": "inherit",
         "timeout_seconds": 180,
         "scoring_max_tokens": 8192,
         "scoring_max_attempts": 2,
@@ -506,6 +510,7 @@ def remove_retired_collection_settings(config: dict[str, Any]) -> dict[str, Any]
 def _validate_ai_provider(config: dict[str, Any]) -> None:
     """Fail fast when the configured AI provider is not supported."""
     ai_cfg = config.get("ai", {})
+    validate_effort_settings(ai_cfg)
     provider = ai_cfg.get("provider", "anthropic")
     if not isinstance(provider, str) or provider not in SUPPORTED_AI_PROVIDERS:
         raise ValueError("当前版本支持 Anthropic、OpenAI 兼容接口或本机 AI 工具。")
